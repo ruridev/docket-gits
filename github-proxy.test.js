@@ -52,10 +52,12 @@ test('startGitHubProxy: adds the user token to reads, refuses writes and other h
   });
   await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dgp-'));
-  const socket = path.join(dir, 's');
+  // Windows: a named pipe, which has no file mode to check
+  const windows = process.platform === 'win32';
+  const socket = windows ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, 's');
   const proxy = await startGitHubProxy({ socket, getToken: async () => 'user-token', upstream: { protocol: http, host: '127.0.0.1', port: upstream.address().port } });
   t.after(() => { proxy.close(); upstream.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  assert.equal(fs.statSync(socket).mode & 0o777, 0o600);
+  if (!windows) assert.equal(fs.statSync(socket).mode & 0o777, 0o600);
   const call = (method, url, { host = 'api.github.com', body, headers = {} } = {}) => new Promise((resolve, reject) => {
     const req = http.request({ socketPath: socket, method, path: url, headers: { host, authorization: 'token placeholder', ...headers } }, (res) => {
       let data = '';

@@ -14,7 +14,10 @@ const { execFile } = require('node:child_process');
 
 const SOCKET_DIR = path.join(os.tmpdir(), `docket-gits-${process.getuid?.() ?? 'user'}`);
 // One per server (port), so a second instance (another account) has its own
-const SOCKET = path.join(SOCKET_DIR, `github-${process.env.PORT || 4649}.sock`);
+// Windows: Node can't listen on a Unix socket file there, only on a named pipe (\\.\pipe\...), which has no folder or file mode
+const PIPE_PREFIX = '\\\\.\\pipe\\';
+const SOCKET = process.platform === 'win32' ? `${PIPE_PREFIX}${path.basename(SOCKET_DIR)}-github-${process.env.PORT || 4649}`
+  : path.join(SOCKET_DIR, `github-${process.env.PORT || 4649}.sock`);
 const MAX_BODY = 1024 * 1024;
 
 // Whether a request only reads: GET / HEAD, or a GraphQL query. Anything unclear is refused.
@@ -63,9 +66,12 @@ function tokenSource(ttlMs = 5 * 60e3) {
 const DROP = new Set(['authorization', 'host', 'x-http-method-override', 'x-http-method', 'x-method-override', 'proxy-authorization', 'connection']);
 
 function startGitHubProxy({ socket = SOCKET, getToken = tokenSource(), upstream = { protocol: https, host: 'api.github.com' }, log = () => {} } = {}) {
-  fs.mkdirSync(path.dirname(socket), { recursive: true, mode: 0o700 });
-  fs.chmodSync(path.dirname(socket), 0o700);
-  fs.rmSync(socket, { force: true });
+  const pipe = socket.startsWith(PIPE_PREFIX);
+  if (!pipe) {
+    fs.mkdirSync(path.dirname(socket), { recursive: true, mode: 0o700 });
+    fs.chmodSync(path.dirname(socket), 0o700);
+    fs.rmSync(socket, { force: true });
+  }
   const refuse = (res, status, message) => {
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ message: `docket-gits: ${message}` }));
@@ -104,7 +110,7 @@ function startGitHubProxy({ socket = SOCKET, getToken = tokenSource(), upstream 
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(socket, () => {
-      fs.chmodSync(socket, 0o600);
+      if (!pipe) fs.chmodSync(socket, 0o600);
       resolve(server);
     });
   });
