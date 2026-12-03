@@ -203,7 +203,7 @@ function render() {
   const waiting = unarchived('review').filter((p) => p.status === 'reviewed').length + unarchived('receive').filter((p) => ['planned', 'ready'].includes(p.status)).length;
   document.title = `${waiting ? `(${waiting}) ` : ''}docket-gits`;
   $('#banner').innerHTML = (board.fetchError ? `<div class="banner">${tr('fetchFailed', { msg: esc(board.fetchError) })}</div>` : '')
-    + (board.truncated ? `<div class="banner" style="border-color:var(--warn);color:var(--warn)">${tr('truncated')}</div>` : '');
+    + (board.truncated ? `<div class="banner" style="border-color:var(--warn);color:var(--warn)">${tr('truncated', board.truncated)}</div>` : '');
 
   const mine = view() === 'receive';
   document.querySelectorAll('nav.tabs a[data-view]').forEach((a) => {
@@ -1163,9 +1163,9 @@ async function openSettings() {
   const PANES = ['agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-roadmap', 'refresh', 'lang', 'theme', 'terms'];
   // Settings restored by "Reset all to defaults" (terms and UI language are handled separately)
   const PANE_KEYS = {
-    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
+    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
     'agent-run': ['maxConcurrent', 'logKeepDays'],
-    'agent-targets': ['workdir', 'repos', 'authors', 'mergedDays', 'doneKeepDays'],
+    'agent-targets': ['workdir', 'repos', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
     'agent-prompts': ['reviewPrompt', 'fixPrompt'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
     'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks'],
@@ -1230,6 +1230,8 @@ async function openSettings() {
           <h4>${tr('sec.board')}</h4>
           <div class="form-row"><label>${tr('s.mergedDays')}</label><input data-cfg="mergedDays" type="number" min="0" value="${esc(cfg.mergedDays)}"></div>
           <div class="form-row"><label title="${esc(tr('s.doneKeep.title'))}">${tr('s.doneKeep')}</label><input data-cfg="doneKeepDays" type="number" min="1" value="${esc(cfg.doneKeepDays ?? 7)}"></div>
+          <div class="form-row"><label title="${esc(tr('s.searchLimit.title'))}">${tr('s.reviewLimit')}</label><input data-cfg="reviewLimit" type="number" min="1" max="1000" value="${esc(cfg.reviewLimit ?? 100)}"></div>
+          <div class="form-row"><label title="${esc(tr('s.searchLimit.title'))}">${tr('s.mineLimit')}</label><input data-cfg="mineLimit" type="number" min="1" max="1000" value="${esc(cfg.mineLimit ?? 100)}"></div>
           <div class="form-row"><label>${tr('s.authors')}</label><textarea data-cfg="authors" rows="5" placeholder="alice&#10;dependabot[bot]">${esc((cfg.authors || []).join('\n'))}</textarea></div>
           ${resetBtn('agent-targets')}
         </div>

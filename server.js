@@ -15,7 +15,7 @@ const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish } = req
 const { startGitHubProxy } = require('./github-proxy');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
 const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson } = require('./prompts');
-const { doneKeepMs, LIST_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine } = require('./board');
+const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine } = require('./board');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 
@@ -346,22 +346,38 @@ function refreshFromGitHub() {
 
 // NOTE: fetch one page only, no paging. Show a notice in the UI if over the limit (page with after if that happens)
 // GitHub search sometimes returns fewer nodes than issueCount, so only check when the page is full
-const SEARCH_LIMITS = { open: 100, merged: 100, mine: 50 };
-function isTruncated(data) {
-  return Object.entries(SEARCH_LIMITS).some(([k, limit]) => data[k] && data[k].nodes.length >= limit && data[k].issueCount > limit);
+function searchLimits(cfg) {
+  const review = searchLimit(cfg.reviewLimit, DEFAULT_CONFIG.reviewLimit);
+  return { open: review, merged: review, mine: searchLimit(cfg.mineLimit, DEFAULT_CONFIG.mineLimit) };
+}
+function isTruncated(data, limits) {
+  return Object.entries(limits).some(([k, limit]) => data[k] && data[k].nodes.length >= limit && data[k].issueCount > limit);
 }
 
 async function fetchFromGitHub() {
   const q = searchQueries(config.mergedDays, Date.now());
+  const limits = searchLimits(config);
+  const first = (g) => Math.min(SEARCH_PAGE, limits[g]);
   // gh fails if some nodes are unreadable (e.g. PRs in SAML-protected orgs). Use what we got and show the error too
   let partialError = null;
-  const out = await gh(['api', 'graphql', '-f', `query=${LIST_QUERY}`, '-f', `open=${q.open}`, '-f', `merged=${q.merged}`, '-F', `withMerged=${q.withMerged}`, '-f', `mine=${q.mine}`, '-f', `reviewed=${q.reviewed}`]).catch((e) => {
+  const out = await gh(['api', 'graphql', '-f', `query=${LIST_QUERY}`, '-f', `open=${q.open}`, '-f', `merged=${q.merged}`, '-F', `withMerged=${q.withMerged}`, '-f', `mine=${q.mine}`, '-f', `reviewed=${q.reviewed}`, '-F', `openFirst=${first('open')}`, '-F', `mergedFirst=${first('merged')}`, '-F', `mineFirst=${first('mine')}`]).catch((e) => {
     try {
       if (JSON.parse(e.stdout).data?.viewer) return (partialError = e.message), e.stdout;
     } catch {}
     throw e;
   });
   const { data } = JSON.parse(out);
+  // Searches with more results than one page: fetch the next pages, one at a time per search, up to the limit set
+  await Promise.all(Object.keys(limits).filter((g) => data[g]).map(async (g) => {
+    const s = data[g];
+    while (s.pageInfo?.hasNextPage && s.nodes.length < limits[g]) {
+      const { data: d, failed, message } = await ghqlResult(PAGE_QUERY, { q: q[g], first: Math.min(SEARCH_PAGE, limits[g] - s.nodes.length), after: s.pageInfo.endCursor });
+      if (failed) partialError = message || partialError;
+      if (!d.s) break;
+      s.nodes.push(...d.s.nodes);
+      s.pageInfo = d.s.pageInfo;
+    }
+  }));
   const groups = Object.keys(DETAIL_FIELDS).filter((g) => data[g]);
   // Details only for new or updated PRs, a few in each request so no single request gets slow
   const jobs = groups.flatMap((g) => {
@@ -375,7 +391,7 @@ async function fetchFromGitHub() {
   // Forget PRs no search returns any more
   const seen = new Set(groups.flatMap((g) => data[g].nodes.filter((it) => it?.id).map((it) => `${g}:${it.id}`)));
   for (const k of detailCache.keys()) if (!seen.has(k)) detailCache.delete(k);
-  state.truncated = isTruncated(data);
+  state.truncated = isTruncated(data, limits) ? { review: limits.open, mine: limits.mine } : false;
   for (const g of groups) data[g].nodes = withDetails(data[g].nodes, detailCache, g);
   state.viewer = data.viewer;
   const nodes = [...data.open.nodes, ...(data.merged?.nodes || [])].filter((n) => n?.number);
@@ -1951,4 +1967,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

@@ -30,6 +30,9 @@ const DEFAULT_CONFIG = {
   refreshSeconds: 5,
   // How many days to keep showing merged PRs that still have my review request (0 hides them)
   mergedDays: 7,
+  // How many PRs each search fetches: review requests (open and merged, each) and my open PRs. 1-1000 (GitHub search's own cap)
+  reviewLimit: 100,
+  mineLimit: 100,
   maxConcurrent: 10,
   // Empty = everyone. If set, only PRs by these authors are shown (e.g. ["alice", "dependabot[bot]"])
   authors: [],

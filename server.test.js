@@ -8,7 +8,7 @@ const path = require('node:path');
 const { readTail, pruneLogs, logStats, logLines } = require('./logs');
 const { killRun, isAgentRun, isAlive } = require('./procs');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
-const { CONSENT_VERSION, logKeepMs, readRun, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours } = require('./server');
+const { CONSENT_VERSION, logKeepMs, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours } = require('./server');
 const { fillTemplate, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, PROMPT_SKILL, buildFixPlanPrompt, triageFrom, triageTargets, buildFixApplyPrompt, buildSelfApplyPrompt, buildCommentApplyPrompt, extractTagJson } = require('./prompts');
 const { searchQueries, filterByAuthors, mergeBoard, mergeMine, pendingThreads, pendingComments, DONE_KEEP_MS, doneKeepMs, RE_REQUEST_GRACE_MS } = require('./board');
 
@@ -951,13 +951,25 @@ test('GitHub fetch: on a permission error for some nodes (gh exits with failure)
   }
 });
 
-test('isTruncated: true only when a page is full and more results remain', () => {
+test('isTruncated: true only when a search reached its limit and more results remain', () => {
   const page = (n, total) => ({ issueCount: total, nodes: Array(n).fill({}) });
+  const limits = { open: 100, merged: 100, mine: 100 };
   // Even if GitHub search sometimes returns fewer nodes than issueCount, do not flag it below the limit
-  assert.equal(isTruncated({ open: page(4, 5), merged: page(3, 3), mine: page(20, 21) }), false);
-  assert.equal(isTruncated({ open: page(100, 101), mine: page(20, 20) }), true);
-  assert.equal(isTruncated({ open: page(4, 4), mine: page(50, 51) }), true);
-  assert.equal(isTruncated({ open: page(100, 100), mine: page(50, 50) }), false);
+  assert.equal(isTruncated({ open: page(4, 5), merged: page(3, 3), mine: page(20, 21) }, limits), false);
+  assert.equal(isTruncated({ open: page(100, 101), mine: page(20, 20) }, limits), true);
+  assert.equal(isTruncated({ open: page(4, 4), mine: page(100, 101) }, limits), true);
+  assert.equal(isTruncated({ open: page(4, 4), mine: page(51, 51) }, limits), false);
+  assert.equal(isTruncated({ open: page(100, 100), mine: page(100, 100) }, limits), false);
+  // Limits over one page: judged against the limit set, not the page size
+  assert.equal(isTruncated({ open: page(100, 250), mine: page(20, 20) }, { ...limits, open: 300 }), false);
+  assert.equal(isTruncated({ open: page(300, 301), mine: page(20, 20) }, { ...limits, open: 300 }), true);
+});
+
+test('searchLimits: defaults for cleared values, kept within 1-1000', () => {
+  assert.deepEqual(searchLimits({}), { open: 100, merged: 100, mine: 100 });
+  assert.deepEqual(searchLimits({ reviewLimit: 0, mineLimit: '' }), { open: 100, merged: 100, mine: 100 });
+  assert.deepEqual(searchLimits({ reviewLimit: 250.7, mineLimit: 5000 }), { open: 250, merged: 250, mine: 1000 });
+  assert.deepEqual(searchLimits({ reviewLimit: -3, mineLimit: 1 }), { open: 1, merged: 1, mine: 1 });
 });
 
 test('sharedPrompt: empty or a default of any language uses the UI language default; edited prompts are used as is', () => {

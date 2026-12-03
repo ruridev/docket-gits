@@ -10,18 +10,27 @@ const RE_REQUEST_GRACE_MS = 2 * 60 * 1000;
 // Done cards with a removed request pile up unless dismissed with x, slowing the 5s /api/board, so drop them after the configured days
 const doneKeepMs = (days) => (Number(days) >= 1 ? Number(days) : DEFAULT_CONFIG.doneKeepDays) * 24 * 60 * 60 * 1000;
 const DONE_KEEP_MS = doneKeepMs();
+// GitHub search returns at most 1000 results, 100 per page. Cleared fields fall back to the default
+const SEARCH_MAX = 1000;
+const SEARCH_PAGE = 100;
+const searchLimit = (n, fallback) => Math.min(Math.max(1, Math.floor(Number(n)) || fallback), SEARCH_MAX);
 
 // The board fetch has two steps. LIST_QUERY returns only ids and update times of the PRs each search finds
 // (searches are what take time, so this stays well under GitHub's time limit). Full details are fetched only
 // for PRs that are new or updated since the last fetch (detailQuery), and kept in detailCache.
-const LIST_QUERY = `query($open: String!, $merged: String!, $withMerged: Boolean!, $mine: String!, $reviewed: String!) {
+const LIST_QUERY = `query($open: String!, $merged: String!, $withMerged: Boolean!, $mine: String!, $reviewed: String!, $openFirst: Int!, $mergedFirst: Int!, $mineFirst: Int!) {
   viewer { login avatarUrl }
-  open: search(query: $open, type: ISSUE, first: 100) { issueCount nodes { ...item } }
-  merged: search(query: $merged, type: ISSUE, first: 100) @include(if: $withMerged) { issueCount nodes { ...item } }
-  mine: search(query: $mine, type: ISSUE, first: 50) { issueCount nodes { ...item } }
+  open: search(query: $open, type: ISSUE, first: $openFirst) { ...page }
+  merged: search(query: $merged, type: ISSUE, first: $mergedFirst) @include(if: $withMerged) { ...page }
+  mine: search(query: $mine, type: ISSUE, first: $mineFirst) { ...page }
   reviewed: search(query: $reviewed, type: ISSUE, first: 50) { nodes { ...item } }
 }
+fragment page on SearchResultItemConnection { issueCount nodes { ...item } pageInfo { hasNextPage endCursor } }
 fragment item on PullRequest { id url updatedAt }`;
+// The next pages of a search whose results go past 100, up to the limit set
+const PAGE_QUERY = `query($q: String!, $first: Int!, $after: String!) {
+  s: search(query: $q, type: ISSUE, first: $first, after: $after) { issueCount nodes { ... on PullRequest { id url updatedAt } } pageInfo { hasNextPage endCursor } }
+}`;
 
 const PR_FRAGMENT = `fragment pr on PullRequest {
       id number title url isDraft state mergedAt createdAt updatedAt baseRefName headRefName
@@ -235,6 +244,6 @@ function mergeMine(mine, fetched, login) {
 }
 
 module.exports = {
-  RE_REQUEST_GRACE_MS, doneKeepMs, DONE_KEEP_MS, LIST_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries,
+  RE_REQUEST_GRACE_MS, doneKeepMs, DONE_KEEP_MS, SEARCH_MAX, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries,
   authorKey, filterByAuthors, normalizePr, mergeBoard, pendingThreads, pendingComments, skipKey, mergeMine,
 };
