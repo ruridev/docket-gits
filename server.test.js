@@ -1361,11 +1361,13 @@ test('buildReviewPrompt: names the base branch and asks to state only what was c
   assert.doesNotMatch(buildReviewPrompt({ url: 'u', number: 1, repo: 'o/r' }, { skill: PROMPT_SKILL }, 'x'), /Base branch:/);
 });
 
-test('repoTool: review falls back to the shared prompt when no skill is set; self-review and fixes stay unset', () => {
+test('repoTool: review, self-review and fixes fall back to the shared prompts when no skill is set', () => {
   const { repoTool } = require('./prompts');
   assert.equal(repoTool({ skill: 'my-review', cwd: '/repo' }).skill, 'my-review');
+  assert.equal(repoTool({ fixSkill: 'review-fix' }).fixSkill, 'review-fix');
   assert.equal(repoTool(undefined).skill, PROMPT_SKILL);
-  assert.equal(repoTool(undefined).fixSkill, undefined);
+  assert.equal(repoTool(undefined).selfSkill, PROMPT_SKILL);
+  assert.equal(repoTool({ fixSkill: '' }).fixSkill, PROMPT_SKILL);
 });
 
 test('listSkills: finds skills under .claude/skills of the given folders', (t) => {
@@ -1669,4 +1671,17 @@ test("buildComposePrompt: the reviewer's note comes first with its icon, then --
   assert.match(body, /^- body: start with "🗨️ " .*reviewer's own note.*Then a `---` separator, then the summary rewritten/);
   assert.match(buildComposePrompt(pr, [], {}, '🙋', '', 'Ship it'), /- body: start with "💬 "/);
   assert.doesNotMatch(buildComposePrompt(pr, [], {}, '🙋', 'Looks fine').match(/- body: .*/)[0], /💬|---/);
+});
+
+const { liveOf } = require('./server');
+
+test('liveOf: tells whether the issue is in the roadmap Project', () => {
+  const issue = (projects) => ({
+    id: 'I1', number: 1, title: 't', url: 'https://github.com/o/r/issues/1', repository: { nameWithOwner: 'o/r' }, state: 'OPEN', stateReason: null,
+    assignees: { nodes: [] }, subIssues: { totalCount: 0 }, closedByPullRequestsReferences: { nodes: [] },
+    projectItems: { nodes: projects.map((id) => ({ project: { id }, values: { nodes: [] } })) },
+  });
+  assert.equal(liveOf(issue(['P1']), { id: 'P1' }).inProject, true);
+  assert.equal(liveOf(issue(['P2']), { id: 'P1' }).inProject, false);
+  assert.equal(liveOf(issue([]), { id: 'P1' }).inProject, false);
 });

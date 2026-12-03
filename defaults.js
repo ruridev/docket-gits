@@ -38,11 +38,11 @@ const DEFAULT_CONFIG = {
   authors: [],
   // { "owner/name": { skill: "be-review", args: "{pr-number}", cwd: "", selfSkill: "", selfArgs: "", fixSkill: "", fixArgs: "", setup: "" } }
   // setup: shell command the server runs in the worktree before each run, outside the sandbox (see runSetup in workspace.js)
-  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty hides the button)
+  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty uses the shared prompts)
   repos: {},
-  // Review instructions for repos that use the "configured prompt" (PROMPT_SKILL) instead of a skill, or have no review skill. Empty = default for the UI language (DEFAULT_PROMPTS)
+  // Review and self-review instructions for repos that use the "configured prompt" (PROMPT_SKILL) instead of a skill, or have no skill set. Empty = default for the UI language (DEFAULT_PROMPTS)
   reviewPrompt: '',
-  // Instructions for handling review comments in repos that use the "configured prompt". Empty = default for the UI language
+  // Instructions for handling review comments in repos that use the "configured prompt" or have no fix skill. Empty = default for the UI language
   fixPrompt: '',
   // UI language (ja / ko / en). Sent when the page opens; picks the default shared prompts
   uiLang: '',

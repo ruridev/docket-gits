@@ -172,7 +172,12 @@ function workdirPlugin(workdir, home = HOME) {
 function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, home = HOME }) {
   const plugin = workdir && workdirPlugin(workdir, home);
   for (const dir of [...PNPM_LOCKS, runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return ['--settings', JSON.stringify(agentSettings({ ws, workdir, dataDir, envPath, ...network })), '--setting-sources', 'user',
+  const settings = agentSettings({ ws, workdir, dataDir, envPath, ...network });
+  // Skills load from the plugin, so their relative links (../_shared/x.md) resolve there, outside --add-dir.
+  // The Read tool wants a rule for the link and for where it points (the working directory's skills, which runs
+  // can read already); --add-dir doesn't count for the latter
+  if (plugin) settings.permissions = { allow: [plugin, fs.realpathSync(path.join(workdir, '.claude', 'skills'))].map((p) => `Read(${abs(p)}/**)`) };
+  return ['--settings', JSON.stringify(settings), '--setting-sources', 'user',
     ...(workdir ? ['--add-dir', workdir] : []), ...(plugin ? ['--plugin-dir', plugin] : []),
     '--strict-mcp-config', '--disallowedTools', [...agentToolDeny({ workdir, dataDir }), ...deny].join(',')];
 }
@@ -399,4 +404,4 @@ async function removeWorkspace(pr, { workdir, home = HOME }) {
   });
 }
 
-module.exports = { HOME, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, worktreeOf, branchOf, git };
+module.exports = { HOME, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

@@ -216,16 +216,15 @@ $('#repo-filter').onclick = $('#repo-filter').onchange = (ev) => {
   if (del) {
     boardFx[view()].delete(del);
     // Merged falls back to exclude when nothing is saved, so save "All" when clearing
-    try { del === 'merged' ? localStorage.setItem('docket-merged:review', '') : localStorage.removeItem(del === 'approved' ? `docket-approved:${view()}` : hiddenKey(del, view())); } catch {}
+    try { del === 'merged' ? localStorage.setItem('docket-merged:review', '') : localStorage.removeItem(['approved', 'draft'].includes(del) ? `docket-${del}:${view()}` : hiddenKey(del, view())); } catch {}
     return render();
   }
-  const seg = ev.type === 'click' && ev.target.closest('[data-approved], [data-merged]');
+  const seg = ev.type === 'click' && ev.target.closest('[data-approved], [data-merged], [data-draft]');
   if (seg) {
-    const isM = 'merged' in seg.dataset;
-    if (isM) boardFx.review.add('merged'); // This row is shown from the start, so treat it as added so it does not vanish when set to "All"
-    const cur = isM ? seg.dataset.merged : seg.dataset.approved;
-    const next = { '': 'only', only: 'exclude', exclude: '' }[cur];
-    try { localStorage.setItem(isM ? 'docket-merged:review' : `docket-approved:${view()}`, next); } catch {}
+    const kind = ['merged', 'draft'].find((k) => k in seg.dataset) || 'approved';
+    if (kind === 'merged') boardFx.review.add('merged'); // This row is shown from the start, so treat it as added so it does not vanish when set to "All"
+    const next = { '': 'only', only: 'exclude', exclude: '' }[seg.dataset[kind]];
+    try { localStorage.setItem(kind === 'merged' ? 'docket-merged:review' : `docket-${kind}:${view()}`, next); } catch {}
     return render();
   }
   const r = ev.type === 'change' && ev.target.dataset.msValue;

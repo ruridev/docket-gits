@@ -7,9 +7,9 @@ const { applyHandback } = require('./publish');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
 const { authorKey } = require('./board');
 
-// Review without a skill uses the shared review prompt (PROMPT_SKILL)
+// Review, self-review and fixes without a skill use the shared prompts (PROMPT_SKILL)
 function repoTool(mapping = {}) {
-  return { ...mapping, skill: mapping.skill || PROMPT_SKILL };
+  return { ...mapping, skill: mapping.skill || PROMPT_SKILL, selfSkill: mapping.selfSkill || PROMPT_SKILL, fixSkill: mapping.fixSkill || PROMPT_SKILL };
 }
 
 function fillTemplate(template, pr) {

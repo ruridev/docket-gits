@@ -273,6 +273,11 @@ function render() {
     if (!(merged in APPROVED)) merged = 'exclude';
   }
   const isMerged = (p) => p.pr.state === 'MERGED';
+  // Draft PRs use the same 3 states. Saved per tab
+  let draftF = '';
+  try { draftF = localStorage.getItem(`docket-draft:${view()}`) || ''; } catch {}
+  if (!(draftF in APPROVED)) draftF = '';
+  const draftSeg = field('Draft', `<button data-draft="${draftF}"${draftF ? ' class="primary"' : ''} title="${esc(tr('approved.title'))}">${APPROVED[draftF]}</button>`);
   const mergedSeg = field(tr('merged'), `<button data-merged="${merged}"${merged ? ' class="primary"' : ''} title="${esc(tr('approved.title'))}">${APPROVED[merged]}</button>`);
   // Keep focus in the search box during periodic redraws by moving it back to the rebuilt field
   const q = document.activeElement?.matches('#repo-filter [data-ms-q]') && document.activeElement;
@@ -284,6 +289,7 @@ function render() {
     ...(mine ? [] : [['authors', tr('author'), authorSelect, hiddenAuthors.length]]),
     ['approved', tr('approved'), approvedSeg, approved],
     ...(mine ? [] : [['merged', tr('merged'), mergedSeg, merged]]),
+    ['draft', 'Draft', draftSeg, draftF],
     ...extra.map((f) => [f.kind, f.label, f.html, f.active]),
   ];
   const added = boardFx[view()];
@@ -299,11 +305,12 @@ function render() {
   $('#board-view-sec').open = !!laneEdit || sideViewOpen(); // Do not collapse while editing lanes, since the save / cancel buttons are there
   const sideClosed = plGet('board-side') === '0' && !laneEdit;
   $('#board-side').classList.toggle('closed', sideClosed);
-  $('#board-side').classList.toggle('filtering', !!(approved || merged || hiddenAuthors.length || repos.some((r) => hidden.includes(r)) || extra.some((f) => f.active)));
+  $('#board-side').classList.toggle('filtering', !!(approved || merged || draftF || hiddenAuthors.length || repos.some((r) => hidden.includes(r)) || extra.some((f) => f.active)));
   $('#board-fold').textContent = sideClosed ? '›' : '‹';
   const prs = all.filter((p) => isArchived(p) === archiveView && !hidden.includes(p.pr.repo) && !hiddenAuthors.includes(p.pr.author?.login)
     && (approved === 'only' ? isApproved(p) : approved === 'exclude' ? !isApproved(p) : true)
     && extra.every((f) => BOARD_VALUES[f.kind](p.pr).some((v) => !f.hid.includes(v)))
+    && (draftF === 'only' ? p.pr.isDraft : draftF === 'exclude' ? !p.pr.isDraft : true)
     && (merged === 'only' ? isMerged(p) : merged === 'exclude' ? !isMerged(p) : true)).sort((a, b) => new Date(b.pr.updatedAt) - new Date(a.pr.updatedAt));
   $('#edit-lanes').hidden = !!laneEdit;
   $('#stack-order').classList.toggle('primary', stackOrder);
@@ -403,8 +410,8 @@ function cardHtml(e) {
 }
 
 const MINE_RUNNING = { self: tr('running.self'), fix: tr('running.fix') };
-// Same fallback as repoTool in server.js: review without a skill uses the shared prompt
-const actionSkill = (repo, action) => board.config.repos[repo]?.[{ review: 'skill', self: 'selfSkill', fix: 'fixSkill' }[action]] || (action === 'review' ? PROMPT_SKILL : undefined);
+// Same fallback as repoTool in prompts.js: an action without a skill uses the shared prompt
+const actionSkill = (repo, action) => board.config.repos[repo]?.[{ review: 'skill', self: 'selfSkill', fix: 'fixSkill' }[action]] || PROMPT_SKILL;
 const runButton = (label, entry, action) => `<button data-run-action="${action}" data-key="${esc(entry.key)}">${label}</button>`;
 document.addEventListener('click', (ev) => {
   const button = ev.target.closest('[data-run-action]');
@@ -430,7 +437,7 @@ function mineCardHtml(e) {
   } else if (e.status === 'planned') {
     action = `<span>${e.findings ? tr('findingsDecide', { n: e.findings.length }) : tr('checkRaw')}</span>`;
   } else if (e.status === 'applying') {
-    action = `<span class="muted"><span class="spin"></span> ${tr('applying')}</span><button data-log="${esc(e.key)}">${tr('log')}</button>`;
+    action = `<span class="muted"><span class="spin"></span> ${tr('applying')}</span><button data-log="${esc(e.key)}">${tr('log')}</button>${cancel}`;
   } else if (e.status === 'ready') {
     action = `<button class="primary" data-open-result="${esc(e.key)}">${tr('pub.check')}</button>`;
   } else if (e.status === 'publishing') {
@@ -777,6 +784,7 @@ function openResult(key) {
         ${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
         ${r.branches.map(branch).join('')}
         ${r.issues.length ? `<h4>${tr('pub.issues')}</h4>${r.issues.map((i) => `<div class="finding"><div class="head"><span class="grow">${esc(i.title)}</span>${i.parent ? `<span class="muted">${esc(tr('pub.parent', { n: i.parent }))}</span>` : ''}${done(p.issues?.[i.key])}</div><pre>${esc(i.body)}</pre></div>`).join('')}` : ''}
+        ${r.prBody != null ? `<h4>${tr('pub.prBody')}${done(p.body)}</h4><div class="finding"><div class="muted">${tr('pub.prBodyBefore')}</div><pre>${esc(r.bodyBefore)}</pre><div class="muted">${tr('pub.prBodyAfter')}</div><pre>${esc(r.prBody)}</pre></div>` : ''}
         ${r.review ? `<h4>${tr('pub.review')}${done(p.review)}</h4><div class="finding"><pre>${esc(r.review.body)}</pre>${r.review.comments.map((c) => `<div class="muted">#${esc(c.no)}</div><pre>${esc(c.body)}</pre>`).join('')}</div>` : ''}
         ${r.replies.length ? `<h4>${tr('pub.replies')}</h4>${r.replies.map((x, i) => `<div class="finding"><div class="head"><span class="grow">${to(x.to)}</span>${done(p.replies?.[i])}</div><pre>${esc(x.body)}</pre></div>`).join('')}` : ''}
       </div>
@@ -1102,7 +1110,7 @@ async function openSettings() {
 
   const skillOptions = (current) => {
     const list = skills.includes(current) || !current || current === PROMPT_SKILL ? skills : [current, ...skills];
-    return `<option value="">${tr('unset')}</option>`
+    return `<option value="">${tr('defaultParen')}</option>`
       + `<option value="${PROMPT_SKILL}" ${current === PROMPT_SKILL ? 'selected' : ''}>${tr('opt.prompt')}</option>` + list.map((s) => `<option ${s === current ? 'selected' : ''}>${esc(s)}</option>`).join('');
   };
   // Expand the argument template with a sample PR and show the actual command below the input
@@ -1116,8 +1124,8 @@ async function openSettings() {
       .replaceAll('{repo-name}', name)
       .replaceAll('{owner-name}', owner)
       .replaceAll('{full-repo-name}', r);
-    if (m[ARG_SKILL[field]] === PROMPT_SKILL) return `→ ${tr('opt.prompt')}`;
-    return `→ /${m[ARG_SKILL[field]] || tr('skillPh')} ${filled}`;
+    if ((m[ARG_SKILL[field]] || PROMPT_SKILL) === PROMPT_SKILL) return `→ ${tr('opt.prompt')}`;
+    return `→ /${m[ARG_SKILL[field]]} ${filled}`;
   };
   const argInput = (r, field) => `<input data-repo="${esc(r)}" data-field="${field}" value="${esc(cfg.repos[r][field] || '{pr-number}')}">`
     + `<div class="muted" data-preview="${esc(r)}|${field}">${esc(preview(r, field))}</div>`;

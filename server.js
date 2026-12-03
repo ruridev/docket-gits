@@ -10,8 +10,8 @@ const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { HOME: DOCKET_HOME, REGISTRIES, deniedPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, git } = require('./workspace');
-const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish } = require('./publish');
+const { HOME: DOCKET_HOME, REGISTRIES, deniedPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
 const { startGitHubProxy } = require('./github-proxy');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
 const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson } = require('./prompts');
@@ -783,7 +783,7 @@ const itemValues = (item) => Object.fromEntries((item?.values?.nodes || []).filt
 
 const liveOf = (n, meta) => {
   const it = normIssue(n, meta.id);
-  return { fields: itemValues(n.projectItems.nodes.find((i) => i.project?.id === meta.id)), state: it.state, status: it.status?.name || null, color: it.status?.color || null, prs: it.prs.map((pr) => ({ number: pr.number, url: pr.url, kind: pr.state === 'MERGED' ? 'merged' : pr.isDraft ? 'draft' : 'open' })) };
+  return { fields: itemValues(n.projectItems.nodes.find((i) => i.project?.id === meta.id)), inProject: it.inProject, state: it.state, status: it.status?.name || null, color: it.status?.color || null, prs: it.prs.map((pr) => ({ number: pr.number, url: pr.url, kind: pr.state === 'MERGED' ? 'merged' : pr.isDraft ? 'draft' : 'open' })) };
 };
 
 // Import values changed on GitHub into the plan. Fields also changed in the plan are recorded as conflicts; the UI picks which wins
@@ -1130,7 +1130,8 @@ function schedulePoll() {
 
 const queue = [];
 let running = 0;
-// Fixes on my PRs switch branches in the same clone, so run one per repo at a time
+// Each pull request runs in its own worktree, but runs that test share the repository's local services (a test
+// database), so those run one per repo at a time. Jobs without tests carry no repo and run in parallel
 const busyRepos = new Set();
 
 // Read a claude result written to stdout/stderr files. Merge them into .log and delete the originals
@@ -1352,8 +1353,9 @@ function recoverRun(run, finish, repo) {
     });
 }
 
-// Drops a queued job or stops its claude, and puts the card back to status. Stopping posts and fixes (push,
-// replies) midway can leave them partly done, so only reviews, plans and self-reviews are cancelled (see the API)
+// Drops a queued job or stops its claude, and puts the card back to status. Stopping posts and publishes (push,
+// replies) midway can leave them partly done, so only reviews, plans, self-reviews and fix runs (which only
+// prepare changes in the clone) are cancelled (see the API)
 function cancelRun(key, status) {
   const i = queue.findIndex((job) => job.key === key);
   if (i >= 0) queue.splice(i, 1);
@@ -1420,7 +1422,7 @@ const resultView = ({ clone, ...r }) => r;
 async function collectApply(res, run, pr) {
   if (!res.ok) return res;
   try {
-    return { ...res, collected: { ...(await collectResult(res.structured, { pr, clone: run.clone, headSha: run.headSha, git })), clone: run.clone } };
+    return { ...res, collected: { ...(await withLock(run.clone, () => collectResult(res.structured, { pr, clone: run.clone, headSha: run.headSha, git, read: (endpoint) => gh(['api', endpoint]).then(JSON.parse) }))), clone: run.clone } };
   } catch (e) {
     return { ...res, ok: false, error: E('applyResultInvalid', { message: e.message }) };
   }
@@ -1429,6 +1431,8 @@ async function collectApply(res, run, pr) {
 // A fix run's result waits for the user (status ready); nothing is published yet
 function finishApply(key, res) {
   updateEntry(key, { run: null, usage: addUsage(state.mine[key]?.usage, res.usage) });
+  // Discard the result if cancelled
+  if (state.mine[key]?.status !== 'applying') return;
   if (!res.ok || !res.collected) return updateEntry(key, { status: 'planned', error: res.error || E('applyUnknown'), applyRaw: res.result || null });
   writeJson(resultFile(key), res.collected);
   updateEntry(key, { status: 'ready', error: null, applyRaw: res.result || null, result: resultView(res.collected), publishProgress: {} });
@@ -1439,9 +1443,15 @@ function finishApply(key, res) {
 function enqueuePublish(key) {
   const entry = state.mine[key];
   updateEntry(key, { status: 'publishing', error: null });
-  queue.push({ key, repo: entry.pr.repo, run: async () => {
+  queue.push({ key, run: async () => {
     try {
       const result = JSON.parse(fs.readFileSync(resultFile(key), 'utf8'));
+      // The PR branch changed since the run (e.g. rebased): move the commits onto it and let the user check them again
+      const moved = await withLock(result.clone, () => moveOntoNewHead(result, state.mine[key].publishProgress || {}, { clone: result.clone, git }));
+      if (moved) {
+        writeJson(resultFile(key), moved);
+        return updateEntry(key, { status: 'ready', error: E('headMoved'), result: resultView(moved) });
+      }
       const progress = await publish(entry.pr, result, { ...(state.mine[key].publishProgress || {}) }, {
         clone: result.clone,
         git,
@@ -1453,7 +1463,7 @@ function enqueuePublish(key) {
       fs.rmSync(resultFile(key), { force: true });
       updateEntry(key, { status: 'idle', error: null, findings: null, summary: null, raw: null, sessionId: null, result: null, publishProgress: null, published: progress, appliedAt: Date.now() });
     } catch (e) {
-      updateEntry(key, { status: 'ready', error: E('publishFailed', { message: lastLine(e.message) }) });
+      updateEntry(key, { status: 'ready', error: E(e.headMoved ? 'headMovedFailed' : 'publishFailed', { message: lastLine(e.message) }) });
     }
   } });
   pump();
@@ -1478,7 +1488,7 @@ function enqueueMine(key, mode, triage = null, hint = '') {
   const prompt = mode === 'self' ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks) : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'));
   const runId = newRunId();
   updateEntry(key, { status: 'queued', mode, runId, triage, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
-  queue.push({ key, repo: entry.pr.repo, run: async () => {
+  queue.push({ key, repo: checks ? entry.pr.repo : null, run: async () => {
     updateEntry(key, { status: 'running', startedAt: Date.now() });
     finishMine(key, cwd, await withWorkspace(entry.pr, cwd, (ws) => runForTag(mode === 'self' ? 'docket-findings' : 'docket-fix-plan', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, mode), cancelled: () => state.mine[key]?.runId !== runId || state.mine[key]?.status !== 'running' }), true, checks), runId);
   } });
@@ -1491,8 +1501,10 @@ function enqueueApply(key, decisions, comment = '') {
   updateEntry(key, { status: 'applying', error: null, decisions });
   // Only a run that may change code runs the tests (and the setup command they need)
   const checks = applyChecks(entry, decisions);
-  queue.push({ key, repo: entry.pr.repo, run: async () => {
+  queue.push({ key, repo: checks ? entry.pr.repo : null, run: async () => {
     finishApply(key, await withWorkspace(entry.pr, entry.cwd || repoCwd(entry.pr.repo), async (ws) => {
+      // Cancelled during the setup command
+      if (state.mine[key]?.status !== 'applying') return { ok: false };
       const { prompt } = applyRun(entry, decisions, comment, config);
       return collectApply(await runAgent(prompt, { ws, key, pr: entry.pr, checks, logName: logName(key, 'apply') }), ws, entry.pr);
     }, true, checks));
@@ -1860,7 +1872,7 @@ async function handle(req, res) {
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/mine/cancel') {
-      if (!['queued', 'running'].includes(mine.status)) return send(res, 409, { error: E('cannotCancel') });
+      if (!['queued', 'running', 'applying'].includes(mine.status)) return send(res, 409, { error: E('cannotCancel') });
       cancelRun(body.key, 'idle');
       return send(res, 200, { ok: true });
     }
@@ -1972,4 +1984,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

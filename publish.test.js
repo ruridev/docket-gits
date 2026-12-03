@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { collectResult, changedFiles, replyEndpoint, fillLinks, publish, applyHandback } = require('./publish');
+const { collectResult, changedFiles, replyEndpoint, fillLinks, publish, applyHandback, moveOntoNewHead, swapShas } = require('./publish');
 const { prepareWorkspace, git } = require('./workspace');
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' }).trim();
@@ -132,6 +132,52 @@ test('publish: refuses when the PR branch moved, and when a split branch already
   await assert.rejects(publish(pr, { ...result, branches: [result.branches[1]] }, {}, deps), /already exists/);
 });
 
+// Rebases the PR branch on GitHub onto a new commit on main, as a stacked pull request's rebase does
+function rebaseOnGithub(tmp, origin, file, content) {
+  const other = path.join(tmp, 'other');
+  sh(tmp, 'clone', '-q', origin, other);
+  sh(other, 'checkout', '-q', 'main');
+  fs.writeFileSync(path.join(other, file), content);
+  sh(other, 'add', '.');
+  sh(other, 'commit', '-q', '-m', 'main moved');
+  sh(other, 'checkout', '-q', 'feature');
+  sh(other, 'rebase', '-q', 'main');
+  sh(other, 'push', '-q', '-f', 'origin', 'feature');
+  return sh(other, 'rev-parse', 'feature');
+}
+
+test('moveOntoNewHead: replays the fix commits onto a rebased PR branch, swaps their SHAs in replies, and then publishes', async (t) => {
+  const { tmp, origin, pr, clone, fixes, answer, rest, calls, ctx } = await setup(t);
+  const result = await collectResult(answer, ctx);
+  assert.equal(await moveOntoNewHead(result, {}, { clone, git }), null);
+  const head = rebaseOnGithub(tmp, origin, 'c.js', 'let c = 3;\n');
+  const moved = await moveOntoNewHead(result, {}, { clone, git });
+  const branch = moved.branches[0];
+  assert.equal(moved.headSha, head);
+  assert.equal(branch.baseSha, head);
+  assert.deepEqual(branch.commits.map((c) => c.subject), ['Use const for a', 'Use const for b']);
+  assert.notEqual(branch.commits[0].sha, fixes[0]);
+  assert.deepEqual(branch.files, ['a.js', 'b.js']);
+  assert.equal(moved.replies[0].body, `Fixed ( commit ${branch.commits[0].sha.slice(0, 7)} )`);
+  assert.deepEqual(moved.branches[1], result.branches[1]);
+  await publish(pr, moved, {}, { clone, git, rest, read: async () => [] });
+  assert.equal(sh(origin, 'rev-parse', 'feature'), branch.tip);
+  assert.equal(sh(origin, 'rev-parse', 'feature~2'), head);
+  assert.equal(calls[3][2].body, `Fixed ( commit ${branch.commits[0].sha.slice(0, 7)} )`);
+});
+
+test('moveOntoNewHead: refuses when the fix commits conflict with the new head', async (t) => {
+  const { tmp, origin, answer, clone, ctx } = await setup(t);
+  const result = await collectResult(answer, ctx);
+  rebaseOnGithub(tmp, origin, 'a.js', 'var a = 1;\n');
+  await assert.rejects(moveOntoNewHead(result, {}, { clone, git }), (e) => e.headMoved && /conflict/.test(e.message));
+});
+
+test('swapShas: replaces old SHAs at the length they were written', () => {
+  const pairs = [['1234567890abcdef1234567890abcdef12345678', 'fedcba0987654321fedcba0987654321fedcba09']];
+  assert.equal(swapShas('commit 1234567 and 1234567890ab, not 12345670', pairs), 'commit fedcba0 and fedcba098765, not 12345670');
+});
+
 test('publish: a self-review is posted with comments on their lines, and replies go to those comments', async () => {
   const calls = [];
   const rest = async (method, endpoint, body) => { calls.push([endpoint, body]); return { id: 40, html_url: 'https://github.com/acme/api/pull/1#pullrequestreview-40' }; };
@@ -168,4 +214,27 @@ test('applyHandback: tells the run to commit on docket/pr-<n> and that it cannot
   assert.match(text, /git switch -c docket\/pr-4-<short-name> origin\/<base>/);
   assert.match(text, /gh here can only read/);
   assert.match(text, /name "feat", local "docket\/pr-4"/);
+});
+
+test('collectResult / publish: a new pull request body replaces the body read after the run, unless someone changed it since', async (t) => {
+  const { pr, clone, ctx } = await setup(t);
+  const answer = { done: true, summary: '', branches: [], issues: [], replies: [{ to: `${pr.url}#issuecomment-1`, body: 'Added' }], prBody: 'Body\n- #2 {issue:i}' };
+  let live = 'Body';
+  const read = async () => ({ body: live });
+  const result = await collectResult(answer, { ...ctx, read });
+  assert.deepEqual([result.prBody, result.bodyBefore], ['Body\n- #2 {issue:i}', 'Body']);
+  // The same body is no change
+  assert.equal((await collectResult({ ...answer, prBody: 'Body' }, { ...ctx, read })).prBody, null);
+
+  const calls = [];
+  const rest = async (method, endpoint, body) => (calls.push([method, endpoint, body]), { html_url: 'u' });
+  live = 'Body edited by someone';
+  await assert.rejects(publish(pr, result, {}, { clone, git, rest, read }), /pull request body changed since the run/);
+  assert.equal(calls.length, 0);
+  live = 'Body';
+  const progress = await publish(pr, result, { issues: { i: 'I' } }, { clone, git, rest, read });
+  assert.deepEqual(calls.map(([m, e, b]) => [m, e, b.body]), [['PATCH', `repos/${pr.repo}/pulls/${pr.number}`, 'Body\n- #2 I'], ['POST', `repos/${pr.repo}/issues/${pr.number}/comments`, 'Added']]);
+  // A retry doesn't edit it again
+  await publish(pr, result, progress, { clone, git, rest, read });
+  assert.equal(calls.length, 2);
 });

@@ -67,6 +67,10 @@ test('agentArgs: settings in the pull request are not loaded; the working direct
   assert.ok(plugin.startsWith(home + path.sep), plugin);
   assert.ok(fs.existsSync(path.join(plugin, 'skills', 'review', 'SKILL.md')));
   assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, '.claude-plugin', 'plugin.json'), 'utf8')).name, 'workdir');
+  // Relative links in skills (../_shared/x.md) resolve under the plugin, outside --add-dir: the Read tool may read there
+  const skills = fs.realpathSync(path.join(workdir, '.claude', 'skills'));
+  assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow, [`Read(/${plugin}/**)`, `Read(/${skills}/**)`]);
+  assert.equal(JSON.parse(bare[bare.indexOf('--settings') + 1]).permissions, undefined);
   // Same working directory, same plugin
   assert.equal(agentArgs({ ws, workdir, dataDir: '/data', home })[args.indexOf('--plugin-dir') + 1], plugin);
 });

@@ -39,6 +39,7 @@ const APPLY_SCHEMA = {
       required: ['body', 'comments'],
     },
     replies: { type: 'array', items: { type: 'object', properties: { to: { type: 'string' }, body: { type: 'string' } }, required: ['to', 'body'] } },
+    prBody: { type: ['string', 'null'] },
   },
   required: ['done', 'summary', 'branches', 'issues', 'replies'],
 };
@@ -55,6 +56,7 @@ You can't push, reply, post, open pull requests or create issues: gh here can on
 - branches: one entry per branch with new commits. The pull request branch: key "head", name "${pr.head || ''}", local "${local}", base null, pull null. A split: key, name (the branch to create on GitHub), local (${local}-<short-name>), base, and pull with the title and body of the Draft pull request.
 - issues: follow-up issues to create (key, title, body, and parent: the number of the issue to link it under, or null).
 - review: only for a self-review: the review body and one comment per agreed finding (no, body). Otherwise null.
+- prBody: the whole new body of ${pr.url} when a comment asks to change it (read the current one with \`gh pr view --json body\`), otherwise null.
 - replies: one per reply. to: the URL of the comment you answer (a review thread comment or a pull request comment of ${pr.url}), or "finding:<no>" for a finding of the self-review above.
 - In replies and bodies, use your commit SHAs as they are, "{pull:<key>}" for the URL of a split's pull request and "{issue:<key>}" for an issue's URL. docket-gits fills them in after publishing.
 - summary: what you did, for the user. done: false with error when you could not do the work.`;
@@ -78,8 +80,9 @@ function changedFiles(raw) {
   return { files: files.slice(0, MAX_FILES), risky };
 }
 
-// Reads a finished run's answer and its commits from the clone. ctx: { pr, clone, headSha, git }. Throws with a message for the user
-async function collectResult(answer, { pr, clone, headSha, git }) {
+// Reads a finished run's answer and its commits from the clone. ctx: { pr, clone, headSha, git, read(endpoint) }.
+// Throws with a message for the user
+async function collectResult(answer, { pr, clone, headSha, git, read }) {
   if (!answer || typeof answer !== 'object') throw new Error('The run returned no result');
   if (!answer.done) throw new Error(answer.error || 'The run did not finish its work');
   const local = headBranch(pr);
@@ -115,7 +118,11 @@ async function collectResult(answer, { pr, clone, headSha, git }) {
     return { to, body: String(r.body) };
   });
   const review = answer.review && typeof answer.review === 'object' ? { body: String(answer.review.body || ''), comments: (answer.review.comments || []).map((c) => ({ no: c.no, body: String(c.body) })) } : null;
-  return { headSha, summary: String(answer.summary || ''), branches, issues, review, replies, risky: [...new Set(branches.flatMap((b) => b.risky))] };
+  // A new body replaces the whole body, so keep the one it was written against: publish refuses if it changed since
+  let prBody = typeof answer.prBody === 'string' ? answer.prBody : null;
+  const bodyBefore = prBody === null ? null : ((await read(`repos/${pr.repo}/pulls/${pr.number}`)).body ?? '');
+  if (prBody === bodyBefore) prBody = null;
+  return { headSha, summary: String(answer.summary || ''), branches, issues, review, prBody, bodyBefore: prBody === null ? null : bodyBefore, replies, risky: [...new Set(branches.flatMap((b) => b.risky))] };
 }
 
 // The commits of a branch as patch text, to read before publishing
@@ -132,7 +139,50 @@ function replyEndpoint(pr, to, findingComments = {}) {
 // Fills {pull:key} / {issue:key} with the URLs made while publishing
 const fillLinks = (text, { pulls = {}, issues = {} }) => text.replace(/\{(pull|issue):([^}]+)\}/g, (m, kind, key) => (kind === 'pull' ? pulls : issues)[key] || m);
 
-// Pushes the branches, then creates issues and pull requests, posts the review and the replies.
+// Replaces each old commit SHA (7+ chars) in text with the new one, at the same length
+function swapShas(text, pairs) {
+  return pairs.reduce((t, [from, to]) => t.replace(new RegExp(`\\b${from.slice(0, 7)}[0-9a-f]{0,33}\\b`, 'g'), (m) => (from.startsWith(m) ? to.slice(0, m.length) : m)), text);
+}
+
+// When the pull request branch moved since the run (e.g. rebased on GitHub), replays the run's commits onto the new
+// head in the clone, without a worktree. Returns the result to check again, or null when the branch didn't move.
+// Throws when they don't apply cleanly. deps: { clone, git }
+async function moveOntoNewHead(result, progress, { clone, git }) {
+  const branch = result.branches.find((b) => b.key === 'head');
+  if (!branch || progress.pushed?.head) return null;
+  await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch.name}:refs/remotes/origin/${branch.name}`]);
+  const head = (await git(['-C', clone, 'rev-parse', '--verify', `refs/remotes/origin/${branch.name}`])).trim();
+  if (head === result.headSha) return null;
+  const ref = `refs/heads/${branch.local}`;
+  await git(['-C', clone, 'update-ref', ref, branch.tip]);
+  let out;
+  try {
+    out = await git(['-C', clone, 'replay', '--onto', head, `${result.headSha}..${ref}`]);
+  } catch {
+    throw Object.assign(new Error('The fix commits conflict with the new head'), { headMoved: true });
+  }
+  const tip = /^update \S+ ([0-9a-f]{40}) /m.exec(out)?.[1];
+  const commits = tip ? (await git(['-C', clone, 'log', '--reverse', '--format=%H%x1f%s', `${head}..${tip}`])).split('\n').filter(Boolean).map((l) => {
+    const [sha, subject] = l.split('\x1f');
+    return { sha, subject };
+  }) : [];
+  // A commit that became empty is dropped, and then the SHAs in replies can't be matched
+  if (commits.length !== branch.commits.length) throw Object.assign(new Error('Some fix commits are already on the new head'), { headMoved: true });
+  await git(['-C', clone, 'update-ref', ref, tip]);
+  const pairs = branch.commits.map((c, i) => [c.sha, commits[i].sha]);
+  const swap = (text) => swapShas(text, pairs);
+  const { files, risky } = changedFiles(await git(['-C', clone, 'diff', '--raw', '--no-renames', head, tip]));
+  const branches = result.branches.map((b) => (b === branch ? { ...b, baseSha: head, tip, commits, files, risky } : { ...b, pull: b.pull && { ...b.pull, body: swap(b.pull.body) } }));
+  return { ...result, headSha: head, branches,
+    summary: swap(result.summary),
+    issues: result.issues.map((i) => ({ ...i, body: swap(i.body) })),
+    review: result.review && { body: swap(result.review.body), comments: result.review.comments.map((c) => ({ ...c, body: swap(c.body) })) },
+    prBody: result.prBody == null ? result.prBody : swap(result.prBody),
+    replies: result.replies.map((r) => ({ ...r, body: swap(r.body) })),
+    risky: [...new Set(branches.flatMap((b) => b.risky))] };
+}
+
+// Pushes the branches, then creates issues and pull requests, edits the pull request body, posts the review and the replies.
 // progress: what an earlier attempt already did (kept by the caller), so a retry does only the rest.
 // deps: { clone, git(args), rest(method, endpoint, body), read(endpoint), findings, save(progress) }
 async function publish(pr, result, progress, deps) {
@@ -168,6 +218,13 @@ async function publish(pr, result, progress, deps) {
     if (progress.pulls[branch.key]) continue;
     const made = await deps.rest('POST', `repos/${pr.repo}/pulls`, { title: branch.pull.title, body: fillLinks(branch.pull.body, links()), head: branch.name, base: branch.base, draft: true });
     progress.pulls[branch.key] = made.html_url;
+    await deps.save?.(progress);
+  }
+  if (result.prBody != null && !progress.body) {
+    const current = (await deps.read(`repos/${pr.repo}/pulls/${pr.number}`)).body ?? '';
+    if (current !== result.bodyBefore) throw new Error('The pull request body changed since the run; run the fix again');
+    await deps.rest('PATCH', `repos/${pr.repo}/pulls/${pr.number}`, { body: fillLinks(result.prBody, links()) });
+    progress.body = true;
     await deps.save?.(progress);
   }
   if (result.review && !progress.review) {
@@ -210,4 +267,4 @@ async function publish(pr, result, progress, deps) {
   return progress;
 }
 
-module.exports = { APPLY_SCHEMA, applyHandback, collectResult, changedFiles, branchPatch, replyEndpoint, fillLinks, publish, headBranch };
+module.exports = { APPLY_SCHEMA, applyHandback, collectResult, changedFiles, branchPatch, replyEndpoint, fillLinks, publish, moveOntoNewHead, swapShas, headBranch };

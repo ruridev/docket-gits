@@ -463,6 +463,7 @@ function plBodyHtml() {
     const tree = `<div class="pl-tree" style="padding-left:${6 + d * 16}px">${toggle}<span class="pl-dot${n.issue ? ' iss' : ''}"></span>${avatars}
       <button class="pl-t${n.title ? '' : ' empty'}" data-pl-row="${esc(n.id)}">${esc(n.title || tr('pl.untitled'))}</button>
       ${plConflict(n) ? `<span class="chip bad">${tr('pl.conflict')}</span>` : changed ? `<span class="chip warn">${tr('pl.changed')}</span>` : ''}
+      ${g?.inProject === false ? `<span class="chip" title="${esc(tr('pl.notInProjectTitle'))}">${tr('pl.notInProject')}</span>` : ''}
       ${n.issue && !hide.has('number') ? `<a class="num" href="${esc(safeUrl(plIssueUrl(n)))}" target="docket-viewer">${n.repo ? esc(n.repo.split('/')[1]) : ''}#${n.issue}</a>` : ''}
       ${d + 1 < PL_DEPTH ? `<span class="pl-addw"><button class="pl-add" data-pl-menu="${esc(n.id)}" title="${esc(tr('pl.addChild'))}" aria-expanded="${menu}">+</button>${menu ? `<span class="pop"><button data-pl-add="${esc(n.id)}">${tr('pl.addNew')}</button><button data-pl-import="${esc(n.id)}">${tr('pl.import')}</button></span>` : ''}</span>` : ''}</div>`;
     const span = plSpan(n);
