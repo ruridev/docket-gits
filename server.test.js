@@ -1516,6 +1516,13 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   for (const c of calls) assert.match(c.args[c.args.indexOf('-p') + 1], /## The folder of this run[\s\S]*no local clone/);
   // No clone of the repository under the working directory, so docket-gits keeps its own
   assert.ok(fs.existsSync(path.join(dir, 'home', 'repos', 'acme', 'api', '.git')));
+  // A self-review with no findings can be dropped without posting; a fix plan cannot
+  assert.equal((await api('/api/mine/discard', { key: mineKey })).status, 409);
+  await api('/api/mine/run', { key: mineKey, mode: 'self' });
+  await wait('mine', 'planned');
+  assert.equal((await api('/api/mine/discard', { key: mineKey })).status, 200);
+  await wait('mine', 'idle');
+  assert.equal((await api('/api/mine/apply', { key: mineKey, decisions: {}, confirmed: true })).status, 409);
   const file = path.join(dir, '.claude', 'skills', 'docket-claude-review', 'SKILL.md');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, 'Review instructions');

@@ -1849,6 +1849,11 @@ async function handle(req, res) {
       return send(res, 200, { ok: true });
     }
     if (url.pathname === '/api/mine/discard') {
+      // A self-review with no findings: drop it without posting anything
+      if (mine.status === 'planned' && mine.mode === 'self' && mine.findings?.length === 0) {
+        updateEntry(body.key, { status: 'idle', error: null, findings: null, summary: null, raw: null, unverified: [], sessionId: null });
+        return send(res, 200, { ok: true });
+      }
       if (mine.status !== 'ready') return send(res, 409, { error: E('cannotPublish') });
       fs.rmSync(resultFile(body.key), { force: true });
       updateEntry(body.key, { status: 'planned', error: null, result: null, publishProgress: null });

@@ -919,6 +919,7 @@ function openMine(key) {
         ${e.sessionId ? `<button data-apply-comments>${tr('applyComments')}</button>` : ''}
         ${e.lastLog ? `<button data-log="${esc(key)}">${tr('log')}</button>` : ''}
         <span style="flex:1"></span>
+        ${e.mode === 'self' && findings?.length === 0 ? `<button data-discard-plan>${tr('pub.discard')}</button>` : ''}
         ${findings ? `<span class="muted">${tr('decided', { n: decided, total: findings.length })}</span>` : ''}
         <label><input type="checkbox" data-confirmed ${draft.confirmed ? 'checked' : ''} ${findings ? '' : 'disabled'}> ${tr('confirmed')}</label>
         <button class="primary" data-submit ${ready ? '' : 'disabled'}>${tr('submit')}</button>
@@ -945,6 +946,18 @@ function openMine(key) {
       if (!confirmTwice(t, `apply-comments-btn:${key}`, tr('confirmRun'))) return;
       try {
         await applyComments(key);
+        dlg.close();
+        load();
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
+    if (t.matches('[data-discard-plan]')) {
+      if (!confirmTwice(t, `discard-plan:${key}`, tr('pub.confirmDiscard'))) return;
+      try {
+        await api('/api/mine/discard', { method: 'POST', body: { key } });
+        saveDraft(key, {});
         dlg.close();
         load();
       } catch (err) {
