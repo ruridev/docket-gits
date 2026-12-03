@@ -388,6 +388,15 @@ test('pendingComments: returns non-empty comments by others and review bodies af
   assert.deepEqual(pendingComments({}, 'me'), []);
 });
 
+test('pendingComments: my latest review body counts until I post a PR comment after it', () => {
+  const c = (login, url, createdAt) => ({ author: { login }, body: 'x', url, createdAt });
+  const r = (login, url, submittedAt) => ({ author: { login }, body: 'x', url, submittedAt });
+  const n = { comments: { nodes: [] }, reviews: { nodes: [r('me', 'r0', '2025-12-31T00:00:00Z'), r('me', 'r1', '2026-01-01T00:00:00Z')] } };
+  assert.deepEqual(pendingComments(n, 'me').map((t) => t.url), ['r1']);
+  n.comments.nodes.push(c('me', 'c1', '2026-01-02T00:00:00Z'));
+  assert.deepEqual(pendingComments(n, 'me'), []);
+});
+
 test('mergeMine: out-of-scope comments leave the list and count, and come back on a new reply', () => {
   const c = (login, url) => ({ author: { login }, body: 'x', url });
   const t = (...cs) => ({ isResolved: false, root: { nodes: [cs[0]] }, comments: { nodes: [cs.at(-1)] } });

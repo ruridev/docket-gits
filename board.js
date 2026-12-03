@@ -202,16 +202,17 @@ function pendingThreads(node, login, appliedAt = 0) {
 }
 
 // PR-level comments (Conversation comments, review bodies) have no resolved state, so
-// anything others wrote after my last PR-level comment counts as unaddressed
+// anything written after my last Conversation comment (replies are posted as those) counts as unaddressed
+// My own latest review body counts too (a self-review on my own PR; a newer one replaces the older ones)
 // NOTE: replying to just one clears all earlier ones. Store per-comment state locally if that's needed
 function pendingComments(node, login) {
-  const all = [
-    ...(node.comments?.nodes || []).map((c) => ({ ...c, at: c.createdAt })),
-    ...(node.reviews?.nodes || []).map((r) => ({ ...r, at: r.submittedAt })),
-  ].filter((c) => c.at && c.body?.trim());
-  const lastMine = all.filter((c) => c.author?.login === login).map((c) => c.at).sort().at(-1) || '';
+  const comments = (node.comments?.nodes || []).map((c) => ({ ...c, at: c.createdAt, mine: c.author?.login === login }));
+  const reviews = (node.reviews?.nodes || []).map((r) => ({ ...r, at: r.submittedAt, mine: false })).filter((r) => r.at && r.body?.trim());
+  const myLatest = reviews.filter((r) => r.author?.login === login).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+  const all = [...comments, ...reviews.filter((r) => r.author?.login !== login || r === myLatest)].filter((c) => c.at && c.body?.trim());
+  const lastMine = all.filter((c) => c.mine).map((c) => c.at).sort().at(-1) || '';
   return all
-    .filter((c) => c.author?.login !== login && c.at > lastMine)
+    .filter((c) => !c.mine && c.at > lastMine)
     .sort((a, b) => a.at.localeCompare(b.at))
     .map((c) => ({ kind: 'comment', author: c.author?.login || null, url: c.url, path: null, line: null, comment: c.body, lastUrl: c.url }));
 }
