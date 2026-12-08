@@ -806,7 +806,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'setup-proxy.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1630,7 +1630,7 @@ test('buildReviewPrompt: asks for what could not be confirmed by reading', () =>
   assert.match(p, /list only what you needed to confirm by reading but could not/);
 });
 
-test('setupSandbox: the setup command gets ~/.npmrc without its tokens and a proxy URL of its own; the key stays in data/', { skip: process.platform !== 'darwin' && 'macOS only' }, async () => {
+test('setupSandbox: the setup command gets ~/.npmrc without its tokens and a proxy URL of its own; the key stays in data/', { skip: !require('./jail').available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-')));
   const npmrc = path.join(dir, 'user-npmrc');
   fs.writeFileSync(npmrc, '@acme:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=user-token\n');

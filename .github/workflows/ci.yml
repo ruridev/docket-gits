@@ -23,6 +23,15 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
 
+      # The setup command's and the browser's sandbox on Linux (jail.js): bubblewrap, which needs unprivileged user
+      # namespaces (Ubuntu 24.04 restricts them with AppArmor by default)
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # Some tests still assume POSIX paths and symlinks, so on Windows they are reported but don't fail the run
       - name: Test
         run: npm test

@@ -252,7 +252,7 @@ test('runSetup: nothing to run, or no OS sandbox to run it in, is not an error',
   assert.equal(fs.existsSync(path.join(cwd, 'ran')), false);
 });
 
-test('runSetup: runs in the sandbox, with no credentials and the network only through the setup proxy', { skip: !jail.available() && 'macOS only' }, async (t) => {
+test('runSetup: runs in the sandbox, with no credentials and the network only through the setup proxy', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
   const root = tmpdir(t);
   const cwd = path.join(root, 'wt');
   const home = path.join(root, 'home');
@@ -298,7 +298,7 @@ test('runSetup: runs in the sandbox, with no credentials and the network only th
   assert.equal(slow.ok, false);
 });
 
-test('runSetup: a pull request\'s .npmrc can\'t name the programs npm runs (git=./x.sh runs even with --ignore-scripts)', { skip: !jail.available() && 'macOS only' }, async (t) => {
+test('runSetup: a pull request\'s .npmrc can\'t name the programs npm runs (git=./x.sh runs even with --ignore-scripts)', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
   const root = tmpdir(t);
   const cwd = path.join(root, 'wt');
   fs.mkdirSync(cwd);
@@ -315,7 +315,7 @@ test('runSetup: a pull request\'s .npmrc can\'t name the programs npm runs (git=
   assert.equal(fs.existsSync(path.join(cwd, 'ran')), false);
 });
 
-test('runSetup: a .git a run left in the worktree can\'t hand git a config of its own', { skip: !jail.available() && 'macOS only' }, async (t) => {
+test('runSetup: a .git a run left in the worktree can\'t hand git a config of its own', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
   const root = tmpdir(t);
   const cwd = path.join(root, 'wt');
   fs.mkdirSync(cwd);

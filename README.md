@@ -16,7 +16,7 @@ Everything runs on your machine. There are no dependencies to install, and state
 
 ## Getting started
 
-Needs Node.js 22+, macOS or Linux, and a logged-in [GitHub CLI](https://cli.github.com/) and [Claude Code](https://claude.com/claude-code).
+Needs Node.js 22+, macOS or Linux (on Windows, WSL2), and a logged-in [GitHub CLI](https://cli.github.com/) and [Claude Code](https://claude.com/claude-code).
 
 ```bash
 git clone https://github.com/ruridev/docket-gits.git
@@ -44,8 +44,8 @@ flowchart TB
   end
   subgraph J["Sandboxed: no credentials, no docket-gits data"]
     RUN["AI run, claude -p<br/>Claude Code sandbox, no token"]
-    SET["Setup command<br/>sandbox-exec"]
-    PW["Browser for Playwright<br/>sandbox-exec"]
+    SET["Setup command<br/>sandbox-exec / bubblewrap"]
+    PW["Browser for Playwright<br/>sandbox-exec / bubblewrap"]
   end
   B --> API
   PUB --> GH

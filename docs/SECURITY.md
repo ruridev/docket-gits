@@ -25,8 +25,8 @@ Please report security problems privately through [GitHub's private vulnerabilit
 | AI run | Claude Code's sandbox: no credentials, no docket-gits data, no internet, writes only its worktree and the package cache. Registries and local ports are off by default. |
 | The pull request's `.claude/` | Not loaded. Its settings, hooks, skills and plugins can't widen the sandbox. |
 | Comments | Read only by runs that commit and publish nothing (review, self-review, fix plan). A fix run gets only the plan you approved. |
-| Setup command | Its own sandbox (`sandbox-exec`). Network only through a proxy that passes reads and adds your registry token itself. |
-| Browser for Playwright | Its own sandbox (`sandbox-exec`), off by default. Reaches loopback only. Turning it on also lets runs use local ports. |
+| Setup command | Its own sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Network only through a proxy that passes reads and adds your registry token itself. |
+| Browser for Playwright | Its own sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux), off by default. Reaches loopback only. Turning it on also lets runs use local ports. |
 
 `npm run check:sandbox` checks all this with one short real run.
 
@@ -80,13 +80,14 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 
 A run can't read any credential file, so it can't install from a registry you sign in to. A setup command fills that gap for npm registries only: docket-gits adds the tokens from your `~/.npmrc` for it. Give the repository a setup command under **Settings → Agent settings → Claude settings** (for example `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`): docket-gits runs it in the worktree before each run, and the run starts with the dependencies in place. If it fails, the run stops with its output.
 
-What it installs and how is up to the pull request (the lockfile, `.npmrc`, install code) and to files earlier runs left in the worktree, so the command runs in a sandbox of its own (macOS `sandbox-exec`):
+What it installs and how is up to the pull request (the lockfile, `.npmrc`, install code) and to files earlier runs left in the worktree, so the command runs in a sandbox of its own (`sandbox-exec` on macOS, `bubblewrap` on Linux and WSL2):
 
-- It can't read credentials (`~/.npmrc` included) or docket-gits' data, can't open apps or send Apple events, and writes only the worktree, the package cache and its own temp folder.
+- It can't read credentials (`~/.npmrc` included) or docket-gits' data, can't open apps or send Apple events (macOS), can't see or signal other processes, and writes only the worktree, the package cache and its own temp folder.
 - It reaches the network only through docket-gits: the registries in your `~/.npmrc` (or the npm registry when it names none) and GitHub's download hosts (`codeload.github.com`, `*.githubusercontent.com`). The other package registries and the hosts you allow for runs are reachable only for repositories whose runs may reach registries.
 - docket-gits ends TLS with a certificate authority of its own (made in `data/`, trusted only by the setup command through `NODE_EXTRA_CA_CERTS`), for every host. Only reads (GET and HEAD, without a body) go through, with your token added for the registry it belongs to, so the command never holds the token and can upload nothing anywhere.
 - The command gets your `~/.npmrc` without its tokens, the env vars of runs (not the server's), and a proxy address that works only while it runs. Credentials other than `~/.npmrc` tokens (SSH keys for `git+ssh` dependencies, `~/.bundle/config`, ...) are not available to it.
-- Without `sandbox-exec` (Linux) the setup command is not run, and the run goes on without it.
+- On Linux the sandbox has a network of its own with nothing in it but its loopback; docket-gits carries only the proxy's port into it (over a Unix socket, `jail-bridge.js`).
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, native Windows) the setup command is not run, and the run goes on without it.
 
 Downloads alone can still leak data slowly, since which packages are fetched can be seen in public download counts. A command that runs the pull request's code (install scripts, a `Gemfile`, a `yarnPath`, `pip install -e`) could use that to send out files your user can read. So give the setup command flags that run nothing from the pull request:
 
@@ -99,12 +100,12 @@ Count any other command (yarn, bundler, pip, ...) as running the pull request's 
 
 ## The browser for Playwright
 
-**Give AI runs a browser for Playwright** (off by default) starts Chromium outside Claude Code's sandbox, since it can't start inside. docket-gits puts the browser and its Playwright server in a sandbox of their own (macOS `sandbox-exec`) instead:
+**Give AI runs a browser for Playwright** (off by default) starts Chromium outside Claude Code's sandbox, since it can't start inside. docket-gits puts the browser and its Playwright server in a sandbox of their own (`sandbox-exec` on macOS, `bubblewrap` on Linux and WSL2) instead:
 
-- They can't read what a run can't (credentials, docket-gits' data), write only their temp folder, and can't open apps or send Apple events.
-- They reach only loopback. Page traffic goes through a proxy that lets through only hosts resolving to loopback.
+- They can't read what a run can't (credentials, docket-gits' data), write only their temp folder, can't open apps or send Apple events (macOS), and can't see or signal other processes.
+- They reach only loopback. Page traffic goes through a proxy that lets through only hosts resolving to loopback, loopback addresses included. On Linux that proxy's port is the only way out of the sandbox's own network, and docket-gits reaches the Playwright server through a Unix socket.
 - Chromium's own sandbox is off there; this outer sandbox is the fence.
-- Without `sandbox-exec` (Linux) there is no browser, and runs are told so.
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, native Windows) there is no browser, and runs are told so.
 
 ## The server and your data
 

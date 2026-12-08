@@ -126,7 +126,7 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
   }
   const lease = sandbox && sandbox.lease();
   const setup = await runSetup(ws.cwd, command, { extra: runEnv(config.runEnv), sandbox: sandbox && { ...sandbox, proxy: lease.url } }).finally(() => lease?.release());
-  if (setup.skipped) console.warn(`setup ${pr.repo}: not run, the setup command needs the macOS sandbox (sandbox-exec)`);
+  if (setup.skipped) console.warn(`setup ${pr.repo}: not run, the setup command needs an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux)`);
   if (!setup.ok) return { ok: false, error: E('setupFailed', { message: setup.output }) };
   return fn({ ...ws, workdir });
 }
