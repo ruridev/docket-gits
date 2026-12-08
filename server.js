@@ -9,6 +9,7 @@ const { MAX_DEPTH, parsePlan, serializePlan, flatten, syncSnapshot, fieldsOf, sn
 const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
+const runmode = require('./runmode');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
 const { HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
@@ -93,10 +94,11 @@ function modelOptions(cfg) {
 // channel: the run's docket-act (openAct), whose socket the sandbox lets through and whose command comes first on PATH
 // plugin: where the run takes docket-gits' skills from (skills.js runPlugin). Every run but a post's text keeps to
 // the turns limit of the settings (runMaxTurns, 0: none)
-function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null, plugin = null) {
+// fence: false runs it without the sandbox (runmode.js stepOf); the rest stays the same
+function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null, plugin = null, fence = true) {
   const network = cfg.repos?.[repo]?.network === true;
   const turns = Math.floor(Number(cfg.runMaxTurns)) > 0 ? ['--max-turns', String(Math.floor(Number(cfg.runMaxTurns)))] : [];
-  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin,
+  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin, fence,
     network: { allowLocal: cfg.runLocalhost === true || cfg.runBrowser === true, domains: network && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] } });
   if (mode === 'compose') return ['--tools', '', '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
   // Every Bash command runs in the sandbox (it can't leave it), so allow them all: without this, claude still asks
@@ -116,9 +118,12 @@ function dropWorktrees(before, after) {
 // Runs fn(ws) in the pull request's worktree (see workspace.js). clone: false gives an empty folder (a post's text needs no code).
 // workdir: the user's working directory: where their clones are found, read-only for runs
 // withSetup: false skips the repository's setup command (a review only reads the code)
+// A step on the code runs tools, so where the workspace's run mode doesn't let it run here it stops before the clone
 async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
   const unsafe = cwdError(workdir);
   if (unsafe) return { ok: false, error: unsafe };
+  const step = runmode.stepOf(config);
+  if (clone && step.blocked) return { ok: false, error: E(step.blocked) };
   if (!clone) {
     const cwd = path.join(W().home, 'empty');
     fs.mkdirSync(cwd, { recursive: true });
@@ -138,7 +143,7 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
     return { ok: false, error: E('setupFailed', { message: `docket-gits could not start the setup sandbox: ${e.message}` }) };
   }
   const lease = sandbox && sandbox.lease();
-  const setup = await runSetup(ws.cwd, command, { extra: runEnv(config.runEnv), sandbox: sandbox && { ...sandbox, proxy: lease.url } }).finally(() => lease?.release());
+  const setup = await runSetup(ws.cwd, command, { extra: runEnv(config.runEnv), sandbox: sandbox && { ...sandbox, proxy: lease.url }, unfenced: step.fence === false }).finally(() => lease?.release());
   if (setup.skipped) console.warn(`setup ${pr.repo}: not run, the setup command needs an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux)`);
   if (!setup.ok) return { ok: false, error: E('setupFailed', { message: setup.output }) };
   return fn({ ...ws, workdir });
@@ -1049,7 +1054,10 @@ async function ghIn(args, input) {
 const hostingNow = () => github({ gh: ghIn, login: () => state.viewer?.login || config.ghUser || '' });
 
 // Writes to the user's own pull requests: sent right away only when the settings say so, and at most this many a run
-const actSettings = () => ({ mineAuto: config.actMineAuto === true, mineMax: Math.max(0, Math.min(100, Number(config.actMineMax) || 0)), riskyPaths: config.riskyPaths });
+// What docket-act's rules read of a workspace's settings. The run mode (runmode.js) is not among them: its defense
+// rules are the same in easy mode
+const actSettingsOf = (cfg) => ({ mineAuto: cfg.actMineAuto === true, mineMax: Math.max(0, Math.min(100, Number(cfg.actMineMax) || 0)), riskyPaths: cfg.riskyPaths });
+const actSettings = () => actSettingsOf(config);
 
 // The pending list (writes waiting for the user) and the record of docket-act's writes, per workspace
 const pendingFile = () => wsFile('pending.json');
@@ -1285,6 +1293,7 @@ function sanitizeConfig(body) {
   if ('roles' in out) out.roles = Object.fromEntries(Object.entries(out.roles).filter(([k, v]) => k in skills.ROLES && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
   if ('agent' in out && !['claude', 'hermes'].includes(out.agent)) delete out.agent;
+  if ('runMode' in out && !runmode.MODES.includes(out.runMode)) delete out.runMode;
   if ('hermesBaseUrl' in out && out.hermesBaseUrl.trim() && !hermes.localBase(out.hermesBaseUrl)) delete out.hermesBaseUrl;
   if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
   if ('hermesBin' in out && (/[\r\n]/.test(out.hermesBin) || out.hermesBin.length > 300)) delete out.hermesBin;
@@ -1382,7 +1391,8 @@ const pruneOldLogs = () => {
 // the folders any of them names (as they are when it starts)
 let browserGateway = null;
 function browserEndpoint() {
-  browserGateway = browserGateway || outsideWorkspace(() => startGateway({ home: DOCKET_HOME, denyRead: [...deniedPaths(DATA_DIR), ...[...openWs.values()].flatMap((w) => denyPaths(w.config.runDenyRead))] })).catch((e) => {
+  // Without the sandbox only easy-mode workspaces run at all (runmode.js), so its browsers start unfenced
+  browserGateway = browserGateway || outsideWorkspace(() => startGateway({ home: DOCKET_HOME, fence: runmode.sandboxHere(), denyRead: [...deniedPaths(DATA_DIR), ...[...openWs.values()].flatMap((w) => denyPaths(w.config.runDenyRead))] })).catch((e) => {
     browserGateway = null;
     throw e;
   });
@@ -1398,14 +1408,17 @@ function runAgent(prompt, opts) {
 // checks: false for a review, which runs no tests (see workspaceNote). Every run on a pull request's worktree gets its
 // own docket-act socket, its only way to the Git hosting, closed when the run ends; what it left in the pending
 // list then goes through the workspace's check steps
+// A run the workspace's run mode doesn't let run here (runmode.js) is not started: its card says why
 async function startAgent(prompt, opts) {
+  const step = runmode.stepOf(config, { toolless: opts.mode === 'compose' && config.agent !== 'hermes' });
+  if (step.blocked) return { ok: false, error: E(step.blocked) };
   let channel = null;
   try {
     channel = opts.mode === 'compose' ? null : await openAct(opts);
   } catch (e) {
     return { ok: false, error: `docket-gits could not open docket-act for this run: ${e.message}` };
   }
-  const run = { ...opts, act: channel };
+  const run = { ...opts, act: channel, fence: step.fence };
   let res;
   try {
     res = await (config.agent === 'hermes' ? startHermes(prompt, run) : startClaude(prompt, { ...run, plugin: opts.mode === 'compose' ? null : await skills.runPlugin() }));
@@ -1418,14 +1431,14 @@ async function startAgent(prompt, opts) {
 
 // The same run with Hermes Agent, the workspace's other AI (hermes.js). Its output goes to the same log files.
 // It isn't carried over a restart: the card goes back like an interrupted run (startWorkspace)
-function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null }) {
+function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null, fence = true }) {
   const mode = forced || (readOnly ? 'read' : 'apply');
   const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
   return hermes.runHermes({
     hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
-    kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true, act: channel,
+    kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true, act: channel, fence,
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
     skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills'), dataDir: DATA_DIR, logBase: base,
     ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
@@ -1441,7 +1454,7 @@ function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readO
   });
 }
 
-function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null, plugin = null }) {
+function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null, plugin = null, fence = true }) {
   return new Promise((resolve) => {
     // Throwing (e.g. log file can't be opened) would leave the caller's card stuck running, so return a failure
     // If it throws after starting (e.g. saving state fails), claude is running, so return the result on close
@@ -1452,7 +1465,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       const mode = forced || (readOnly ? 'read' : 'apply');
       // Runs in a worktree are told what it lacks and where the user's clone is (a post's text needs no folder)
       const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
-      const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel, plugin)];
+      const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel, plugin, fence)];
       if (resume) args.push('--resume', resume);
       fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
       const base = path.join(logDir(), logName);
@@ -2011,7 +2024,10 @@ function boardPayload() {
     pending: W().pending.map(pendingView),
     acts: W().acts,
     workspace: { id: W().id, name: W().name },
-    workspaces: workspaces.list(DATA_DIR),
+    // easy: the workspace runs without the sandbox (runmode.js), always marked on screen
+    workspaces: workspaces.list(DATA_DIR).map((w) => ({ ...w, easy: runmode.modeOf(openWs.get(w.id)?.config) === 'easy' })),
+    // sandbox: this PC has the OS sandbox (the run mode is then not offered: safe applies); mode: the one that applies
+    run: { sandbox: runmode.sandboxHere(), mode: runmode.modeOf(config) },
     config: W().config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
@@ -2246,6 +2262,9 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { removed, ...logStats(logDir()) });
   }
   if (req.method === 'PUT' && url.pathname === '/api/config') {
+    // Easy mode is turned on only with the user's confirmation of its warning (runmode.js)
+    const refused = runmode.changeError(W().config, body);
+    if (refused) return send(res, 400, { error: E(refused) });
     setConfig(sanitizeConfig(body));
     pump();
     schedulePoll();
@@ -2554,4 +2573,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { actSettingsOf, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
