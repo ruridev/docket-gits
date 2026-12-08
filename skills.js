@@ -10,8 +10,8 @@
 //   - composite: judgments and actions in order or in a loop (address comments, self-review until clean, ...).
 //     The AI follows it inside the run; docket-gits keeps only the outer limits (turns, time).
 // Runs pick a skill per role (ROLES, setting roles): the plugin's by default, or one of the user's skills.
-// Claude runs load the plugin with --plugin-dir unless the user installed the same one; Hermes can't read Claude
-// plugins, so its runs get a copy (copyForHermes). docket-gits never writes a skills folder on its own: "copy to
+// Claude runs load the plugin with --plugin-dir unless the user installed the same one; Hermes and OpenCode can't read
+// Claude plugins, so their runs get a copy (copyForHermes). docket-gits never writes a skills folder on its own: "copy to
 // customise" writes a new skill there only when the user asks.
 
 const crypto = require('node:crypto');
@@ -97,12 +97,12 @@ function roleSkill(cfg = {}, role) {
   return NAME.test(set) ? set : fallback;
 }
 
-// How a run calls a skill: /docket-gits:<name> for Claude Code (from the plugin), /docket-gits-<name> for Hermes
-// (the copy its run gets, see copyForHermes), /<name> for the user's own
+// How a run calls a skill: /docket-gits:<name> for Claude Code (from the plugin), /docket-gits-<name> for Hermes and
+// OpenCode (the copy their runs get, see copyForHermes), /<name> for the user's own
 function invocation(ref, agent = 'claude') {
   if (!ref.startsWith(`${PLUGIN}:`)) return `/${ref}`;
   const name = ref.slice(PLUGIN.length + 1);
-  return agent === 'hermes' ? `/${PLUGIN}-${name}` : `/${ref}`;
+  return agent === 'hermes' || agent === 'opencode' ? `/${PLUGIN}-${name}` : `/${ref}`;
 }
 
 // The start of a run's prompt for a role: its skill, called with the pull request

@@ -47,6 +47,8 @@ test('roleSkill / roleHead: the plugin skill by default, a chosen one, never an 
   assert.equal(skills.roleHead({}, 'review', pr), '/docket-gits:review https://github.com/o/r/pull/1');
   assert.equal(skills.roleHead({ agent: 'hermes' }, 'review', pr), '/docket-gits-review https://github.com/o/r/pull/1');
   assert.equal(skills.roleHead({ agent: 'hermes', roles: { review: 'mine' } }, 'review', pr), '/mine https://github.com/o/r/pull/1');
+  assert.equal(skills.roleHead({ agent: 'opencode' }, 'review', pr), '/docket-gits-review https://github.com/o/r/pull/1');
+  assert.equal(skills.roleHead({ agent: 'opencode', roles: { review: 'mine' } }, 'review', pr), '/mine https://github.com/o/r/pull/1');
 });
 
 test('copyForHermes: every skill as docket-gits-<name>, with the paths and arguments Claude Code fills in written out', () => {

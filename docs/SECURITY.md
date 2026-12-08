@@ -81,7 +81,7 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 
 Each workspace has a run mode, under **Settings → This workspace → Run mode**. The field shows only where there is no OS sandbox (Windows outside Docker, or Linux where `bubblewrap` can't start); on macOS and on Linux with a working `bubblewrap`, safe mode always applies.
 
-- **Safe** (the default): everything above holds. Where there is no sandbox, the steps that need it (reviews, fixes, fix plans, check steps, setup commands, the browser for Playwright, every Hermes run) don't run, and their cards say why and link to [running in Docker](setup.md#windows). The text of a post, a Claude run with no tools, still runs.
+- **Safe** (the default): everything above holds. Where there is no sandbox, the steps that need it (reviews, fixes, fix plans, check steps, setup commands, the browser for Playwright, every OpenCode and Hermes run) don't run, and their cards say why and link to [running in Docker](setup.md#windows). The text of a post, a Claude run with no tools, still runs.
 - **Easy**: every step runs as in safe mode, only without the sandbox: AI runs, the repository's commands, setup commands and the browser run on this PC as you. A run can then read your credentials, write outside its worktree and reach any host. It can also read your GitHub token and use it directly, going around `docket-act` and your approval. Pull requests others opened can run commands on this PC. Use easy mode only for your own requirements and repositories: what happens in that workspace is your responsibility.
 - Turning easy mode on shows these risks and needs you to tick a confirmation; the server refuses the change without it. A workspace in easy mode is marked **Easy mode** in the workspace switcher, and a new workspace copied from it starts in safe mode.
 - docket-gits' own rules don't change in easy mode: writes to others' pull requests still wait in **Approvals**, and docket-gits never merges them. Only the sandbox that kept runs from going around those rules is gone.
@@ -132,15 +132,26 @@ Count any other command (yarn, bundler, pip, ...) as running the pull request's 
 - Chromium's own sandbox is off there; this outer sandbox is the fence.
 - Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows outside Docker) there is no browser, and runs are told so.
 
+## OpenCode
+
+A workspace can also run its AI work with [OpenCode](https://opencode.ai) on a local model; docket-gits is checked with OpenCode 1.19.6. As for Hermes, the whole OpenCode process runs inside docket-gits' sandbox:
+
+- Each run gets a fresh home (none of your keys, settings or sessions), with OpenCode's database in it, removed afterwards. The run's record is written outside it by docket-gits, where the run can't read it.
+- It can't read what a Claude run can't, nor your own OpenCode folders (`~/.config/opencode`, `~/.local/share/opencode` with its `auth.json`, `~/.cache/opencode`, `~/.local/state/opencode`, their `XDG_*` places, `OPENCODE_CONFIG_DIR`). It writes only its home, plus the worktree and what a commit needs in the clone for runs that change code or run tests.
+- Its network is the model server's port on this PC and the run's `docket-act`. Update checks, model list and LSP downloads and sharing are off, and each run has a title, so OpenCode makes no second model call to name it.
+- A pull request's own OpenCode setup is not used. OpenCode reads a repository's `opencode.json`, `.opencode/` (agents, commands, tools, and plugins: JavaScript it runs) and its `.claude/skills`. docket-gits turns these off (`OPENCODE_DISABLE_PROJECT_CONFIG`, `OPENCODE_PURE`, `OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_EXTERNAL_SKILLS`), but OpenCode 1.19.6 still imports the plugins in `.opencode/plugin(s)/` and those `opencode.json` names. So a run also can't read `.opencode`, `opencode.json` and `opencode.jsonc` from where it starts up to the top of the worktree, and none of their code starts. The cost: a run doesn't see those files when it reviews a change to them.
+- Skills are copied into the run's home, where none can be changed: docket-gits' own, and the one skill of yours the run calls, from your Claude Code skills folder.
+- Without that sandbox (Windows outside Docker), OpenCode is not run at all, except in [easy mode](#run-modes-safe-and-easy), where it also reads the repository's own OpenCode setup. What it hands back goes through the same checks as Claude's.
+
 ## Hermes Agent
 
-A workspace can run its AI work with [Hermes Agent](https://github.com/NousResearch/hermes-agent) instead of Claude Code, and that is the only way docket-gits uses a local model. Hermes has no sandbox of its own that docket-gits can rely on, so the whole Hermes process runs inside docket-gits' (`sandbox-exec` on macOS, `bubblewrap` on Linux), the same one as the setup command:
+A workspace can run its AI work with [Hermes Agent](https://github.com/NousResearch/hermes-agent) instead of Claude Code, and that and OpenCode are the only ways docket-gits uses a local model. Hermes has no sandbox of its own that docket-gits can rely on, so the whole Hermes process runs inside docket-gits' (`sandbox-exec` on macOS, `bubblewrap` on Linux), the same one as the setup command:
 
-- Each run gets a fresh home and Hermes home (0700, no `.env`, so no keys; Hermes' gateway starts inside the sandbox and ends with it), removed afterwards. The run's record (its events, one jsonl file per run, see [Claude Code or Hermes Agent](usage.md#claude-code-or-hermes-agent)) is written outside it by docket-gits, where the run can't read it. `--ignore-user-config` and `--ignore-rules` keep your Hermes settings, rules, memory and other skills out.
+- Each run gets a fresh home and Hermes home (0700, no `.env`, so no keys; Hermes' gateway starts inside the sandbox and ends with it), removed afterwards. The run's record (its events, one jsonl file per run, see [Claude Code, OpenCode or Hermes Agent](usage.md#claude-code-opencode-or-hermes-agent)) is written outside it by docket-gits, where the run can't read it. `--ignore-user-config` and `--ignore-rules` keep your Hermes settings, rules, memory and other skills out.
 - It can't read what a Claude run can't (credentials, docket-gits' data, other workspaces' folders) nor your own Hermes folder (`~/.hermes`, `HERMES_HOME`, `%LOCALAPPDATA%\hermes`, or the **Hermes home** set for the workspace). It writes only its home, plus the worktree and what a commit needs in the clone for runs that change code or run tests.
 - Its network is the model server's port on this PC, and nothing else: no GitHub (it reads the pull request from git), no registries, no other local ports. The model server address must be on this PC.
 - A skill set for the repository is looked up in your Hermes skills folder (`skills` in your Hermes home), not in Claude's, and only that skill is copied into the run's Hermes home, with docket-gits' own skills, where none can be changed. Nothing else in your Hermes home is read: not its `.env`, `auth.json`, settings or memory.
-- Without that sandbox (Windows outside Docker), Hermes is not run at all.
+- Without that sandbox (Windows outside Docker), Hermes is not run at all, except in [easy mode](#run-modes-safe-and-easy).
 - What it hands back goes through the same checks as Claude's: nothing is posted or pushed until you check it, and auto mode keeps its limits.
 
 ## Docker

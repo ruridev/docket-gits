@@ -1,7 +1,7 @@
 'use strict';
 
 // A workspace's run mode (settings: runMode).
-// safe (the default): AI runs, setup commands, the browser for Playwright and Hermes run only inside an OS sandbox.
+// safe (the default): AI runs, setup commands, the browser for Playwright, OpenCode and Hermes run only inside an OS sandbox.
 // Where there is none (Windows outside Docker, Linux where bubblewrap can't start) the steps that need it don't run
 // and their cards say why; a Claude run without tools (the text of a post) needs no fence and still runs.
 // easy: no sandbox. Every step runs as in safe mode, only unfenced, as the user, at the user's own risk.

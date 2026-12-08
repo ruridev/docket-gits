@@ -126,7 +126,8 @@ function bwrapArgs({ denyRead = [], allowWrite = [], denyWrite = [], home = os.h
 function wrap(cmd, args, opts = {}) {
   if (process.platform === 'darwin') return [SANDBOX_EXEC, ['-p', profile(opts), cmd, ...args]];
   if (opts.ports === '*') throw new Error('the Linux sandbox has its own loopback: name the ports');
-  const spec = { bwrap: BWRAP, fence: { denyRead: opts.denyRead, allowWrite: opts.allowWrite, denyWrite: opts.denyWrite, home: opts.home },
+  // ~ is this process's home: jail-bridge.js runs with the command's env, whose HOME is often a run's own
+  const spec = { bwrap: BWRAP, fence: { denyRead: opts.denyRead, allowWrite: opts.allowWrite, denyWrite: opts.denyWrite, home: opts.home || os.homedir() },
     ports: (opts.ports || []).map(Number), inward: opts.inward || [] };
   return [process.execPath, [BRIDGE, 'outside', JSON.stringify(spec), cmd, ...args]];
 }

@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://github.com/ruridev/docket-gits/releases/latest"><img src="https://img.shields.io/github/v/release/ruridev/docket-gits" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/ruridev/docket-gits" alt="License: MIT"></a></p>
 
-docket-gits is a local web app for code review with an AI agent. It collects the GitHub pull requests waiting on you into a kanban board, lets [Claude Code](https://claude.com/claude-code) (or [Hermes Agent](https://github.com/NousResearch/hermes-agent) with a local model) do the review, and posts to GitHub only what you agreed to, one finding at a time.
+docket-gits is a local web app for code review with an AI agent. It collects the GitHub pull requests waiting on you into a kanban board, lets [Claude Code](https://claude.com/claude-code) (or [OpenCode](https://opencode.ai) or [Hermes Agent](https://github.com/NousResearch/hermes-agent) with a local model) do the review, and posts to GitHub only what you agreed to, one finding at a time.
 
 - **Review**: pull requests where your review is requested. The AI reviews; you agree or disagree with each finding before anything is posted.
 - **Get reviewed**: your own open pull requests. Run a self-review, or triage the comments you received and let the AI plan and fix; you check the result before docket-gits pushes and replies.

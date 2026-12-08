@@ -24,6 +24,7 @@ const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIE
 const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
 const hermes = require('./hermes');
+const opencode = require('./opencode');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
@@ -1295,7 +1296,7 @@ function sanitizeConfig(body) {
   // A role's skill: one of the plugin's (docket-gits:<name>) or a skill name of the user's; empty: the default
   if ('roles' in out) out.roles = Object.fromEntries(Object.entries(out.roles).filter(([k, v]) => k in skills.ROLES && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
-  if ('agent' in out && !['claude', 'hermes'].includes(out.agent)) delete out.agent;
+  if ('agent' in out && !['claude', 'hermes', 'opencode'].includes(out.agent)) delete out.agent;
   if ('runMode' in out && !runmode.MODES.includes(out.runMode)) delete out.runMode;
   if ('hermesBaseUrl' in out && out.hermesBaseUrl.trim() && !hermes.localBase(out.hermesBaseUrl)) delete out.hermesBaseUrl;
   if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
@@ -1305,6 +1306,11 @@ function sanitizeConfig(body) {
   else if ('hermesHome' in out) out.hermesHome = denyPath(out.hermesHome) || '';
   if ('hermesRuns' in out && out.hermesRuns.trim() && !denyPath(out.hermesRuns)) delete out.hermesRuns;
   else if ('hermesRuns' in out) out.hermesRuns = denyPath(out.hermesRuns) || '';
+  if ('opencodeBaseUrl' in out && out.opencodeBaseUrl.trim() && !hermes.localBase(out.opencodeBaseUrl)) delete out.opencodeBaseUrl;
+  if ('opencodeBin' in out && (/[\r\n]/.test(out.opencodeBin) || out.opencodeBin.length > 300)) delete out.opencodeBin;
+  if ('opencodeModel' in out && (/[\r\n]/.test(out.opencodeModel) || out.opencodeModel.length > 200)) delete out.opencodeModel;
+  if ('opencodeRuns' in out && out.opencodeRuns.trim() && !denyPath(out.opencodeRuns)) delete out.opencodeRuns;
+  else if ('opencodeRuns' in out) out.opencodeRuns = denyPath(out.opencodeRuns) || '';
   if ('lanes' in out) {
     const lanes = cleanLanes(out.lanes);
     if (lanes) out.lanes = lanes;
@@ -1413,7 +1419,7 @@ function runAgent(prompt, opts) {
 // list then goes through the workspace's check steps
 // A run the workspace's run mode doesn't let run here (runmode.js) is not started: its card says why
 async function startAgent(prompt, opts) {
-  const step = runmode.stepOf(config, { toolless: opts.mode === 'compose' && config.agent !== 'hermes' });
+  const step = runmode.stepOf(config, { toolless: opts.mode === 'compose' && !['hermes', 'opencode'].includes(config.agent) });
   if (step.blocked) return { ok: false, error: E(step.blocked) };
   let channel = null;
   try {
@@ -1424,7 +1430,7 @@ async function startAgent(prompt, opts) {
   const run = { ...opts, act: channel, fence: step.fence };
   let res;
   try {
-    res = await (config.agent === 'hermes' ? startHermes(prompt, run) : startClaude(prompt, { ...run, plugin: opts.mode === 'compose' ? null : await skills.runPlugin() }));
+    res = await (['hermes', 'opencode'].includes(config.agent) ? startLocal(config.agent, prompt, run) : startClaude(prompt, { ...run, plugin: opts.mode === 'compose' ? null : await skills.runPlugin() }));
   } finally {
     await channel?.close();
   }
@@ -1432,22 +1438,28 @@ async function startAgent(prompt, opts) {
   return res;
 }
 
-// The same run with Hermes Agent, the workspace's other AI (hermes.js). Its output goes to the same log files.
-// It isn't carried over a restart: the card goes back like an interrupted run (startWorkspace)
-function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null, fence = true }) {
+// The same run with the workspace's local-model AI: Hermes Agent (hermes.js) or OpenCode (opencode.js). Its output goes
+// to the same log files. It isn't carried over a restart: the card goes back like an interrupted run (startWorkspace)
+function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null, fence = true }) {
   const mode = forced || (readOnly ? 'read' : 'apply');
   const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
-  return hermes.runHermes({
-    hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
+  const common = {
     kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true, act: channel, fence,
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
-    skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills'), dataDir: DATA_DIR, logBase: base,
+    dataDir: DATA_DIR, logBase: base,
     ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
-    onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, hermes: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
-  }).then((res) => {
+    onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, [agent]: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
+  };
+  // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from Claude Code's, as Claude runs do
+  const started = agent === 'opencode'
+    ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns },
+      skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] })
+    : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
+      skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
+  return started.then((res) => {
     try {
       const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
       fs.writeFileSync(`${base}.log`, `exit=${res.ok ? 0 : 1}\n--- stdout\n${read(`${base}.out`)}\n--- stderr\n${read(`${base}.err`)}`, { mode: 0o600 });
@@ -2198,7 +2210,7 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { running: !!run, lines: logLines(text) });
   }
   if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
-  // The models of a model server for Hermes (only one on this PC; docket-gits only reads the list)
+  // The models of a model server for Hermes or OpenCode (only one on this PC; docket-gits only reads the list)
   if (req.method === 'GET' && url.pathname === '/api/hermes/models') {
     try {
       return send(res, 200, { models: await hermes.listModels(url.searchParams.get('url') || config.hermesBaseUrl) });
@@ -2490,7 +2502,7 @@ function startWorkspace() {
   const requeue = [];
   for (const [key, e] of Object.entries(state.prs)) {
     // A check step was running: its result can't be told from the review's, so the review runs again
-    if (e.status === 'reviewing' && (e.checking || e.run?.hermes)) {
+    if (e.status === 'reviewing' && (e.checking || e.run?.hermes || e.run?.opencode)) {
       state.prs[key] = { ...e, status: 'requested', run: null, checking: null, error: E('restartInterrupted') };
       continue;
     }
@@ -2505,7 +2517,7 @@ function startWorkspace() {
     if (e.status === 'posting') state.prs[key] = { ...e, status: 'reviewed', error: E('restartPostInterrupted') };
   }
   for (const [key, e] of Object.entries(state.mine)) {
-    if ((e.status === 'applying' || e.status === 'running') && (e.checking || e.run?.hermes)) {
+    if ((e.status === 'applying' || e.status === 'running') && (e.checking || e.run?.hermes || e.run?.opencode)) {
       if (e.status === 'running') {
         state.mine[key] = { ...e, status: 'idle', run: null, error: E('restartInterrupted') };
         continue;
