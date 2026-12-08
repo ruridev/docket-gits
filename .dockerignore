@@ -1,0 +1,14 @@
+.git
+.github
+.claude
+node_modules
+data
+logs
+work
+design
+docs
+*.log
+*.test.js
+.env*
+Dockerfile
+compose.yaml
