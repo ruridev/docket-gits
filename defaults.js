@@ -107,7 +107,8 @@ const DEFAULT_CONFIG = {
   hermesModel: '',
   hermesEffort: '',
   // The user's own Hermes home, whose skills folder Hermes runs take their skills from (read only, copied into the
-  // run). Empty: HERMES_HOME, ~/.hermes, or %LOCALAPPDATA%\hermes on Windows (hermesHome in hermes.js)
+  // run). Empty: where Hermes itself looks: HERMES_HOME, else %LOCALAPPDATA%\hermes on Windows, ~/.hermes elsewhere
+  // (hermesHome in hermes.js)
   hermesHome: '',
   // Where the record of each Hermes run (its stream-json events, one jsonl file per run) is kept, never deleted by
   // docket-gits. Empty: runs/docket-gits in the Hermes home above

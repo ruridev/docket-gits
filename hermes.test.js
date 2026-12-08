@@ -71,20 +71,22 @@ test('listSkills: the skills of a Hermes skills folder, without archived ones or
   assert.deepEqual(listSkills(path.join(os.tmpdir(), 'docket-hermes-missing')), []);
 });
 
-test('hermesHome: the setting, else HERMES_HOME, else ~/.hermes, else %LOCALAPPDATA%\\hermes on Windows', (t) => {
+test('hermesHome: the setting, else Hermes\' own rule: HERMES_HOME, else %LOCALAPPDATA%\\hermes on Windows, ~/.hermes elsewhere', (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-home-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const local = path.join(home, 'Local');
-  assert.equal(hermesHome('~/my-hermes', { HERMES_HOME: '/srv/h' }, home), path.join(home, 'my-hermes'));
-  assert.equal(hermesHome('', { HERMES_HOME: path.join(home, 'h') }, home), path.join(home, 'h'));
-  // Neither exists: ~/.hermes
-  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home), path.join(home, '.hermes'));
-  fs.mkdirSync(path.join(local, 'hermes'), { recursive: true });
-  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home), path.join(local, 'hermes'));
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    assert.equal(hermesHome('~/my-hermes', { HERMES_HOME: '/srv/h' }, home, platform), path.join(home, 'my-hermes'));
+    assert.equal(hermesHome('', { HERMES_HOME: path.join(home, 'h'), LOCALAPPDATA: local }, home, platform), path.join(home, 'h'));
+  }
+  // Whether a folder exists doesn't matter: a ~/.hermes holding only logs doesn't win on Windows
   fs.mkdirSync(path.join(home, '.hermes'));
-  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home), path.join(home, '.hermes'));
+  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home, 'win32'), path.join(local, 'hermes'));
+  assert.equal(hermesHome('', { LOCALAPPDATA: ' ' }, home, 'win32'), path.join(home, 'AppData', 'Local', 'hermes'));
+  assert.equal(hermesHome('', { LOCALAPPDATA: local, HERMES_HOME: ' ' }, home, 'linux'), path.join(home, '.hermes'));
+  assert.equal(hermesHome('', {}, path.join(home, 'none'), 'darwin'), path.join(home, 'none', '.hermes'));
   // A setting that isn't a usable path is not used
-  assert.equal(hermesHome('relative', {}, home), path.join(home, '.hermes'));
+  assert.equal(hermesHome('relative', {}, home, 'linux'), path.join(home, '.hermes'));
 });
 
 test('recordsDir: runs/docket-gits in the Hermes home, or the folder set', () => {
@@ -138,7 +140,8 @@ test('logLines: a Hermes run shows one line per message and one per tool call', 
 
 test('userHermes: the user\'s own Hermes folders, the one set included, are what runs can never read', () => {
   const list = userHermes({ HERMES_HOME: '/srv/h', LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, '~/elsewhere');
-  assert.deepEqual(list.slice(0, 2), ['~/.hermes', path.resolve('/srv/h')]);
+  // Every place Hermes could use, whatever this OS
+  for (const p of ['~/.hermes', '~/AppData/Local/hermes', path.resolve('/srv/h'), path.join('C:\\Users\\a\\AppData\\Local', 'hermes')]) assert.ok(list.includes(p), p);
   assert.ok(list.includes(path.join(os.homedir(), 'elsewhere')), list.join(' '));
 });
 

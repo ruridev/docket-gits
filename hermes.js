@@ -37,15 +37,15 @@ const KINDS = {
 // A path from the settings (absolute or under ~, see denyPath) as an absolute path
 const expandHome = (p, home = os.homedir()) => (p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
 
-// The user's own Hermes home: the one set in the settings (hermesHome), else HERMES_HOME, else ~/.hermes, else on
-// Windows %LOCALAPPDATA%\hermes (the first of the last two that exists; ~/.hermes when neither does)
-function hermesHome(setting = '', env = process.env, home = os.homedir()) {
+// The user's own Hermes home: the one set in the settings (hermesHome), else Hermes' own rule: HERMES_HOME, else on
+// Windows %LOCALAPPDATA%\hermes (~/AppData/Local/hermes when LOCALAPPDATA is empty), elsewhere ~/.hermes.
+// Like Hermes, whether the folder exists doesn't matter
+function hermesHome(setting = '', env = process.env, home = os.homedir(), platform = process.platform) {
   const set = denyPath(setting);
   if (set) return expandHome(set, home);
-  if (env.HERMES_HOME) return path.resolve(env.HERMES_HOME);
-  const dot = path.join(home, '.hermes');
-  const local = env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'hermes');
-  return !fs.existsSync(dot) && local && fs.existsSync(local) ? local : dot;
+  if (env.HERMES_HOME?.trim()) return path.resolve(env.HERMES_HOME.trim());
+  if (platform !== 'win32') return path.join(home, '.hermes');
+  return path.join(env.LOCALAPPDATA?.trim() || path.join(home, 'AppData', 'Local'), 'hermes');
 }
 
 // Where the records of Hermes runs go: the folder set in the settings (hermesRuns), else runs/docket-gits in the
@@ -82,7 +82,8 @@ function streamResult(stdout) {
 }
 
 // Where a user's own Hermes keeps its settings, keys and skills: never readable by a run (setting: hermesHome)
-const userHermes = (env = process.env, setting = '') => [...new Set(['~/.hermes', ...(env.HERMES_HOME ? [path.resolve(env.HERMES_HOME)] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'hermes')] : []), hermesHome(setting, env)])];
+// (every place Hermes could use, whatever this OS)
+const userHermes = (env = process.env, setting = '') => [...new Set(['~/.hermes', '~/AppData/Local/hermes', ...(env.HERMES_HOME ? [path.resolve(env.HERMES_HOME)] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'hermes')] : []), hermesHome(setting, env)])];
 
 // The model server's base address without a trailing /v1, or null when it is not on this PC
 function localBase(url) {

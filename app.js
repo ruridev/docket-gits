@@ -1383,9 +1383,9 @@ async function openSettings() {
             <div class="form-row"><label>${tr('s.hermesBaseUrl')}</label><input data-cfg="hermesBaseUrl" spellcheck="false" placeholder="http://127.0.0.1:8080" value="${esc(cfg.hermesBaseUrl || '')}"></div>
             <div class="form-row"><label>${tr('s.hermesModel')}</label><span class="hermes-model"><input data-cfg="hermesModel" list="hermes-models" spellcheck="false" value="${esc(cfg.hermesModel || '')}"><datalist id="hermes-models"></datalist><button data-hermes-models>${tr('s.hermesModels')}</button></span></div>
             <p class="muted" data-hermes-status></p>
-            <div class="form-row"><label>${tr('s.hermesHome')}</label><input data-cfg="hermesHome" spellcheck="false" placeholder="~/.hermes" value="${esc(cfg.hermesHome || '')}"></div>
+            <div class="form-row"><label>${tr('s.hermesHome')}</label><input data-cfg="hermesHome" spellcheck="false" value="${esc(cfg.hermesHome || '')}"></div>
             <p class="muted">${tr('s.hermesHome.help')}</p>
-            <div class="form-row"><label>${tr('s.hermesRuns')}</label><input data-cfg="hermesRuns" spellcheck="false" placeholder="~/.hermes/runs/docket-gits" value="${esc(cfg.hermesRuns || '')}"></div>
+            <div class="form-row"><label>${tr('s.hermesRuns')}</label><input data-cfg="hermesRuns" spellcheck="false" value="${esc(cfg.hermesRuns || '')}"></div>
             <p class="muted">${tr('s.hermesRuns.help')}</p>
             <div class="form-row"><label>${tr('s.hermesEffort')}</label><select data-cfg="hermesEffort">${['', 'none', 'low', 'medium', 'high'].map((v) => `<option value="${v}" ${(cfg.hermesEffort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
           </div>
