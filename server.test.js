@@ -952,9 +952,19 @@ test('GitHub fetch: on a permission error for some nodes (gh exits with failure)
   const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: dir } });
   try {
     await new Promise((resolve) => child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve()));
-    const board = await fetch(`http://localhost:${port}/api/board?refresh=1`, { headers: await signUp(port, path.join(dir, 'data')) }).then((r) => r.json());
+    const headers = await signUp(port, path.join(dir, 'data'));
+    const board = await fetch(`http://localhost:${port}/api/board?refresh=1`, { headers }).then((r) => r.json());
     assert.deepEqual(board.prs.map((p) => p.key), ['acme/api#1']);
     assert.match(board.fetchError, /SAML/);
+    // A new workspace on the same login shows nothing until it lists its repositories, then only theirs
+    const { workspace } = await fetch(`http://localhost:${port}/api/workspaces`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Personal' }) }).then((r) => r.json());
+    const ws = { ...headers, 'X-Docket-Workspace': workspace.id, 'Content-Type': 'application/json' };
+    const boardOf = () => fetch(`http://localhost:${port}/api/board?refresh=1`, { headers: ws }).then((r) => r.json());
+    assert.deepEqual((await boardOf()).prs, []);
+    await fetch(`http://localhost:${port}/api/config`, { method: 'PUT', headers: ws, body: JSON.stringify({ repos: { 'acme/web': {} } }) });
+    assert.deepEqual((await boardOf()).prs, []);
+    await fetch(`http://localhost:${port}/api/config`, { method: 'PUT', headers: ws, body: JSON.stringify({ repos: { 'acme/api': {} } }) });
+    assert.deepEqual((await boardOf()).prs.map((p) => p.key), ['acme/api#1']);
   } finally {
     child.kill();
   }
