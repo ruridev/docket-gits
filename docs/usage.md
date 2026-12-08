@@ -109,7 +109,7 @@ Description
 All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`. They belong to the workspace you are in, except those marked **All workspaces**.
 
 - **This workspace**: its name, its GitHub login, its AI (Claude Code or Hermes Agent, see below), who AI runs commit as, the name of branches a fix splits off (`{pr}`, `{head}`, `{name}`; empty lets the AI name them), and the npmrc for setup commands (see [Workspaces](#workspaces)).
-- **Execution & logs**: how many runs at once for the whole PC (2), how long to keep logs (30 days).
+- **Execution & logs**: how many runs at once for the whole PC (2), how long to keep logs (empty: until you delete them; a number of days deletes older ones every day).
 - **Work targets**: working directory, repositories (each can have its own working directory), whether review requests show only from those repositories (on in new workspaces, so two workspaces on one GitHub account never mix), pull request authors to show, how long merged and done pull requests stay on the board.
 - **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
 - **Claude settings**: model, effort, and the skills per repository for review, self-review and addressing comments. Reviews and self-reviews only read the code by default (the author has run the tests); **Run the tests in reviews too** has them run the checks as well.

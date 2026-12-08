@@ -71,8 +71,9 @@ const DEFAULT_CONFIG = {
   agreeIcon: '🙆💭',
   // Icon placed before the reviewer's own note at the top of the overall review comment
   noteIcon: '💬',
-  // Days to keep logs (.log) of finished runs. Older ones are deleted daily
-  logKeepDays: 30,
+  // Logs (.log) of finished runs are the record of what each run did: kept until the user deletes them (0).
+  // A number of days the user sets has older ones deleted daily
+  logKeepDays: 0,
   // Days to keep Done cards whose request was removed. Counted from the day posted or skipped
   doneKeepDays: 7,
   // Accepted version of the "before you use" notice. Below CONSENT_VERSION, claude is not started

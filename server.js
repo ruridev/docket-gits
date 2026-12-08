@@ -1230,8 +1230,13 @@ function readRun(dir, logName, code) {
   return { ok: code === 0 && !parsed.is_error, result: parsed.result || '', structured: parsed.structured_output ?? null, sessionId: parsed.session_id, usage: usageOf(parsed), error: parsed.is_error ? parsed.result : null };
 }
 
-// Configured retention days. Reset under 1 day to the default so empty or 0 doesn't make auto-cleanup delete everything
-const logKeepMs = (days) => (Number(days) >= 1 ? Number(days) : DEFAULT_CONFIG.logKeepDays) * 24 * 60 * 60 * 1000;
+// Retention the user set, in ms, or null: no number of days (empty or 0) keeps every log until the user deletes it
+const logKeepMs = (days) => (Number(days) >= 1 ? Number(days) * 24 * 60 * 60 * 1000 : null);
+// Logs older than the retention the user set, if any, are deleted
+const pruneOldLogs = () => {
+  const keep = logKeepMs(config.logKeepDays);
+  if (keep !== null) pruneLogs(logDir(), Date.now(), keep);
+};
 
 // Start claude in its own process group writing output to files, so a server restart neither stops it nor loses its result
 // ws: the run's workspace from withWorkspace. Claude runs in ws.cwd; it reaches GitHub only through the gatekeeper
@@ -2034,7 +2039,9 @@ async function handleWorkspace(req, res, url) {
   if (req.method === 'POST' && RUN_PATHS.includes(url.pathname) && needsConsent()) return send(res, 403, { error: E('consentRequired') });
   // all: delete all finished logs. Otherwise only those older than days (retention being typed in the UI)
   if (req.method === 'POST' && url.pathname === '/api/logs/clear') {
-    const removed = pruneLogs(logDir(), Date.now(), body.all ? 0 : logKeepMs(body.days ?? config.logKeepDays));
+    const keep = body.all ? 0 : logKeepMs(body.days ?? config.logKeepDays);
+    if (keep === null) return send(res, 400, { error: 'days must be 1 or more' });
+    const removed = pruneLogs(logDir(), Date.now(), keep);
     return send(res, 200, { removed, ...logStats(logDir()) });
   }
   if (req.method === 'PUT' && url.pathname === '/api/config') {
@@ -2214,6 +2221,9 @@ function openWorkspace({ id, name }) {
   // provider / codex* were settings while Codex was supported: drop them too
   const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...saved } = readJson(path.join(dir, 'config.json'), {});
   for (const k of workspaces.APP_KEYS) delete saved[k];
+  // 30 days was the default, and saving the settings saves every value shown: such a 30 is not a choice of the
+  // user's, so it gives way to the default (logs kept until deleted)
+  if (saved.logKeepDays === 30) delete saved.logKeepDays;
   const w = {
     id, name, dir, saved,
     config: mergedConfig(saved),
@@ -2288,8 +2298,8 @@ function startWorkspace() {
     state.fetchError = e.message;
   });
   schedulePoll();
-  pruneLogs(logDir(), Date.now(), logKeepMs(config.logKeepDays));
-  setInterval(() => pruneLogs(logDir(), Date.now(), logKeepMs(config.logKeepDays)), 24 * 60 * 60 * 1000);
+  pruneOldLogs();
+  setInterval(pruneOldLogs, 24 * 60 * 60 * 1000);
   // AI runs reach GitHub only through this gatekeeper, which lets reads through with this workspace's GitHub login
   startGitHubProxy({ socket: w.socket, getToken: () => w.token(), log: (m) => console.log(`github gatekeeper (${w.id}): ${m}`) }).catch((e) => console.error(`github gatekeeper (${w.id}): ${e.message}`));
 }

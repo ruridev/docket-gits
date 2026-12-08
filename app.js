@@ -1400,9 +1400,9 @@ async function openSettings() {
           <h3>${tr('agent.run')}</h3>
           <div class="form-row"><label>${tr('s.concurrent')}${allWs}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
           <h4>${tr('sec.logs')}</h4>
-          <div class="form-row"><label title="${esc(tr('s.logKeep.title'))}">${tr('s.logKeep')}</label><input data-cfg="logKeepDays" type="number" min="1" value="${esc(cfg.logKeepDays ?? 30)}"></div>
+          <div class="form-row"><label title="${esc(tr('s.logKeep.title'))}">${tr('s.logKeep')}</label><input data-cfg="logKeepDays" type="number" min="0" placeholder="${esc(tr('s.logKeep.never'))}" value="${cfg.logKeepDays >= 1 ? esc(cfg.logKeepDays) : ''}"></div>
           <div class="form-row"><label>${tr('logs.stats', { count: logs.count, size: fmtBytes(logs.bytes) })}</label><span>
-            <button data-logs-clear="old">${tr('logs.clearOld', { n: esc(cfg.logKeepDays ?? 30) })}</button>
+            <button data-logs-clear="old" ${cfg.logKeepDays >= 1 ? '' : 'hidden'}>${tr('logs.clearOld', { n: esc(cfg.logKeepDays) })}</button>
             <button data-logs-clear="all">${tr('logs.clearAll')}</button>
           </span></div>
           ${resetBtn('agent-run')}
@@ -1533,7 +1533,11 @@ async function openSettings() {
       cfg.authorLangs = Object.fromEntries(t.value.split('\n').map((s) => s.trim().split(/\s+/)).filter(([a, l]) => a && LANGS[l]));
     } else if (['authors', 'projects', 'runDomains', 'runDenyRead', 'riskyPaths'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
     else if (t.dataset.cfg) cfg[t.dataset.cfg] = t.type === 'number' ? Number(t.value) : t.type === 'checkbox' ? t.checked : t.value;
-    if (t.dataset.cfg === 'logKeepDays') dlg.querySelector('[data-logs-clear="old"]').textContent = tr('logs.clearOld', { n: t.value });
+    if (t.dataset.cfg === 'logKeepDays') {
+      const old = dlg.querySelector('[data-logs-clear="old"]');
+      old.hidden = !(cfg.logKeepDays >= 1);
+      old.textContent = tr('logs.clearOld', { n: esc(t.value) });
+    }
     if (t.dataset.repo) cfg.repos[t.dataset.repo][t.dataset.field] = t.type === 'checkbox' ? t.checked : t.value;
     if (t.dataset.repo) for (const el of dlg.querySelectorAll('[data-preview]')) {
       const [r, field] = el.dataset.preview.split('|');

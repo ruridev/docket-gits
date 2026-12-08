@@ -660,6 +660,7 @@ test('pruneLogs: removes only .log older than 30 days, keeps running .out / .err
   for (const name of ['old.log', 'new.log', 'run.out', 'run.err']) fs.writeFileSync(path.join(dir, name), '');
   for (const name of ['old.log', 'run.out', 'run.err']) fs.utimesSync(path.join(dir, name), old, old);
   pruneLogs(dir, Date.now(), logKeepMs(30));
+  assert.equal(DEFAULT_CONFIG.logKeepDays, 0);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['new.log', 'run.err', 'run.out']);
   fs.rmSync(dir, { recursive: true });
   pruneLogs(path.join(dir, 'missing'), Date.now(), 0); // does not crash when the directory is missing
@@ -680,11 +681,10 @@ test('pruneLogs: removes .log older than the given period and returns count/size
   fs.rmSync(dir, { recursive: true });
 });
 
-test('logKeepMs: under 1 day or invalid gives the default 30 days (so auto-cleanup does not delete everything)', () => {
+test('logKeepMs: only days the user set delete logs; empty, 0 or invalid keeps them all', () => {
   const day = 24 * 60 * 60 * 1000;
   assert.equal(logKeepMs(7), 7 * day);
-  assert.equal(logKeepMs(0), 30 * day);
-  assert.equal(logKeepMs(''), 30 * day);
+  for (const v of [0, '', undefined, -3, 'x']) assert.equal(logKeepMs(v), null, String(v));
 });
 
 test('isAgentRun: false for a live process that is not claude', () => {
