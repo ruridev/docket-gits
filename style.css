@@ -125,6 +125,12 @@
   .chip.auto { border-color: var(--accent); color: var(--accent); }
   .chip.hold { border-color: var(--warn); color: var(--warn); cursor: help; }
   .auto-chip { font-size: 12px; border-radius: 10px; padding: 1px 10px; border: 1px solid var(--accent); color: var(--accent); background: var(--chip); white-space: nowrap; }
+  /* A workspace in easy mode (no sandbox): marked wherever it is named, and its warning in the settings */
+  .easy-chip { font-size: 12px; font-weight: 600; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--warn); color: var(--warn); background: var(--chip); white-space: nowrap; }
+  .ws > summary .easy-chip { flex: none; }
+  .easy-warn { margin: 8px 0 12px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 6px; }
+  .easy-warn p { margin: 0 0 4px; }
+  .easy-warn ul { margin: 4px 0 8px; padding-left: 20px; }
   #auto-side { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
   #auto-side .auto-row { display: flex; align-items: center; gap: 6px; cursor: pointer; overflow: hidden; }
   #auto-side .auto-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
