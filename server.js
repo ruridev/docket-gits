@@ -1413,7 +1413,18 @@ async function startAgent(prompt, opts) {
     await channel?.close();
   }
   if (res.ok && channel?.queued.length) await checkQueued(channel.queued, opts).catch((e) => console.error(`docket-act checks: ${e.message}`));
-  return res;
+  // wrote: the comments the run itself sent or queued; queued: what it left in the pending list
+  return channel ? { ...res, wrote: [...channel.wrote], queued: channel.queued.map((i) => ({ id: i.id, action: i.action })) } : res;
+}
+
+// One owner of posting per review run: a run whose skill posted with docket-act (a composite skill such as
+// review-summary-comment) has posted its review, sent or waiting in the pending list. The card then goes to the
+// posted lane with nothing left for the board to post, so the same findings never go out twice.
+// wrote: what the run sent or queued (act.js openRun). The card's patch, or null when the board posts as usual
+function postedByRun(wrote) {
+  if (!Array.isArray(wrote) || wrote.length === 0) return null;
+  const sent = wrote.find((w) => w.status === 'sent' && w.url);
+  return { status: 'commented', commentedAt: Date.now(), postedBy: 'run', postedUrl: sent?.url || null, runPosts: wrote.map((w) => ({ action: w.action, status: w.status })), skipped: false };
 }
 
 // The same run with Hermes Agent, the workspace's other AI (hermes.js). Its output goes to the same log files.
@@ -1502,7 +1513,7 @@ async function runForTag(tag, prompt, opts, run = runAgent) {
   });
   const usage = addUsage(res.usage, retry.usage);
   if (!retry.ok) return { ...res, usage };
-  return { ...res, usage, sessionId: retry.sessionId || res.sessionId, result: `${res.result}\n\n${retry.result}` };
+  return { ...res, usage, sessionId: retry.sessionId || res.sessionId, result: `${res.result}\n\n${retry.result}`, ...((res.wrote || retry.wrote) && { wrote: [...(res.wrote || []), ...(retry.wrote || [])] }) };
 }
 
 // The folder a repository's runs start from: its own working directory, else the shared one
@@ -1545,6 +1556,8 @@ function finishReview(key, cwd, res, runId) {
   // Discard the result if cancelled
   if (stale || state.prs[key]?.status !== 'reviewing') return;
   if (!res.ok) return updateEntry(key, { status: 'requested', error: res.error || E('reviewFailed') });
+  const posted = postedByRun(res.wrote);
+  if (posted) return updateEntry(key, { ...posted, sessionId: res.sessionId, cwd, raw: res.result, summary: extractTagJson(res.result, 'docket-findings')?.summary || null, findings: null, error: null, reviewedAt: Date.now() });
   const parsed = extractTagJson(res.result, 'docket-findings');
   // The judgment's answer must keep its shape (skills.js CONTRACTS): one that doesn't is shown, never posted
   const broken = parsed ? skills.checkAnswer('findings', parsed) : null;
@@ -1601,13 +1614,13 @@ function enqueueReview(key, hint = '') {
   const runId = newRunId();
   const checks = config.reviewChecks === true;
   const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks, skills.roleHead(config, 'review', entry.pr));
-  updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null });
+  updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null, postedBy: null, runPosts: null });
   const cancelled = () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing';
   enqueue({ key, run: async () => {
     updateEntry(key, { status: 'reviewing', startedAt: Date.now() });
     finishReview(key, cwd, await withWorkspace(entry.pr, cwd, async (ws) => {
       const res = await runForTag('docket-findings', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, 'review'), cancelled });
-      const findings = res.ok && !cancelled() && normalizeNos(extractTagJson(res.result, 'docket-findings')?.findings);
+      const findings = res.ok && !cancelled() && !postedByRun(res.wrote) && normalizeNos(extractTagJson(res.result, 'docket-findings')?.findings);
       if (!findings) return res;
       // The workspace's checks before the review can be posted, in the same worktree
       const c = await runChecks('review', ws, entry.pr, key, { findings, cancelled });
@@ -2399,7 +2412,7 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { ok: true });
   }
   if (url.pathname === '/api/post') {
-    if (entry.status !== 'reviewed' || !entry.findings || !entry.sessionId) return send(res, 409, { error: E('cannotPost') });
+    if (entry.status !== 'reviewed' || !entry.findings || !entry.sessionId || entry.postedBy === 'run') return send(res, 409, { error: E('cannotPost') });
     if (!canDecideAll(entry.findings, body.decisions, true)) return send(res, 400, { error: E('undecided') });
     if (checksFailed(entry.checks) && !body.confirmChecks) return send(res, 400, { error: E('checksNotConfirmed') });
     enqueuePost(body.key, body.decisions, !!body.approve, !!body.humanRead, typeof body.note === 'string' ? body.note : '');
@@ -2554,4 +2567,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

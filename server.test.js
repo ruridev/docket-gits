@@ -1823,3 +1823,19 @@ test('sanitizeConfig: GitHub login names, risky paths, round limit and split bra
   assert.equal(sanitizeConfig({ splitBranch: '' }).splitBranch, '');
   for (const bad of ['split/{pr}', '{name}..x', '-{name}', '{name}/', 'a b {name}', 'a//{name}']) assert.ok(!('splitBranch' in sanitizeConfig({ splitBranch: bad })), bad);
 });
+
+test('postedByRun: a review run that posted with docket-act owns posting; the board posts nothing more', () => {
+  const { postedByRun } = require('./server');
+  const { autoStep } = require('./auto');
+  assert.equal(postedByRun(undefined), null);
+  assert.equal(postedByRun([]), null);
+  const queued = postedByRun([{ action: 'comment', status: 'queued', id: 'x1' }]);
+  assert.equal(queued.status, 'commented');
+  assert.equal(queued.postedBy, 'run');
+  assert.equal(queued.postedUrl, null);
+  const sent = postedByRun([{ action: 'line-comment', status: 'sent', url: 'https://github.com/acme/api/pull/1#discussion_r9' }]);
+  assert.equal(sent.postedUrl, 'https://github.com/acme/api/pull/1#discussion_r9');
+  // Auto mode has nothing to post on such a card, even with findings and auto on
+  const card = { ...queued, auto: true, findings: [{ no: 1, severity: 'must', body: 'x', fix: 'y' }], pr: { association: 'MEMBER' } };
+  assert.equal(autoStep('prs', card, 1), null);
+});
