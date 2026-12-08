@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { openRun, handle, decide, sendItem, holdRef } = require('./act');
+const { openRun, handle, decide, sendItem, holdRef, mergeChecked: act_mergeChecked } = require('./act');
 const { main } = require('./act-cli');
 const { gitOnly } = require('./hosting');
 
@@ -182,4 +182,55 @@ test('docket-act on a git-only hosting: no comments or reviews, only what git ha
   const res = await handle({ target: f.target, sent: 0, queued: [] }, { action: 'comment', body: 'x' }, f.deps);
   assert.match(res.error, /not available on this workspace's Git hosting \(git\)/);
   assert.equal((await handle({ target: f.target, sent: 0, queued: [] }, { action: 'checks' }, f.deps)).ok, false);
+});
+
+test('docket-act: merge is sent only for the flow\'s own pull request, on the head its checks passed', async () => {
+  // mergeOpen is asked about the head the merge would take
+  const seen = [];
+  const f = fakes({ mine: true });
+  f.deps.mergeOpen = (t) => (seen.push(t.headSha), t.flow === 'r1' && t.headSha === 'c'.repeat(40));
+  const target = { ...f.target, flow: 'r1' };
+  const before = await handle({ target, sent: 0, queued: [], wrote: [] }, { action: 'merge' }, f.deps);
+  assert.match(before.error, /flow merges this pull request itself/);
+  assert.equal((await handle({ target, sent: 0, queued: [], wrote: [], headSha: 'c'.repeat(40) }, { action: 'merge' }, f.deps)).status, 'sent');
+  assert.deepEqual(seen, ['a'.repeat(40), 'c'.repeat(40)]);
+  assert.deepEqual(f.calls, [['merge', 7]]);
+});
+
+test("mergeChecked: others' pull requests never merge, even with an open flow; mine only when mergeOpen agrees", async () => {
+  const others = fakes({ mergeOpen: true });
+  const r1 = await act_mergeChecked({ ...others.target, flow: 'r1' }, 'c'.repeat(40), others.deps);
+  assert.equal(r1.ok, false);
+  assert.match(r1.error, /never merges/);
+  const closed = fakes({ mine: true, mergeOpen: false });
+  assert.equal((await act_mergeChecked({ ...closed.target, flow: 'r1' }, 'c'.repeat(40), closed.deps)).ok, false);
+  const open = fakes({ mine: true, mergeOpen: true });
+  const r3 = await act_mergeChecked({ ...open.target, flow: 'r1' }, 'c'.repeat(40), open.deps);
+  assert.deepEqual(r3, { ok: true, url: open.target.url });
+  assert.deepEqual([...others.calls, ...closed.calls, ...open.calls], [['merge', 7]]);
+  assert.deepEqual([...others.records, ...closed.records, ...open.records].map((r) => r.outcome), ['refused', 'refused', 'sent']);
+});
+
+test("decide: a flow's own pull request is written without asking (within the limit); a risky push still waits", () => {
+  assert.equal(decide('push', { mine: true, flow: true, mineMax: 10 }).do, 'send');
+  assert.equal(decide('comment', { mine: true, flow: true, mineMax: 10 }).do, 'send');
+  assert.equal(decide('push', { mine: true, flow: true, mineMax: 10, risky: true }).do, 'queue');
+  assert.equal(decide('push', { mine: true, flow: true, mineMax: 1, sent: 1 }).do, 'queue');
+  // flow on someone else's pull request counts for nothing
+  assert.equal(decide('push', { mine: false, flow: true, mineMax: 10 }).do, 'queue');
+  assert.equal(decide('merge', { mine: false, flow: true, mergeOpen: true }).do, 'refuse');
+  assert.equal(decide('push', { mine: true, mineMax: 10 }).do, 'queue');
+});
+
+test('docket-act: a run that sent or queued a comment says so (wrote), so the board does not post it again', async () => {
+  const f = fakes();
+  const run = await openRun({ target: f.target, log: 'run-w', ...f.deps });
+  try {
+    assert.equal((await act(run.env, 'view')).code, 0);
+    assert.deepEqual(run.wrote, []);
+    assert.equal((await act(run.env, 'comment', '--body', 'review')).code, 0);
+    assert.deepEqual(run.wrote.map((w) => [w.action, w.status]), [['comment', 'queued']]);
+  } finally {
+    await run.close();
+  }
 });
