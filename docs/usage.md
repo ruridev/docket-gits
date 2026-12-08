@@ -113,12 +113,21 @@ All settings are in **Settings**, from the account menu at the top right. They a
 - **Work targets**: working directory, repositories (each can have its own working directory), whether review requests show only from those repositories (on in new workspaces, so two workspaces on one GitHub account never mix), pull request authors to show, how long merged and done pull requests stay on the board.
 - **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
 - **Claude settings**: model, effort, and the skills per repository for review, self-review and addressing comments. Reviews and self-reviews only read the code by default (the author has run the tests); **Run the tests in reviews too** has them run the checks as well.
-- **Checks before publishing**: the paths whose changes need an extra confirmation (one glob per line from the repository root, `*` within a folder, `**` across folders), how many self-review rounds auto mode runs, and whether auto mode waits on those paths.
+- **Checks before publishing**: check steps (below), the paths whose changes need an extra confirmation (one glob per line from the repository root, `*` within a folder, `**` across folders), how many self-review rounds auto mode runs, and whether auto mode waits on those paths.
 - **Roadmap**: GitHub Projects, iterations and periods to list, plan folder.
 - **Refresh**: how often the screen and GitHub are refreshed, and during which hours.
 - **Language**: display language (English / 日本語 / 한국어), the language the AI writes in, a language per pull request author, and the agree / disagree marks.
 - **Theme**.
 - **Board lanes**: add, remove, rename and reorder the lanes of both boards, and choose the lane for each state of a card. Every state is in exactly one lane, so no card is left off the board. **Edit lanes** on the board changes the order and names too.
+
+### Check steps
+
+A check step is a check of your own, for example a security check, that runs before a review result is posted or before a fix is published. Add them under **Settings → Checks before publishing**, each with a skill (and its arguments) or instructions, and the repositories it applies to (none ticked: all).
+
+- It runs right after the review or the fix run, in the same worktree, as a run that only reads: it runs the tests only when **Run the tests in reviews too** is on. A fix check is told which commits the fix added.
+- Steps run from the top and stop at the first failure. The card shows **Checking: <name>** while one runs, and **Check failed** after.
+- A failed check doesn't block: the review or publish dialog shows why, and you tick that you read it to post or publish anyway. Auto mode leaves the card to you instead.
+- A check that fails to run or gives no readable answer counts as failed.
 
 Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}` and `{full-repo-name}`, for example `{pr-number} --repo {repo-name}`.
 

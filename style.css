@@ -62,6 +62,9 @@
   .ws nav a.on { font-weight: 600; }
   .ws nav hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
   #ws-dlg { width: min(560px, calc(100vw - 32px)); }
+  .check-row { margin-top: 6px; color: var(--text); }
+  .check-row ul { margin: 4px 0 0; }
+  .check-edit .form-row:last-child { margin-bottom: 0; }
   .all-ws { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; margin-left: 6px; white-space: nowrap; font-weight: 400; }
   nav.tabs { display: flex; gap: 4px; }
   nav.tabs a { padding: 4px 12px; border-bottom: 2px solid transparent; color: var(--text); white-space: nowrap; }

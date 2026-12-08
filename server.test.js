@@ -806,7 +806,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1409,7 +1409,8 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
     // A fix run answers with its schema: here only a reply, which docket-gits posts after the user publishes
     const structured = prompt.includes('## How this run ends')
       ? { done: true, error: null, summary: 'Replied', branches: [], issues: [], review: null, replies: [{ to: 'https://github.com/acme/api/pull/1#issuecomment-5', body: 'Done' }] } : undefined;
-    const result = prompt.includes('<docket-setup>') ? '<docket-setup>{"setup":"echo ready","reason":"Adds the spec file"}</docket-setup>'
+    const result = prompt.includes('(Non-interactive check from docket-gits)') ? '<docket-check>{"pass":false,"summary":"A secret is logged","items":[{"title":"Token in a log line","detail":"a.js:3"}]}</docket-check>'
+      : prompt.includes('<docket-setup>') ? '<docket-setup>{"setup":"echo ready","reason":"Adds the spec file"}</docket-setup>'
       : prompt.includes('<docket-fix-plan>') ? '<docket-fix-plan>{"items":[]}</docket-fix-plan>'
       : structured ? JSON.stringify(structured) : '<docket-findings>{"findings":[],"unverified":[{"check":"Playwright spec","reason":"openapi.yaml is missing"}]}</docket-findings>';
     console.log(JSON.stringify({ type: 'result', result, structured_output: structured, session_id: 'claude-session' }));
@@ -1492,9 +1493,15 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   };
   const { config } = (await api('/api/board')).data;
   for (const key of ['provider', 'codexModel', 'codexEffort', 'codexArgs']) assert.ok(!(key in config), key);
+  // A check step of the workspace runs after the review, in the same worktree, before anything can be posted
+  await api('/api/config', { checks: [{ id: 'sec', name: 'Security', at: 'review', prompt: 'Look for leaked secrets.', repos: [] }] }, 'PUT');
   assert.equal((await api('/api/review', { key: 'acme/api#1' })).status, 200);
-  await wait('prs', 'reviewed');
-  await api('/api/post', { key: 'acme/api#1', decisions: {}, humanRead: true });
+  const reviewed = await wait('prs', 'reviewed');
+  assert.deepEqual(reviewed.checks, [{ id: 'sec', name: 'Security', pass: false, summary: 'A secret is logged', items: [{ title: 'Token in a log line', detail: 'a.js:3' }], error: null }]);
+  // A failed check doesn't block, but posting needs the user's tick
+  assert.deepEqual((await api('/api/post', { key: 'acme/api#1', decisions: {}, humanRead: true })).data.error, { code: 'checksNotConfirmed' });
+  await api('/api/config', { checks: [] }, 'PUT');
+  await api('/api/post', { key: 'acme/api#1', decisions: {}, humanRead: true, confirmChecks: true });
   await wait('prs', 'commented');
   await api('/api/mine/run', { key: mineKey, mode: 'self' });
   await wait('mine', 'planned');
@@ -1508,14 +1515,15 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   await wait('mine', 'planned');
   const calls = fs.readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   // The post had nothing for the AI to write (no finding, no summary), so docket-gits posted it without a run
-  assert.deepEqual(calls.map((c) => c.command), ['claude', 'claude', 'claude', 'claude']);
+  assert.deepEqual(calls.map((c) => c.command), ['claude', 'claude', 'claude', 'claude', 'claude']);
   const posted = fs.readFileSync(path.join(dir, 'gh.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(posted, [{ endpoint: 'repos/acme/api/pulls/1/reviews', body: { event: 'COMMENT', body: 'A human reviewer also read the code ✅', comments: [] } },
     { endpoint: 'repos/acme/api/issues/1/comments', body: { body: 'Done' } }]);
   // Review, self-review and fix plan are read-only; posting allows only its tools; applying accepts edits.
   // Posting and applying start a fresh session, since the review / plan session read the PR
-  const [review, self, apply, fix] = calls.map((c) => c.args);
-  for (const args of [review, self, fix]) assert.ok(!args.includes('--permission-mode') && args[args.indexOf('--allowedTools') + 1] === 'Bash');
+  const [review, check, self, apply, fix] = calls.map((c) => c.args);
+  assert.match(check[check.indexOf('-p') + 1], /^Look for leaked secrets\.[\s\S]*<docket-review>\[\]<\/docket-review>[\s\S]*don't run tests/);
+  for (const args of [review, check, self, fix]) assert.ok(!args.includes('--permission-mode') && args[args.indexOf('--allowedTools') + 1] === 'Bash');
   assert.ok(apply.includes('--permission-mode'));
   for (const args of calls.map((c) => c.args)) assert.ok(!args.includes('--resume'));
   // Every run is sandboxed, holds no token (gh goes through the gatekeeper), and works in the pull request's worktree

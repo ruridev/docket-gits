@@ -69,7 +69,7 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 - Runs refuse to start if the sandbox is unavailable.
 - Claude's own tools follow the same rules: reading those paths and editing your working directory are denied, web fetch and search are off, and your MCP servers are not loaded.
 - Only an allow list of environment variables reaches a run, so tokens in the server's environment don't (`AWS_*` and `GOOGLE_*` only when Claude itself uses Bedrock or Vertex). The values in **Env vars for AI runs** are added on top, so write local development values only there.
-- Review, self-review and fix plan runs can't use Claude's Edit and Write tools, but their Bash commands can still write in the worktree.
+- Review, self-review, fix plan and check step runs can't use Claude's Edit and Write tools, but their Bash commands can still write in the worktree.
 
 ## Local ports and package registries
 

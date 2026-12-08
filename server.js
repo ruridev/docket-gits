@@ -19,6 +19,7 @@ const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
 const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
+const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
@@ -1147,6 +1148,7 @@ function sanitizeConfig(body) {
   // A pattern must name each split apart ({name}) and give a valid branch name
   if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
   else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
+  if ('checks' in out) out.checks = cleanChecks(out.checks);
   if ('lanes' in out) {
     const lanes = cleanLanes(out.lanes);
     if (lanes) out.lanes = lanes;
@@ -1348,6 +1350,7 @@ function finishReview(key, cwd, res, runId) {
     summary: parsed?.summary || null,
     findings,
     unverified: normalizeUnverified(parsed?.unverified),
+    checks: res.checks || null,
     // findings must be an array to post, so show the output as a parse failure otherwise
     error: findings ? null : E('findingsParseFailed'),
     reviewedAt: Date.now(),
@@ -1362,6 +1365,28 @@ function finishPost(key, res) {
   updateEntry(key, { status: 'commented', commentedAt: Date.now(), postedUrl: res.url || null, postRaw: res.result || null, skipped: false });
 }
 
+// Runs the workspace's checks at point (checks.js) one after another in the run's worktree; the first failure stops
+// the rest. They read only, and run the tests only when reviews may. The card keeps the log of its main run
+async function runChecks(at, ws, pr, key, { findings, headSha, cancelled = () => false } = {}) {
+  const list = checksFor(config.checks, at, pr.repo);
+  if (list.length === 0) return { results: null, usage: null };
+  const tests = config.reviewChecks === true;
+  const { lastLog } = mapOf(key)[key] || {};
+  const results = [];
+  let usage = null;
+  for (const check of list) {
+    if (cancelled()) break;
+    updateEntry(key, { checking: check.name });
+    const res = await runForTag('docket-check', buildCheckPrompt(check, pr, at, { findings, headSha, tests }), { key, ws, pr, readOnly: true, checks: tests, logName: logName(key, `check-${check.id}`), cancelled });
+    usage = addUsage(usage, res.usage);
+    const result = checkResult(check, res, extractTagJson);
+    results.push(result);
+    if (!result.pass) break;
+  }
+  updateEntry(key, { checking: null, ...(lastLog && { lastLog }) });
+  return { results, usage };
+}
+
 function enqueueReview(key, hint = '') {
   const entry = state.prs[key];
   const mapping = repoTool(config.repos[entry.pr.repo]);
@@ -1369,10 +1394,18 @@ function enqueueReview(key, hint = '') {
   const runId = newRunId();
   const checks = config.reviewChecks === true;
   const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks);
-  updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
+  updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null });
+  const cancelled = () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing';
   enqueue({ key, run: async () => {
     updateEntry(key, { status: 'reviewing', startedAt: Date.now() });
-    finishReview(key, cwd, await withWorkspace(entry.pr, cwd, (ws) => runForTag('docket-findings', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, 'review'), cancelled: () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing' }), true, checks), runId);
+    finishReview(key, cwd, await withWorkspace(entry.pr, cwd, async (ws) => {
+      const res = await runForTag('docket-findings', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, 'review'), cancelled });
+      const findings = res.ok && !cancelled() && normalizeNos(extractTagJson(res.result, 'docket-findings')?.findings);
+      if (!findings) return res;
+      // The workspace's checks before the review can be posted, in the same worktree
+      const c = await runChecks('review', ws, entry.pr, key, { findings, cancelled });
+      return { ...res, checks: c.results, usage: addUsage(res.usage, c.usage) };
+    }, true, checks), runId);
   } });
   pump();
 }
@@ -1503,7 +1536,7 @@ function finishApply(key, res) {
   if (state.mine[key]?.status !== 'applying') return;
   if (!res.ok || !res.collected) return updateEntry(key, { status: 'planned', error: res.error || E('applyUnknown'), applyRaw: res.result || null });
   writeJson(resultFile(key), res.collected);
-  updateEntry(key, { status: 'ready', error: null, applyRaw: res.result || null, result: resultView(res.collected), publishProgress: {} });
+  updateEntry(key, { status: 'ready', error: null, applyRaw: res.result || null, result: resultView(res.collected), publishProgress: {}, checks: res.checks || null });
 }
 
 // Publishes a checked result with the user's gh login: patches applied in a clean clone and pushed, then issues,
@@ -1566,15 +1599,20 @@ function enqueueMine(key, mode, triage = null, hint = '') {
 // Without decisions, follow the PR author's comment (fetched by the server) as instructions
 function enqueueApply(key, decisions, comment = '') {
   const entry = state.mine[key];
-  updateEntry(key, { status: 'applying', error: null, decisions });
+  updateEntry(key, { status: 'applying', error: null, decisions, checks: null });
   // Only a run that may change code runs the tests (and the setup command they need)
   const checks = applyChecks(entry, decisions);
+  const cancelled = () => state.mine[key]?.status !== 'applying';
   enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
     finishApply(key, await withWorkspace(entry.pr, entry.cwd || repoCwd(entry.pr.repo), async (ws) => {
       // Cancelled during the setup command
-      if (state.mine[key]?.status !== 'applying') return { ok: false };
+      if (cancelled()) return { ok: false };
       const { prompt } = applyRun(entry, decisions, comment, config);
-      return collectApply(await runAgent(prompt, { ws, key, pr: entry.pr, checks, logName: logName(key, 'apply') }), ws, entry.pr);
+      const res = await collectApply(await runAgent(prompt, { ws, key, pr: entry.pr, checks, logName: logName(key, 'apply') }), ws, entry.pr);
+      // The workspace's checks before the fix can be published, on the worktree as the run left it (its commits)
+      if (!res.ok || !res.collected?.branches?.length || cancelled()) return res;
+      const c = await runChecks('fix', ws, entry.pr, key, { headSha: ws.headSha, cancelled });
+      return { ...res, checks: c.results, usage: addUsage(res.usage, c.usage) };
     }, true, checks));
   } });
   pump();
@@ -2059,6 +2097,7 @@ async function handleWorkspace(req, res, url) {
     if (url.pathname === '/api/mine/publish') {
       if (mine.status !== 'ready' || !fs.existsSync(resultFile(body.key))) return send(res, 409, { error: E('cannotPublish') });
       if (mine.result?.risky?.length && !body.confirmRisky) return send(res, 400, { error: E('riskyNotConfirmed') });
+      if (checksFailed(mine.checks) && !body.confirmChecks) return send(res, 400, { error: E('checksNotConfirmed') });
       enqueuePublish(body.key);
       return send(res, 200, { ok: true });
     }
@@ -2094,6 +2133,7 @@ async function handleWorkspace(req, res, url) {
   if (url.pathname === '/api/post') {
     if (entry.status !== 'reviewed' || !entry.findings || !entry.sessionId) return send(res, 409, { error: E('cannotPost') });
     if (!canDecideAll(entry.findings, body.decisions, true)) return send(res, 400, { error: E('undecided') });
+    if (checksFailed(entry.checks) && !body.confirmChecks) return send(res, 400, { error: E('checksNotConfirmed') });
     enqueuePost(body.key, body.decisions, !!body.approve, !!body.humanRead, typeof body.note === 'string' ? body.note : '');
     return send(res, 200, { ok: true });
   }
@@ -2156,6 +2196,11 @@ function startWorkspace() {
   // Unstarted reviews and plans have no side effects, so requeue them; posts and fixes are reverted to avoid running twice
   const requeue = [];
   for (const [key, e] of Object.entries(state.prs)) {
+    // A check step was running: its result can't be told from the review's, so the review runs again
+    if (e.status === 'reviewing' && e.checking) {
+      state.prs[key] = { ...e, status: 'requested', run: null, checking: null, error: E('restartInterrupted') };
+      continue;
+    }
     if (e.status === 'reviewing' && e.run) {
       recoverRun(e.run, (res) => finishReview(key, e.run.workdir || e.run.cwd, res, e.runId));
       continue;
@@ -2167,6 +2212,10 @@ function startWorkspace() {
     if (e.status === 'posting') state.prs[key] = { ...e, status: 'reviewed', error: E('restartPostInterrupted') };
   }
   for (const [key, e] of Object.entries(state.mine)) {
+    if (e.status === 'applying' && e.checking) {
+      state.mine[key] = { ...e, status: 'planned', run: null, checking: null, error: E('restartApplyInterrupted') };
+      continue;
+    }
     if ((e.status === 'running' || e.status === 'applying') && e.run) {
       recoverRun(e.run, (res) => (e.status === 'running' ? finishMine(key, e.run.workdir || e.run.cwd, res, e.runId) : collectApply(res, e.run, e.pr).then((r) => finishApply(key, r))), e.pr.repo);
       continue;

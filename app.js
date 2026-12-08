@@ -613,6 +613,7 @@ function cardShell(e, action, attrs, showError) {
       ${e.error ? `<span class="chip err" title="${esc(errText(e.error))}">${tr('error')}</span>` : ''}
       ${e.auto ? `<span class="chip auto" title="${esc(tr('auto.card.title'))}">${e.selfLoop ? tr('auto.card.self', { n: e.selfLoop.round }) : tr('auto.card')}</span>` : ''}
       ${e.autoHold ? `<span class="chip hold" title="${esc(tr(`auto.hold.${e.autoHold}`))}">${tr('auto.hold')}</span>` : ''}
+      ${e.checking ? `<span class="chip auto">${tr('checks.running', { name: esc(e.checking) })}</span>` : (e.checks || []).some((c) => !c.pass) ? `<span class="chip err">${tr('checks.failedChip')}</span>` : ''}
       ${pr.labels.map((l) => `<span class="chip label" style="border-color:#${esc(l.color)}">${esc(l.name)}</span>`).join('')}
     </div>
     ${stackHtml(pr)}
@@ -710,12 +711,22 @@ async function setupClick(t, key) {
 }
 const liveEntry = (key, fallback) => [...board.prs, ...board.mine].find((p) => p.key === key) || fallback;
 
+// The results of the workspace's check steps on a card. A failed one asks for a tick before posting or publishing
+const checksFailedOf = (e) => (e?.checks || []).some((c) => !c.pass);
+function checksHtml(e, ok) {
+  if (!e?.checks?.length) return '';
+  const failed = checksFailedOf(e);
+  return `<div class="${failed ? 'banner' : 'finding'}" style="margin:0 0 12px"><b>${tr('checks.head')}</b>${e.checks.map((c) => `<div class="check-row"><span class="chip ${c.pass ? '' : 'err'}">${tr(c.pass ? 'checks.pass' : 'checks.fail')}</span> <b>${esc(c.name)}</b>${c.summary || c.error ? ` <span>${esc(c.summary || c.error)}</span>` : ''}${c.items?.length ? `<ul>${c.items.map((i) => `<li>${esc(i.title)}${i.detail ? ` <span class="muted">${esc(i.detail)}</span>` : ''}</li>`).join('')}</ul>` : ''}</div>`).join('')}
+    ${failed ? `<label><input type="checkbox" data-checks-ok ${ok ? 'checked' : ''}> ${tr('checks.anyway')}</label>` : ''}</div>`;
+}
+
 function openReview(key) {
   openKey = key;
   const e = board.prs.find((p) => p.key === key);
   const draft = { decisions: {}, approve: false, humanRead: false, ...loadDraft(key) };
   const dlg = $('#review-dlg');
   const findings = e.findings;
+  let checksOk = false;
 
   const renderDlg = () => {
     armed = null; // Redrawing resets the button label, so also clear any pending "press again"
@@ -730,6 +741,7 @@ function openReview(key) {
       </div>
       <div class="dlg-body">
         ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${checksHtml(e, checksOk)}
         ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}
         ${unverifiedHtml(live)}
         ${findings ? (findings.length ? findings.map((f) => findingHtml(f, draft.decisions[f.no] || {}, undefined, true)).join('') : `<p class="muted">${tr('noFindings')}</p>`)
@@ -745,7 +757,7 @@ function openReview(key) {
         ${findings ? `<span class="muted">${tr('decided', { n: decided, total: findings.length })}</span>` : ''}
         <label title="${esc(tr('humanRead.title'))}"><input type="checkbox" data-human-read ${draft.humanRead ? 'checked' : ''} ${findings ? '' : 'disabled'}> ${tr('humanRead')}</label>
         <label><input type="checkbox" data-approve ${draft.approve ? 'checked' : ''} ${findings ? '' : 'disabled'}> ${tr('approve')}</label>
-        <button class="primary" data-submit ${ready ? '' : 'disabled'}>${tr('submit')}</button>
+        <button class="primary" data-submit ${ready && (checksOk || !checksFailedOf(e)) ? '' : 'disabled'}>${tr('submit')}</button>
       </div>`;
   };
 
@@ -754,6 +766,10 @@ function openReview(key) {
     if (t.matches('[data-close]')) return dlg.close();
     if (t.matches('[data-log]')) return openLog(key);
     if (await setupClick(t, key)) return;
+    if (t.matches('[data-checks-ok]')) {
+      checksOk = t.checked;
+      return renderDlg();
+    }
     if (t.matches('[data-verdict]')) {
       const no = t.dataset.no;
       draft.decisions[no] = { ...draft.decisions[no], verdict: t.dataset.verdict };
@@ -791,7 +807,7 @@ function openReview(key) {
       const label = draft.approve ? tr('confirmApprove') : tr('confirmPost');
       if (!confirmTwice(t, `submit:${key}`, label)) return;
       try {
-        await api('/api/post', { method: 'POST', body: { key, decisions: draft.decisions, approve: draft.approve, humanRead: draft.humanRead, note: draft.note || '' } });
+        await api('/api/post', { method: 'POST', body: { key, decisions: draft.decisions, approve: draft.approve, humanRead: draft.humanRead, note: draft.note || '', confirmChecks: checksOk } });
         saveDraft(key, {});
         dlg.close();
         load();
@@ -831,6 +847,7 @@ function openResult(key) {
   const shown = new Set(); // branch keys whose diff is open
   let patches = null; // from /api/mine/patches, loaded on the first "Show diff"
   let riskyOk = false;
+  let checksOk = false;
 
   const renderDlg = () => {
     armed = null;
@@ -859,6 +876,7 @@ function openResult(key) {
       <div class="dlg-body">
         <p class="muted">${tr('pub.desc')}</p>
         ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${checksHtml(e, checksOk)}
         ${r.risky.length ? `<div class="banner" style="margin:0 0 12px">${tr('pub.risky')}<ul>${r.risky.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul><label><input type="checkbox" data-risky-ok ${riskyOk ? 'checked' : ''}> ${tr('pub.riskyOk')}</label></div>` : ''}
         ${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
         ${r.branches.map(branch).join('')}
@@ -871,7 +889,7 @@ function openResult(key) {
         <button data-discard>${tr('pub.discard')}</button>
         ${e.lastLog ? `<button data-log="${esc(key)}">${tr('log')}</button>` : ''}
         <span style="flex:1"></span>
-        <button class="primary" data-publish ${r.risky.length && !riskyOk ? 'disabled' : ''}>${tr('pub.publish')}</button>
+        <button class="primary" data-publish ${(r.risky.length && !riskyOk) || (checksFailedOf(e) && !checksOk) ? 'disabled' : ''}>${tr('pub.publish')}</button>
       </div>`;
   };
 
@@ -881,6 +899,10 @@ function openResult(key) {
     if (t.matches('[data-log]')) return openLog(key);
     if (t.matches('[data-risky-ok]')) {
       riskyOk = t.checked;
+      return renderDlg();
+    }
+    if (t.matches('[data-checks-ok]')) {
+      checksOk = t.checked;
       return renderDlg();
     }
     if (t.matches('[data-diff]')) {
@@ -899,7 +921,7 @@ function openResult(key) {
     if (t.matches('[data-publish]')) {
       if (!confirmTwice(t, `publish:${key}`, tr('pub.confirmPublish'))) return;
       try {
-        await api('/api/mine/publish', { method: 'POST', body: { key, confirmRisky: riskyOk } });
+        await api('/api/mine/publish', { method: 'POST', body: { key, confirmRisky: riskyOk, confirmChecks: checksOk } });
         dlg.close();
         load();
       } catch (err) {
@@ -1264,7 +1286,7 @@ async function openSettings() {
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['ghTokenEnv', 'ghUser', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
-    'agent-checks': ['riskyPaths', 'selfReviewMax', 'autoHoldRisky'],
+    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
     'agent-run': ['maxConcurrent', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1294,6 +1316,18 @@ async function openSettings() {
         <td><select data-state-v="${v}" data-state="${st}">${lanes.map((l, i) => `<option value="${i}" ${l.states.includes(st) ? 'selected' : ''}>${esc(label(l))}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
   }).join('');
   const redrawLanes = () => { dlg.querySelector('[data-lanes-edit]').innerHTML = lanesEditor(); };
+  // Check steps being edited (saved with the rest). Repositories: none ticked runs the check on all of them
+  cfg.checks = structuredClone(cfg.checks || []);
+  const checksEditor = () => `${cfg.checks.map((c, i) => `<div class="finding check-edit">
+      <div class="form-row"><label>${tr('chk.name')}</label><input data-chk="name" data-chk-i="${i}" maxlength="60" value="${esc(c.name)}"></div>
+      <div class="form-row"><label>${tr('chk.at')}</label><select data-chk="at" data-chk-i="${i}">${['review', 'fix'].map((a) => `<option value="${a}" ${c.at === a ? 'selected' : ''}>${tr(`chk.at.${a}`)}</option>`).join('')}</select></div>
+      <div class="form-row"><label>${tr('chk.skill')}</label><select data-chk="skill" data-chk-i="${i}"><option value="">${tr('chk.ownPrompt')}</option>${[...new Set([...(c.skill ? [c.skill] : []), ...skills])].map((s) => `<option ${s === c.skill ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>
+      ${c.skill ? `<div class="form-row"><label>${tr('th.args')}</label><input data-chk="args" data-chk-i="${i}" placeholder="{pr-url}" value="${esc(c.args || '')}"></div>`
+        : `<div class="form-row"><label>${tr('chk.prompt')}</label><textarea data-chk="prompt" data-chk-i="${i}" rows="4">${esc(c.prompt || '')}</textarea></div>`}
+      <div class="form-row"><label>${tr('chk.repos')}</label><div>${Object.keys(cfg.repos).map((r) => `<label><input type="checkbox" style="width:auto" data-chk-repo="${esc(r)}" data-chk-i="${i}" ${c.repos?.includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('<br>') || '—'}</div></div>
+      <div class="form-row"><label><input type="checkbox" data-chk="on" data-chk-i="${i}" ${c.on !== false ? 'checked' : ''}> ${tr('chk.on')}</label><span class="lane-btns"><button data-chk-move="-1" data-chk-i="${i}" ${i === 0 ? 'disabled' : ''} title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-chk-move="1" data-chk-i="${i}" ${i === cfg.checks.length - 1 ? 'disabled' : ''} title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-chk-del data-chk-i="${i}">${tr('lanes.remove')}</button></span></div>
+    </div>`).join('')}<p><button data-chk-add ${cfg.checks.length >= 10 ? 'disabled' : ''}>${tr('chk.add')}</button></p>`;
+  const redrawChecks = () => { dlg.querySelector('[data-checks-edit]').innerHTML = checksEditor(); };
   let pane = nextSettingsPane || PANES[0];
   nextSettingsPane = null;
   // Unlike other settings, the screen theme is applied and saved immediately (so you can preview while choosing)
@@ -1388,6 +1422,9 @@ async function openSettings() {
         </div>
         <div class="settings-pane" data-pane-body="agent-checks">
           <h3>${tr('agent.checks')}</h3>
+          <h4>${tr('chk.title')}</h4>
+          <p class="muted">${tr('chk.help')}</p>
+          <div data-checks-edit>${checksEditor()}</div>
           <h4>${tr('s.riskyPaths')}</h4>
           <p class="muted">${tr('s.riskyPaths.help')}</p>
           <textarea data-cfg="riskyPaths" rows="7" style="width:100%" spellcheck="false" placeholder=".github/**">${esc((cfg.riskyPaths || []).join('\n'))}</textarea>
@@ -1450,6 +1487,16 @@ async function openSettings() {
     const t = ev.target;
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
+    if (t.dataset.chk) {
+      const c = cfg.checks[Number(t.dataset.chkI)];
+      c[t.dataset.chk] = t.type === 'checkbox' ? t.checked : t.value;
+      // A skill has arguments, instructions have text: show the right field
+      if (t.dataset.chk === 'skill') redrawChecks();
+    }
+    if (t.dataset.chkRepo) {
+      const c = cfg.checks[Number(t.dataset.chkI)];
+      c.repos = t.checked ? [...new Set([...(c.repos || []), t.dataset.chkRepo])] : (c.repos || []).filter((r) => r !== t.dataset.chkRepo);
+    }
     if (t.matches('input[data-lane-v]')) {
       lanesDraft[t.dataset.laneV][Number(t.dataset.laneI)].name = t.value;
       lanesChanged = true;
@@ -1538,6 +1585,20 @@ async function openSettings() {
     if (t.dataset.signOut !== undefined) {
       await api('/api/auth/logout', { method: 'POST' });
       return location.reload();
+    }
+    if (t.dataset.chkMove || t.matches('[data-chk-del]')) {
+      const i = Number(t.dataset.chkI);
+      if (t.dataset.chkMove) {
+        const j = i + Number(t.dataset.chkMove);
+        if (j >= 0 && j < cfg.checks.length) [cfg.checks[i], cfg.checks[j]] = [cfg.checks[j], cfg.checks[i]];
+      } else cfg.checks.splice(i, 1);
+      return redrawChecks();
+    }
+    if (t.matches('[data-chk-add]')) {
+      let id;
+      do id = `c${Math.random().toString(36).slice(2, 8)}`; while (cfg.checks.some((c) => c.id === id));
+      cfg.checks.push({ id, name: tr('chk.newName'), at: 'fix', skill: '', args: '', prompt: '', repos: [], on: true });
+      return redrawChecks();
     }
     if (t.dataset.laneMove || t.matches('[data-lane-del]')) {
       const lanes = lanesDraft[t.dataset.laneV];

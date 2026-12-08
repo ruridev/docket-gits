@@ -11,7 +11,9 @@ const SELF_REVIEW_MAX = 5;
 const selfReviewMax = (n) => Math.min(Math.max(Math.floor(Number(n)) || SELF_REVIEW_MAX, 1), 20);
 
 // Why auto mode left a card to the user (shown on the card)
-const HOLD = { external: 'external', risky: 'risky', limit: 'limit', failed: 'failed' };
+const HOLD = { external: 'external', risky: 'risky', limit: 'limit', failed: 'failed', check: 'check' };
+// A check step of the workspace that failed (checks.js): the user reads why before anything is posted or published
+const checkFailed = (e) => Array.isArray(e.checks) && e.checks.some((c) => !c.pass);
 
 // One card's next auto step, or null. kind: 'prs' (review requests) or 'mine' (my pull requests).
 // since: when auto mode was turned on for the card's repository. Only requests and triggers after it count.
@@ -26,6 +28,7 @@ function autoStep(kind, e, since, { maxRounds = SELF_REVIEW_MAX, holdRisky = tru
       return isTrusted(e.pr?.association) ? { do: 'review' } : { hold: HOLD.external };
     }
     if (e.auto && e.status === 'reviewed' && Array.isArray(e.findings)) {
+      if (checkFailed(e)) return { hold: HOLD.check };
       return { do: 'post', decisions: agreeAll(e.findings), approve: approvable(e.findings) };
     }
     return null;
@@ -52,7 +55,7 @@ function autoStep(kind, e, since, { maxRounds = SELF_REVIEW_MAX, holdRisky = tru
   }
   // A file made executable can run on the next checkout: that always waits, whatever the paths setting says
   const risky = (e.result?.risky || []).filter((r) => holdRisky || / \(executable\)$/.test(r));
-  if (e.status === 'ready') return risky.length ? { hold: HOLD.risky } : { do: 'publish' };
+  if (e.status === 'ready') return risky.length ? { hold: HOLD.risky } : checkFailed(e) ? { hold: HOLD.check } : { do: 'publish' };
   return null;
 }
 
