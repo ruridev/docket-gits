@@ -11,7 +11,62 @@
 
 ## Windows
 
-AI runs, setup commands, the browser for Playwright and Hermes run only inside an OS sandbox, and Windows has none that docket-gits or Claude Code can use, so on Windows itself they don't run. On Windows, run docket-gits in Docker, in a Linux container, where the sandbox works. This repository doesn't ship a Docker image yet.
+AI runs, setup commands, the browser for Playwright and Hermes run only inside an OS sandbox, and Windows has none that docket-gits or Claude Code can use, so on Windows itself they don't run. On Windows, run docket-gits in Docker, in a Linux container, where the sandbox (bubblewrap) works. macOS and Linux don't need Docker: run docket-gits directly there (on a Linux where bubblewrap can't start, the image works too).
+
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Rancher Desktop](https://rancherdesktop.io/) (with the `moby` engine), Claude Code on Windows (only to make a sign-in token), and a clone of this repository. In PowerShell, in the clone:
+
+1. Pick the image. There is one per AI agent, built from the same `Dockerfile`, so you download and build only what you use:
+
+   | `DOCKET_GITS_AGENT` | What it has |
+   | --- | --- |
+   | `base` (default) | Node.js, git, gh, bubblewrap, ripgrep, Claude Code |
+   | `opencode` | `base` and OpenCode (a fixed version) |
+   | `hermes` | `base` and Hermes Agent (a fixed release, with its own Python) |
+
+   To use another agent later, change `DOCKET_GITS_AGENT` and start again with `--build`.
+
+2. Make a `.env` file next to `compose.yaml` (git ignores it). It holds your sign-ins, so keep it to yourself:
+
+   ```
+   DOCKET_GITS_AGENT=base
+   CLAUDE_CODE_OAUTH_TOKEN=<what `claude setup-token` prints>
+   GH_TOKEN=<what `gh auth token` prints>
+   ```
+
+   The container can't read Claude Code's or gh's sign-in on Windows, so it gets them as these two variables; they are never written into the image. `claude setup-token` makes a token for this use (valid for a year).
+
+3. Start it:
+
+   ```powershell
+   docker compose up -d --build
+   ```
+
+   The first build takes several minutes. `docker compose logs` prints the address and the link to create your account. To check that runs are sandboxed in the container (one short Claude run, at a small cost):
+
+   ```powershell
+   docker compose exec docket-gits npm run check:sandbox
+   ```
+
+4. Open http://127.0.0.1:4649, create your account, and in **Settings**:
+   - **GitHub login**: put `GH_TOKEN` in **Token environment variable**.
+   - **Working directory**: `/work`. It is the folder `work` next to `compose.yaml` (set `DOCKET_GITS_WORKDIR` in `.env` to use another folder of yours).
+   - A local model (Hermes, with a model server on this PC: llama-server, Ollama, LM Studio, ...): add its port to `.env` as `DOCKET_RELAY=8080` (several: `8080,11434`) and start again. Inside the container the server is then at `http://127.0.0.1:8080`, which is the address to put in the settings.
+
+What the container sees of your PC:
+
+| On Windows | In the container | |
+| --- | --- | --- |
+| `%USERPROFILE%\.claude\projects` | `~/.claude/projects` | Claude Code's records of runs, next to your other sessions |
+| `%USERPROFILE%\.claude\skills`, `plugins` | `~/.claude/skills`, `plugins` | read-only. Your sign-in and `settings.json` are not mounted |
+| `%USERPROFILE%\.local\share\opencode\runs\docket-gits` | the same under `~` | OpenCode's records of runs |
+| `%LOCALAPPDATA%\hermes\skills` | `~/.hermes/skills` | read-only. Nothing else of your Hermes home (no `.env`, no keys). `DOCKET_GITS_HERMES_HOME` picks another Hermes home |
+| `%LOCALAPPDATA%\hermes\runs\docket-gits` | `~/.hermes/runs/docket-gits` | Hermes' records of runs |
+| `work` next to `compose.yaml` | `/work` | the working directory |
+| the volume `docket-gits` | `/var/lib/docket-gits` | settings, state, logs, clones and worktrees |
+
+Folders that don't exist yet are made empty when the container starts. Since your skills folders are read-only there, **Copy to customise** fails in Docker: copy the skill on Windows instead. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
+
+The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes it). What the container is allowed beyond Docker's defaults, and why, is in [SECURITY.md](SECURITY.md#docker). To stop it: `docker compose down` (your data stays in the volume; `docker compose down -v` deletes it).
 
 ## First run
 
@@ -39,6 +94,9 @@ AI runs, setup commands, the browser for Playwright and Hermes run only inside a
 | `PORT` | `4649` | Port to listen on |
 | `DOCKET_DATA` | `./data` | Where settings, state and logs are stored (created with mode 0700), one folder per workspace under `workspaces/` |
 | `DOCKET_HOME` | `~/.docket-gits` | docket-gits' clones of your repositories, the worktree of each pull request, and the package cache of AI runs (other workspaces than the first under `workspaces/`) |
+| `DOCKET_HOST` | `127.0.0.1` | Address to listen on. The Docker image sets `0.0.0.0` inside the container, and `compose.yaml` publishes the port on the host's `127.0.0.1` only. Don't change it elsewhere |
+| `DOCKET_RELAY` | | Docker only: ports of model servers on the host, comma-separated, reached at the container's `127.0.0.1` |
+| `DOCKET_RELAY_HOST` | `host.docker.internal` | Docker only: where `DOCKET_RELAY` connects to |
 | `DOCKET_FRAME_ANCESTORS` | `'self' http://localhost:4600 http://127.0.0.1:4600` | Pages allowed to embed docket-gits in a frame (`Content-Security-Policy: frame-ancestors`). Set `"'self'"` to allow no other page |
 
 ## Troubleshooting

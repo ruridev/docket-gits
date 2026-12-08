@@ -134,6 +134,21 @@ A workspace can run its AI work with [Hermes Agent](https://github.com/NousResea
 - Without that sandbox (Windows outside Docker), Hermes is not run at all.
 - What it hands back goes through the same checks as Claude's: nothing is posted or pushed until you check it, and auto mode keeps its limits.
 
+## Docker
+
+On Windows docket-gits runs in a Linux container ([Windows](setup.md#windows)), because that is where the sandboxes above work. The container itself is not the fence: bubblewrap inside it is, the same as on Linux.
+
+- **What the container is allowed beyond Docker's defaults** (`compose.yaml`): one thing, so that bubblewrap can make the namespaces of its sandboxes inside the container.
+  - `seccomp=unconfined`: Docker's default seccomp profile refuses the system calls that make user namespaces to a process without `CAP_SYS_ADMIN`, and bubblewrap stops with "No permissions to create new namespace".
+  - Docker on a Linux host with AppArmor (Ubuntu, for one) also needs `apparmor=unconfined` (a commented line in `compose.yaml`): Docker's default AppArmor profile refuses the mounts bubblewrap makes. Where Docker reports no AppArmor, as on Windows, it isn't needed.
+  - No capabilities are added, the container is not privileged, `/proc` keeps Docker's masked paths, and the server runs as the user `node`, not root.
+- What this gives up: the seccomp profile also stands between a process in the container and the kernel of Docker's Linux VM. Inside the container, everything the AI or a pull request runs is inside bubblewrap; the server, `gh`, `git` and the agents' own processes run outside it, as they do on Linux.
+- **Sign-ins come from environment variables**, never from the image or your Windows profile: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) for Claude Code and `GH_TOKEN` for the server's GitHub login. Keep them in `.env`, which git ignores. `GH_TOKEN` never reaches a run. Claude Code needs its token, so the `claude` process of a run gets it, like `ANTHROPIC_API_KEY` elsewhere; the run's Bash commands inherit it, and a hostile run could put it in what it hands back or writes through `docket-act` (which you approve). Its network reaches only what is listed above, so it can't send it elsewhere.
+- **The port** is published on the host's `127.0.0.1` only. Inside the container the server listens on all addresses (`DOCKET_HOST=0.0.0.0`), so other containers on the same Docker network can reach it, still only with your session; runs can't, since their sandboxes have a network of their own.
+- **Your files**: only `~/.claude/projects` (records of Claude runs), the record folders of OpenCode and Hermes runs, and the working directory are writable from the container. `~/.claude/skills`, `~/.claude/plugins` and the `skills` of your Hermes home are read-only. Your Claude Code sign-in and `settings.json`, gh's login and the rest of your Hermes home (`.env`, `auth.json`) are not mounted. The data folder is a Docker volume (0700 inside), not a Windows folder.
+- **Model servers on your PC** (`DOCKET_RELAY`): for each port listed, the server relays the container's `127.0.0.1:<port>` to the same port on the host, unchanged. Runs reach it only if the port is the one set as the model server, as on Linux.
+- The images install fixed releases of OpenCode and Hermes Agent and the latest Claude Code at build time (`CLAUDE_CODE_VERSION` pins it); their own updaters are off. Rebuild to update.
+
 ## The server and your data
 
 - **AI runs cost money.** Costs are shown per pull request and in total.
