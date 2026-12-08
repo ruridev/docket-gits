@@ -111,7 +111,8 @@ const DEFAULT_CONFIG = {
   // The GitHub name of a branch a fix run splits off: {pr}, {head} (the pull request's branch), {name} (the run's
   // short name). Empty: the run names it
   splitBranch: '',
-  // The AI of this workspace's runs: claude (Claude Code) or hermes (Hermes Agent, the way to a local model; hermes.js).
+  // The AI of this workspace's runs: claude (Claude Code), hermes (Hermes Agent; hermes.js) or opencode (OpenCode;
+  // opencode.js), the last two being the ways to a local model.
   // Hermes: its command, the model server on this PC it calls, the model, and --reasoning (empty: Hermes' default)
   agent: 'claude',
   hermesBin: 'hermes',
@@ -125,6 +126,13 @@ const DEFAULT_CONFIG = {
   // Where the record of each Hermes run (its stream-json events, one jsonl file per run) is kept, never deleted by
   // docket-gits. Empty: runs/docket-gits in the Hermes home above
   hermesRuns: '',
+  // OpenCode (agent: opencode, the other way to a local model; opencode.js): its command, the model server on this PC
+  // it calls, the model, and where the record of each run (its --format json events, one jsonl file per run) is kept,
+  // never deleted by docket-gits. Empty: runs/docket-gits in OpenCode's data folder (~/.local/share/opencode)
+  opencodeBin: 'opencode',
+  opencodeBaseUrl: '',
+  opencodeModel: '',
+  opencodeRuns: '',
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes

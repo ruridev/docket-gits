@@ -60,13 +60,13 @@ function recordsDir(hermes = {}, env = process.env, home = os.homedir()) {
 
 // Opens a new record of a run (a jsonl file in dir) and writes its first line, what was run, in the shape every docket
 // app writes, so a reader needs to know no app: { type: 'docket-run', v: 1, app, agent, skills, model, prompt (as
-// sent), startedAt, meta (this app's own: kind, repository, pull request, log) }. The rest are Hermes' events as they
-// come. Returns { file, write(chunk), close() }
-function openRecord(dir, { skills = [], model = '', prompt = '', meta = {} } = {}, now = new Date()) {
+// sent), startedAt, meta (this app's own: kind, repository, pull request, log) }. The rest are the agent's events
+// (Hermes', or OpenCode's: opencode.js) as they come. Returns { file, write(chunk), close() }
+function openRecord(dir, { agent = 'hermes', skills = [], model = '', prompt = '', meta = {} } = {}, now = new Date()) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${now.toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.jsonl`);
   const fd = fs.openSync(file, 'a', 0o600);
-  const head = { type: 'docket-run', v: 1, app: 'docket-gits', agent: 'hermes', skills, model, prompt, startedAt: now.toISOString(), meta };
+  const head = { type: 'docket-run', v: 1, app: 'docket-gits', agent, skills, model, prompt, startedAt: now.toISOString(), meta };
   fs.writeSync(fd, `${JSON.stringify(head)}\n`);
   return { file, write: (chunk) => fs.writeSync(fd, chunk), close: () => fs.closeSync(fd) };
 }
@@ -214,7 +214,8 @@ function copySkill(from, to) {
   });
 }
 
-// Hermes runs one at a time on the PC: they share the model server with each other and with other programs
+// Hermes and OpenCode runs go one at a time on the PC: they share the model server with each other and with other
+// programs
 let chain = Promise.resolve();
 function oneAtATime(fn) {
   const next = chain.then(fn, fn);
@@ -323,4 +324,4 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   });
 }
 
-module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, recordsDir, openRecord, streamResult, listSkills, skillOf, userHermes, runHermes };
+module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, recordsDir, openRecord, streamResult, listSkills, skillOf, copySkill, oneAtATime, userHermes, runHermes };

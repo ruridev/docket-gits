@@ -15,8 +15,8 @@ function parseLines(text) {
   });
 }
 
-// From a running stream-json output, make one line each for the last `limit` messages and tool calls (Claude's
-// or Hermes')
+// From a running stream-json output, make one line each for the last `limit` messages and tool calls (Claude's,
+// Hermes' or OpenCode's)
 function logLines(text, limit = 50) {
   const events = parseLines(text);
   // Not events: show the last lines as they are
@@ -29,6 +29,13 @@ function logLines(text, limit = 50) {
     said = '';
   };
   for (const ev of events) {
+    // OpenCode (--format json): whole parts, a message or a tool call each
+    if (ev.part && (ev.type === 'text' || ev.type === 'tool_use')) {
+      flush();
+      if (ev.type === 'text' && ev.part.text?.trim()) lines.push(`💬 ${ev.part.text.trim()}`);
+      if (ev.type === 'tool_use' && typeof ev.part.tool === 'string') lines.push(`🔧 ${ev.part.tool} ${JSON.stringify(ev.part.state?.input ?? {}).slice(0, 200)}`);
+      continue;
+    }
     if (ev.type === 'text' && typeof ev.text === 'string') {
       said += ev.text;
       continue;
