@@ -127,6 +127,7 @@ Each workspace picks the AI its runs use under **Settings → This workspace →
 - Every run of the workspace (reviews, self-reviews, fix plans, post text, setup suggestions, fixes, check steps) then runs with Hermes, one at a time on the PC.
 - Hermes runs only inside an OS sandbox (macOS, or Linux and WSL2 with `bubblewrap`). On Windows itself it does not run, and the card says so. See [SECURITY.md](SECURITY.md#hermes-agent).
 - Its sandbox reaches only the model server, so a Hermes run reads the pull request from git in its worktree, not from GitHub. Skills come from your Hermes skills folder (`skills` in your Hermes home: **Hermes home** in the settings, else `HERMES_HOME`, `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows), and the skills you pick per repository are listed from there. Only the skill a run uses is copied into it, read-only; your Hermes settings, keys and memory are not used.
+- Each run is recorded: docket-gits writes its events (Hermes' `--format stream-json`) as they come to one jsonl file per run, under `runs/docket-gits` in your Hermes home (**Hermes run records** in the settings changes the folder). The first line says what was run (kind, skill, model, repository and pull request). docket-gits never deletes these files. Claude Code runs keep theirs where Claude Code always does, under `~/.claude/projects`.
 - Costs are not shown for Hermes runs, and a run that was going when the server restarted is not picked up again: the card goes back to where it was.
 
 ### Check steps

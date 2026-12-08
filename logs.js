@@ -15,13 +15,29 @@ function parseLines(text) {
   });
 }
 
-// From a running stream-json output, make one line each for the last `limit` Claude messages and tool calls
+// From a running stream-json output, make one line each for the last `limit` messages and tool calls (Claude's
+// or Hermes')
 function logLines(text, limit = 50) {
   const events = parseLines(text);
-  // Hermes writes plain text, not events: show its last lines as they are
+  // Not events: show the last lines as they are
   if (events.length === 0) return text.split('\n').map((l) => l.trimEnd()).filter(Boolean).slice(-limit);
   const lines = [];
+  // Hermes sends its messages in pieces (text events): one line per message, ended by a tool call or the end
+  let said = '';
+  const flush = () => {
+    if (said.trim()) lines.push(`💬 ${said.trim()}`);
+    said = '';
+  };
   for (const ev of events) {
+    if (ev.type === 'text' && typeof ev.text === 'string') {
+      said += ev.text;
+      continue;
+    }
+    if (ev.type === 'tool_use' && typeof ev.name === 'string') {
+      flush();
+      lines.push(`🔧 ${ev.name} ${JSON.stringify(ev.input ?? {}).slice(0, 200)}`);
+      continue;
+    }
     if (ev.type === 'item.completed' || ev.type === 'item.started') {
       const item = ev.item || {};
       if (ev.type === 'item.completed' && item.type === 'agent_message' && item.text?.trim()) lines.push(`💬 ${item.text.trim()}`);
@@ -35,6 +51,7 @@ function logLines(text, limit = 50) {
       if (c.type === 'tool_use') lines.push(`${indent}🔧 ${c.name} ${JSON.stringify(c.input).slice(0, 200)}`);
     }
   }
+  flush();
   return lines.slice(-limit);
 }
 

@@ -109,6 +109,9 @@ const DEFAULT_CONFIG = {
   // The user's own Hermes home, whose skills folder Hermes runs take their skills from (read only, copied into the
   // run). Empty: HERMES_HOME, ~/.hermes, or %LOCALAPPDATA%\hermes on Windows (hermesHome in hermes.js)
   hermesHome: '',
+  // Where the record of each Hermes run (its stream-json events, one jsonl file per run) is kept, never deleted by
+  // docket-gits. Empty: runs/docket-gits in the Hermes home above
+  hermesRuns: '',
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes

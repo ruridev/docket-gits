@@ -7,7 +7,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const jail = require('./jail');
-const { localBase, portOf, listModels, jsonIn, hermesHome, listSkills, skillOf, runHermes, userHermes } = require('./hermes');
+const { localBase, portOf, listModels, jsonIn, hermesHome, recordsDir, openRecord, streamResult, listSkills, skillOf, runHermes, userHermes } = require('./hermes');
+const { logLines } = require('./logs');
 const { sanitizeConfig } = require('./server');
 
 test('localBase: only a model server on this PC, without /v1, credentials or a query', () => {
@@ -86,6 +87,55 @@ test('hermesHome: the setting, else HERMES_HOME, else ~/.hermes, else %LOCALAPPD
   assert.equal(hermesHome('relative', {}, home), path.join(home, '.hermes'));
 });
 
+test('recordsDir: runs/docket-gits in the Hermes home, or the folder set', () => {
+  const home = path.join(os.tmpdir(), 'docket-hermes-none');
+  assert.equal(recordsDir({ home: '~/h' }, {}, home), path.join(home, 'h', 'runs', 'docket-gits'));
+  assert.equal(recordsDir({ home: '~/h', runs: '~/records' }, {}, home), path.join(home, 'records'));
+  assert.equal(recordsDir({ runs: 'relative' }, { HERMES_HOME: path.join(home, 'x') }, home), path.join(home, 'x', 'runs', 'docket-gits'));
+});
+
+test('openRecord: one jsonl file per run, what was run first, then the events as they come; kept after it is closed', (t) => {
+  const dir = path.join(fs.realpathSync(os.tmpdir()), `docket-hermes-records-${process.pid}`, 'runs', 'docket-gits');
+  t.after(() => fs.rmSync(path.dirname(path.dirname(dir)), { recursive: true, force: true }));
+  const now = new Date('2026-01-02T03:04:05.678Z');
+  const a = openRecord(dir, { kind: 'read', repo: 'acme/api', number: 7 }, now);
+  const b = openRecord(dir, { kind: 'compose' }, now);
+  assert.notEqual(a.file, b.file);
+  assert.match(path.basename(a.file), /^2026-01-02T03-04-05-678Z-[0-9a-f]{6}\.jsonl$/);
+  a.write('{"type":"system","subtype":"init"}\n{"type":"te');
+  a.write('xt","text":"hi"}\n');
+  a.close();
+  b.close();
+  const lines = fs.readFileSync(a.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(lines[0], { type: 'docket-gits', kind: 'read', repo: 'acme/api', number: 7, timestamp: now.getTime() });
+  assert.deepEqual(lines.slice(1).map((e) => e.type), ['system', 'text']);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(a.file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  }
+});
+
+const STREAM = [
+  { type: 'system', subtype: 'init', model: 'm', session_id: '' },
+  { type: 'text', text: 'Looking ' },
+  { type: 'text', text: 'at it.' },
+  { type: 'tool_use', name: 'terminal', input: { command: 'git diff' } },
+  { type: 'tool_result', name: 'terminal', output: 'diff', duration_ms: 3, is_error: false },
+  { type: 'text', text: '{"done":true}' },
+  { type: 'result', session_id: 's', exit_code: 0, text: 'Looking at it.{"done":true}', tokens: { input: 1, output: 2 } },
+].map((e) => JSON.stringify(e)).join('\n');
+
+test('streamResult: the answer is the result event\'s text, else the text events joined', () => {
+  assert.deepEqual(streamResult(STREAM), { text: 'Looking at it.{"done":true}', error: null, exitCode: 0 });
+  assert.equal(streamResult(STREAM.split('\n').slice(0, -1).join('\n')).text, 'Looking at it.{"done":true}');
+  assert.deepEqual(streamResult('{"type":"result","exit_code":1,"text":"","error":"no model"}'), { text: '', error: 'no model', exitCode: 1 });
+  assert.deepEqual(streamResult('not json'), { text: '', error: null, exitCode: null });
+});
+
+test('logLines: a Hermes run shows one line per message and one per tool call', () => {
+  assert.deepEqual(logLines(STREAM), ['💬 Looking at it.', '🔧 terminal {"command":"git diff"}', '💬 {"done":true}']);
+});
+
 test('userHermes: the user\'s own Hermes folders, the one set included, are what runs can never read', () => {
   const list = userHermes({ HERMES_HOME: '/srv/h', LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, '~/elsewhere');
   assert.deepEqual(list.slice(0, 2), ['~/.hermes', path.resolve('/srv/h')]);
@@ -98,7 +148,7 @@ test('runHermes: without an OS sandbox Hermes is not run at all', { skip: jail.a
   assert.match(res.error, /only inside an OS sandbox/);
 });
 
-test('runHermes: a fresh 0700 home without .env, the skill read-only, the answer\'s JSON, and the home removed', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async () => {
+test('runHermes: a fresh 0700 home without .env, the skill read-only, the answer\'s JSON, the home removed and the record kept', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-')));
   // A stand-in for hermes: reports what it sees and answers with JSON
   const bin = path.join(dir, 'fake-hermes.js');
@@ -106,8 +156,12 @@ test('runHermes: a fresh 0700 home without .env, the skill read-only, the answer
 const h = process.env.HERMES_HOME; const skill = path.join(h, 'skills', 'docket', 'sec');
 let skillWritable = true; try { fs.writeFileSync(path.join(skill, 'SKILL.md'), 'x'); } catch { skillWritable = false; }
 const query = fs.readFileSync(process.argv[process.argv.indexOf('--query-file') + 1], 'utf8');
-console.log('thinking...');
-console.log(JSON.stringify({ done: true, mode: (fs.statSync(h).mode & 0o777).toString(8), env: fs.existsSync(path.join(h, '.env')), skillWritable, skill: fs.existsSync(path.join(skill, 'SKILL.md')) && fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8').includes('Check.'), query: query.slice(0, 20), args: process.argv.slice(2) }));`);
+const answer = JSON.stringify({ done: true, mode: (fs.statSync(h).mode & 0o777).toString(8), env: fs.existsSync(path.join(h, '.env')), skillWritable, skill: fs.existsSync(path.join(skill, 'SKILL.md')) && fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8').includes('Check.'), query: query.slice(0, 20), args: process.argv.slice(2) });
+// The record is open before the run starts; on Linux a denied folder shows up empty
+let recordReadable = false; try { recordReadable = fs.readdirSync(path.join(${JSON.stringify(dir)}, 'records')).length > 0; } catch { /* denied */ }
+console.log(JSON.stringify({ type: 'system', subtype: 'init' }));
+console.log(JSON.stringify({ type: 'text', text: 'thinking... ' }));
+console.log(JSON.stringify({ type: 'result', exit_code: 0, text: 'thinking... ' + answer.slice(0, -1) + ', "recordReadable": ' + recordReadable + '}' }));`);
   const work = path.join(dir, 'work');
   fs.mkdirSync(work);
   // The user's Hermes skills folder, and a skill of the same name in the worktree that is not used
@@ -117,7 +171,9 @@ console.log(JSON.stringify({ done: true, mode: (fs.statSync(h).mode & 0o777).toS
   fs.mkdirSync(path.join(work, '.claude', 'skills', 'sec'), { recursive: true });
   fs.writeFileSync(path.join(work, '.claude', 'skills', 'sec', 'SKILL.md'), '---\nname: sec\n---\nFrom the pull request.\n');
   const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-hermes-')).length;
-  const res = await runHermes({ hermes: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', effort: 'low' }, kind: 'compose', prompt: '/sec look', ws: { cwd: work },
+  const records = path.join(dir, 'records');
+  fs.mkdirSync(records);
+  const res = await runHermes({ hermes: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', effort: 'low', runs: records }, meta: { repo: 'acme/api', number: 3 }, kind: 'compose', prompt: '/sec look', ws: { cwd: work },
     schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDir: skills, dataDir: path.join(dir, 'data') });
   assert.equal(res.ok, true, res.error);
   const seen = res.structured;
@@ -129,6 +185,14 @@ console.log(JSON.stringify({ done: true, mode: (fs.statSync(h).mode & 0o777).toS
   for (const a of ['--ignore-user-config', '--ignore-rules', '--quiet']) assert.ok(seen.args.includes(a), a);
   assert.deepEqual(seen.args.slice(seen.args.indexOf('-t'), seen.args.indexOf('-t') + 4), ['-t', 'skills', '--max-turns', '4']);
   assert.ok(seen.args.includes('--reasoning') && !seen.args.includes('--yolo') && !seen.args.includes('-s'));
+  assert.deepEqual(seen.args.slice(seen.args.indexOf('--format'), seen.args.indexOf('--format') + 2), ['--format', 'stream-json']);
+  // The record outlives the run's home, and the run could not read it
+  assert.equal(seen.recordReadable, false);
+  const [record] = fs.readdirSync(records);
+  const events = fs.readFileSync(path.join(records, record), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(events.map((e) => e.type), ['docket-gits', 'system', 'text', 'result']);
+  assert.equal(events[0].skill, 'sec');
+  assert.equal(events[0].repo, 'acme/api');
   assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-hermes-')).length, before);
 });
 

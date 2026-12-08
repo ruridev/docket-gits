@@ -5,7 +5,9 @@
 // (/v1/models) and never loads or unloads one. A pull request is text someone else wrote, so every Hermes run is
 // fenced as a whole with jail.js, and where there is no OS sandbox (native Windows) Hermes is not run at all:
 //   - a fresh HOME and Hermes home per run (0700, no .env: no keys, and no gateway left from another run; Hermes'
-//     gateway starts inside the sandbox and ends with it), removed afterwards;
+//     gateway starts inside the sandbox and ends with it), removed afterwards. So the run's record is kept apart:
+//     its events (--format stream-json) are written as they come, by the server, to one jsonl file per run in the
+//     records folder (by default <the user's Hermes home>/runs/docket-gits), which the run can't read;
 //   - a skill the run calls (/<skill> ...) is found in the user's Hermes skills folder (<Hermes home>/skills) and only
 //     it is copied into that home, read-only; -s is refused one-shot. Nothing else of the user's Hermes home is read;
 //   - the network is the model server's port and nothing else (so no GitHub: runs read the pull request from git);
@@ -44,6 +46,39 @@ function hermesHome(setting = '', env = process.env, home = os.homedir()) {
   const dot = path.join(home, '.hermes');
   const local = env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'hermes');
   return !fs.existsSync(dot) && local && fs.existsSync(local) ? local : dot;
+}
+
+// Where the records of Hermes runs go: the folder set in the settings (hermesRuns), else runs/docket-gits in the
+// user's Hermes home (setting: hermesHome)
+function recordsDir(hermes = {}, env = process.env, home = os.homedir()) {
+  const set = denyPath(hermes.runs);
+  return set ? expandHome(set, home) : path.join(hermesHome(hermes.home, env, home), 'runs', 'docket-gits');
+}
+
+// Opens a new record of a run (a jsonl file in dir) and writes its first line, what docket-gits ran: { type:
+// 'docket-gits', ...meta }. The rest are Hermes' events as they come. Returns { file, write(chunk), close() }
+function openRecord(dir, meta = {}, now = new Date()) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${now.toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.jsonl`);
+  const fd = fs.openSync(file, 'a', 0o600);
+  fs.writeSync(fd, `${JSON.stringify({ type: 'docket-gits', ...meta, timestamp: now.getTime() })}\n`);
+  return { file, write: (chunk) => fs.writeSync(fd, chunk), close: () => fs.closeSync(fd) };
+}
+
+// The answer of a run from its stream-json events: the text of its result event, else the text deltas joined.
+// error: what the result event reports, if anything
+function streamResult(stdout) {
+  const events = String(stdout || '').split('\n').flatMap((line) => {
+    try {
+      const ev = JSON.parse(line);
+      return ev && typeof ev === 'object' ? [ev] : [];
+    } catch {
+      return [];
+    }
+  });
+  const result = events.findLast((ev) => ev.type === 'result');
+  const text = typeof result?.text === 'string' && result.text ? result.text : events.filter((ev) => ev.type === 'text' && typeof ev.text === 'string').map((ev) => ev.text).join('');
+  return { text, error: result?.error ? String(result.error) : null, exitCode: Number.isInteger(result?.exit_code) ? result.exit_code : null };
 }
 
 // Where a user's own Hermes keeps its settings, keys and skills: never readable by a run (setting: hermesHome)
@@ -185,13 +220,14 @@ function oneAtATime(fn) {
  * ws: the run's worktree ({ cwd, gitDir, adminDir }, or { cwd } for a folder without code); tests: a read run that may
  * run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON taken from the answer.
  * skillsDir: the user's Hermes skills folder, where a skill the prompt calls is found. logBase: <base>.out / .err get the output.
+ * meta: what the run is (kind, repository, pull request, ...), the first line of its record.
  * onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
  */
 function runHermes(opts) {
   return oneAtATime(() => runOnce(opts));
 }
 
-function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
+function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
   if (!jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux or WSL2). There is none here, so it was not run.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
@@ -207,7 +243,7 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   if (skill) copySkill(skill.dir, path.join(dirs.skills, skill.name));
   const query = path.join(run, 'query.md');
   fs.writeFileSync(query, `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`, { mode: 0o600 });
-  const args = ['chat', '--query-file', query, '--quiet', '--source', 'tool', '--ignore-user-config', '--ignore-rules',
+  const args = ['chat', '--query-file', query, '--quiet', '--format', 'stream-json', '--source', 'tool', '--ignore-user-config', '--ignore-rules',
     '--provider', 'custom', '--base-url', `${base}/v1`, '-m', String(hermes.model), '-t', spec.tools, '--max-turns', String(spec.turns),
     ...(hermes.effort && EFFORTS.includes(hermes.effort) ? ['--reasoning', hermes.effort] : []),
     ...(spec.yolo ? ['--yolo'] : [])];
@@ -215,7 +251,7 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   const [cmd0, args0] = bin.endsWith('.js') ? [process.execPath, [bin, ...args]] : [bin, args];
   const writesWorktree = Boolean(ws?.gitDir) && (kind === 'apply' || tests);
   const [cmd, cmdArgs] = jail.wrap(cmd0, args0, {
-    denyRead: [...deniedPaths(dataDir), ...userHermes(process.env, hermes.home)],
+    denyRead: [...deniedPaths(dataDir), ...userHermes(process.env, hermes.home), recordsDir(hermes)],
     allowWrite: [dirs.home, dirs.hermes, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
     denyWrite: [path.join(dirs.hermes, 'skills'), ...(writesWorktree ? commitDenies(ws) : [])],
     ports: [portOf(base)],
@@ -229,11 +265,26 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
     let done = false;
     const outFile = logBase && fs.openSync(`${logBase}.out`, 'w', 0o600);
     const errFile = logBase && fs.openSync(`${logBase}.err`, 'w', 0o600);
+    // A record that can't be written doesn't stop the run; the log says so
+    let record = null;
+    try {
+      record = openRecord(recordsDir(hermes), { kind, skill: skill?.name || null, model: String(hermes.model), ...meta });
+    } catch (e) {
+      if (errFile) fs.writeSync(errFile, `docket-gits: the run record could not be written (${e.code || e.message})\n`);
+    }
+    const toRecord = (c) => {
+      try {
+        record?.write(c);
+      } catch {
+        record = null;
+      }
+    };
     const finish = (res) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       for (const f of [outFile, errFile]) if (f) fs.closeSync(f);
+      try { record?.close(); } catch { /* already gone */ }
       fs.rmSync(run, { recursive: true, force: true });
       resolve(res);
     };
@@ -248,15 +299,15 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
       finish({ ok: false, error: `Hermes gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
     }, timeoutMs);
     if (child.pid) onSpawn(child.pid);
-    child.stdout.on('data', (c) => { out.push(c); if (outFile) fs.writeSync(outFile, c); });
+    child.stdout.on('data', (c) => { out.push(c); if (outFile) fs.writeSync(outFile, c); toRecord(c); });
     child.stderr.on('data', (c) => { err.push(c); if (errFile) fs.writeSync(errFile, c); });
     child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `Hermes was not found (${bin})` : e.message }));
     child.on('close', (code) => {
-      const text = Buffer.concat(out).toString('utf8');
-      if (code !== 0) return finish({ ok: false, result: text, error: (Buffer.concat(err).toString('utf8') || text || `exit ${code}`).trim().split('\n').slice(-5).join('\n') });
+      const { text, error } = streamResult(Buffer.concat(out).toString('utf8'));
+      if (code !== 0) return finish({ ok: false, result: text, error: (error || Buffer.concat(err).toString('utf8') || text || `exit ${code}`).trim().split('\n').slice(-5).join('\n') });
       finish({ ok: true, result: text, structured: schema ? jsonIn(text, Object.keys(schema.properties || {})) : null, error: null });
     });
   });
 }
 
-module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, listSkills, skillOf, userHermes, runHermes };
+module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, recordsDir, openRecord, streamResult, listSkills, skillOf, userHermes, runHermes };

@@ -1158,6 +1158,8 @@ function sanitizeConfig(body) {
   if ('hermesModel' in out && (/[\r\n]/.test(out.hermesModel) || out.hermesModel.length > 200)) delete out.hermesModel;
   if ('hermesHome' in out && out.hermesHome.trim() && !denyPath(out.hermesHome)) delete out.hermesHome;
   else if ('hermesHome' in out) out.hermesHome = denyPath(out.hermesHome) || '';
+  if ('hermesRuns' in out && out.hermesRuns.trim() && !denyPath(out.hermesRuns)) delete out.hermesRuns;
+  else if ('hermesRuns' in out) out.hermesRuns = denyPath(out.hermesRuns) || '';
   if ('lanes' in out) {
     const lanes = cleanLanes(out.lanes);
     if (lanes) out.lanes = lanes;
@@ -1277,10 +1279,11 @@ function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readO
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
   return hermes.runHermes({
-    hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome },
+    hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
     kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true,
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
     skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills'), dataDir: DATA_DIR, logBase: base,
+    meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
     onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, hermes: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
   }).then((res) => {
     try {
