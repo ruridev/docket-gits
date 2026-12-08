@@ -75,6 +75,15 @@ test('autoStep: a Self-review comment starts the loop; it goes on until no findi
 test('autoStep: publishes a fix result unless it touches CI / repository settings', () => {
   assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: [] }, pr: pr() }, SINCE), { do: 'publish' });
   assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: ['.github/workflows/ci.yml'] }, pr: pr() }, SINCE), { hold: 'risky' });
+  // The workspace may let auto mode publish those too; the round limit is its setting
+  const planned = (round, findings) => ({ auto: true, mode: 'self', status: 'planned', findings, selfLoop: { round, trigger: 't1' }, pr: pr() });
+  assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: ['.github/workflows/ci.yml'] }, pr: pr() }, SINCE, { holdRisky: false }), { do: 'publish' });
+  assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: ['bin/run (executable)'] }, pr: pr() }, SINCE, { holdRisky: false }), { hold: 'risky' });
+  assert.deepEqual(autoStep('mine', planned(2, [{ no: 1 }]), SINCE, { maxRounds: 2 }), { hold: 'limit' });
+  assert.notDeepEqual(autoStep('mine', planned(2, [{ no: 1 }]), SINCE, { maxRounds: 3 }), { hold: 'limit' });
+  // Nonsense limits fall back to the default, and never go above 20
+  assert.deepEqual(autoStep('mine', planned(SELF_REVIEW_MAX, [{ no: 1 }]), SINCE, { maxRounds: 0 }), { hold: 'limit' });
+  assert.deepEqual(autoStep('mine', planned(20, [{ no: 1 }]), SINCE, { maxRounds: 999 }), { hold: 'limit' });
   assert.equal(autoStep('mine', { status: 'ready', result: { risky: [] }, pr: pr() }, SINCE), null, 'a result the user is checking');
   assert.deepEqual(autoStep('mine', { auto: true, mode: 'fix', status: 'planned', findings: [], pr: pr() }, SINCE), { do: 'idle' });
 });

@@ -267,3 +267,22 @@ test('collectResult / publish: a new pull request body replaces the body read af
   await publish(pr, result, progress, { clone, git, rest, read });
   assert.equal(calls.length, 2);
 });
+
+test('changedFiles: the paths that need a confirmation are the workspace\'s list; making a file executable always does', () => {
+  const raw = ':100644 100644 a b M\t.github/workflows/ci.yml\n:100644 100644 a b M\t.gitlab-ci.yml\n:100644 100644 a b M\tdeploy/prod.tf\n:100644 100644 a b M\tdeploy/x/y.tf\n:000000 100755 0 c A\tbin/run';
+  assert.deepEqual(changedFiles(raw).risky, ['.github/workflows/ci.yml', '.gitlab-ci.yml', 'bin/run (executable)']);
+  assert.deepEqual(changedFiles(raw, ['deploy/*.tf']).risky, ['deploy/prod.tf', 'bin/run (executable)']);
+  assert.deepEqual(changedFiles(raw, ['deploy/**']).risky, ['deploy/prod.tf', 'deploy/x/y.tf', 'bin/run (executable)']);
+  assert.deepEqual(changedFiles(raw, []).risky, ['bin/run (executable)']);
+  // Regex characters in a pattern are plain text
+  assert.deepEqual(changedFiles(':100644 100644 a b M\taXb', ['a.b']).risky, []);
+});
+
+test('collectResult: split branches follow the workspace\'s name pattern, and the run is told the name', async (t) => {
+  const { pr, answer, ctx } = await setup(t);
+  const result = await collectResult(answer, { ...ctx, splitBranch: 'split/{pr}-{name}' });
+  assert.deepEqual(result.branches.map((b) => b.name), ['feature', 'split/1-docs']);
+  await assert.rejects(collectResult(answer, { ...ctx, splitBranch: '{head}' }), /Invalid split branch/);
+  assert.match(applyHandback(pr, '', 'split/{pr}-{name}'), /it will be split\/1-<short-name>/);
+  assert.doesNotMatch(applyHandback(pr), /it will be/);
+});

@@ -51,14 +51,14 @@ So configure only repositories you trust, turn registries on only where everyone
 - Each [workspace](usage.md#workspaces) has a gatekeeper of its own, and a run's `gh` is pointed only at its workspace's. The gatekeeper, and docket-gits' own `gh` and `git` calls for that workspace, use only that workspace's GitHub login; when it can't be had they fail instead of using another. Runs can't read the other workspaces' clones, worktrees and caches.
 - `gh` in a run sends every request to docket-gits, which lets through `GET` and `HEAD` to `api.github.com` and GraphQL queries by `POST`, adding the workspace's GitHub login. It refuses every other method, GraphQL by `GET`, and any GraphQL text that contains the word `mutation` or `subscription`. Runs hold no token, and need none set up.
 - docket-gits reads the run's commits from its clone, checks that they build on the pull request head, shows them, and pushes exactly those commits from that clone without force. Agent runs never run git hooks (`core.hooksPath` is `/dev/null`).
-- The agent's commits are code you push to your repository: read the diff. Changes to CI or repository settings and executable files are flagged and need an extra confirmation, because they run with the repository's secrets once pushed. Protect your default branches.
+- The agent's commits are code you push to your repository: read the diff. Changes to CI or repository settings and executable files are flagged and need an extra confirmation, because they run with the repository's secrets once pushed. Which paths count is a list per workspace (CI and repository settings by default); executable files always count. Protect your default branches.
 - A fix run starts a new session that gets only the plan you approved (or, with **Follow PR comments**, your own last comment, which docket-gits fetches by your login) and the code. The plan was written by an AI that read the comments, so read it before you approve it. A post is written by a run with no tools that sees only the findings and your decisions.
 
 ## Auto mode
 
 Auto mode takes away the human check before posting and pushing, for the repositories you turn it on for. Runs keep the same sandbox and gatekeeper, and docket-gits still does the posting, but nobody reads the findings, plans or diffs first. So:
 
-- It skips pull requests and comments by anyone outside the repository (`authorAssociation` other than `OWNER`, `MEMBER` or `COLLABORATOR`, bots included), and changes to CI or repository settings or executable files. A collaborator's account that is taken over can still steer it.
+- It skips pull requests and comments by anyone outside the repository (`authorAssociation` other than `OWNER`, `MEMBER` or `COLLABORATOR`, bots included), and changes to the flagged paths or executable files (you can let it publish the flagged paths; executable files and outside authors always stop it). A collaborator's account that is taken over can still steer it.
 - What the AI hands back is pushed and posted with your `gh` login, approvals included. Turn it on only for repositories where you accept that, and protect your default branches.
 - It runs only while the board is open, so it never works without you knowing.
 

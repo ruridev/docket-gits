@@ -6,15 +6,19 @@
 const { skipKey, isTrusted } = require('./board');
 const { autoTriage, agreeAll, approvable } = require('./prompts');
 
-// A self-review loop stops here when the review still has findings
+// A self-review loop stops here when the review still has findings (default; settings: selfReviewMax)
 const SELF_REVIEW_MAX = 5;
+const selfReviewMax = (n) => Math.min(Math.max(Math.floor(Number(n)) || SELF_REVIEW_MAX, 1), 20);
 
 // Why auto mode left a card to the user (shown on the card)
 const HOLD = { external: 'external', risky: 'risky', limit: 'limit', failed: 'failed' };
 
 // One card's next auto step, or null. kind: 'prs' (review requests) or 'mine' (my pull requests).
-// since: when auto mode was turned on for the card's repository. Only requests and triggers after it count
-function autoStep(kind, e, since) {
+// since: when auto mode was turned on for the card's repository. Only requests and triggers after it count.
+// opts: the workspace's settings. holdRisky: false publishes changes to the flagged paths too (never a file made
+// executable). The other holds can't be turned off:
+// outside authors could steer the AI, a failed step would be retried without end, and a loop without a limit costs
+function autoStep(kind, e, since, { maxRounds = SELF_REVIEW_MAX, holdRisky = true } = {}) {
   if (!since || e.autoHold) return null;
   if (e.auto && e.error) return { hold: HOLD.failed };
   if (kind === 'prs') {
@@ -41,13 +45,15 @@ function autoStep(kind, e, since) {
     if (e.mode === 'self') {
       const round = e.selfLoop?.round || 1;
       if (e.findings.length === 0) return { do: 'done', cycles: round };
-      if (round >= SELF_REVIEW_MAX) return { hold: HOLD.limit };
+      if (round >= selfReviewMax(maxRounds)) return { hold: HOLD.limit };
     }
     if (e.mode !== 'self' && e.findings.length === 0) return { do: 'idle' };
     return { do: 'apply', decisions: agreeAll(e.findings) };
   }
-  if (e.status === 'ready') return e.result?.risky?.length ? { hold: HOLD.risky } : { do: 'publish' };
+  // A file made executable can run on the next checkout: that always waits, whatever the paths setting says
+  const risky = (e.result?.risky || []).filter((r) => holdRisky || / \(executable\)$/.test(r));
+  if (e.status === 'ready') return risky.length ? { hold: HOLD.risky } : { do: 'publish' };
   return null;
 }
 
-module.exports = { autoStep, SELF_REVIEW_MAX, HOLD };
+module.exports = { autoStep, SELF_REVIEW_MAX, selfReviewMax, HOLD };

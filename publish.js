@@ -46,8 +46,9 @@ const APPLY_SCHEMA = {
 
 const headBranch = (pr) => `docket/pr-${pr.number}`;
 
-// What the run is told about handing its work back. trailers: lines the workspace wants at the end of each commit message
-function applyHandback(pr, trailers = '') {
+// What the run is told about handing its work back. trailers: lines the workspace wants at the end of each commit
+// message; splitBranch: the pattern of split branch names on GitHub (docket-gits names them; the run is told so)
+function applyHandback(pr, trailers = '', splitBranch = '') {
   const local = headBranch(pr);
   const lines = String(trailers).split('\n').map((l) => l.trim()).filter(Boolean);
   return `## How this run ends
@@ -56,7 +57,7 @@ You can't push, reply, post, open pull requests or create issues: gh here can on
 - End every commit message with exactly these lines, after a blank line, and add no other trailer lines:
 ${lines.map((l) => `  ${l}`).join('\n')}` : ''}
 - For a split, create the new branch from its base (\`git switch -c ${local}-<short-name> origin/<base>\`), commit there, and switch back to ${local} afterwards.
-- branches: one entry per branch with new commits. The pull request branch: key "head", name "${pr.head || ''}", local "${local}", base null, pull null. A split: key, name (the branch to create on GitHub), local (${local}-<short-name>), base, and pull with the title and body of the Draft pull request.
+- branches: one entry per branch with new commits. The pull request branch: key "head", name "${pr.head || ''}", local "${local}", base null, pull null. A split: key, name (the branch to create on GitHub${splitBranch ? `; it will be ${splitBranch.replaceAll('{pr}', String(pr.number)).replaceAll('{head}', pr.head || '').replaceAll('{name}', '<short-name>')}` : ''}), local (${local}-<short-name>), base, and pull with the title and body of the Draft pull request.
 - issues: follow-up issues to create (key, title, body, parent: the number of the issue to link it under, or null, and repo: the owner/name repository to create it in, where the parent is, or null for ${pr.repo}). The repository must belong to ${pr.repo.split('/')[0]}.
 - review: only for a self-review: the review body and one comment per agreed finding (no, body). Otherwise null.
 - prBody: the whole new body of ${pr.url} when a comment asks to change it (read the current one with \`gh pr view --json body\`), otherwise null.
@@ -66,31 +67,50 @@ ${lines.map((l) => `  ${l}`).join('\n')}` : ''}
 }
 
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[A-Za-z0-9._/-]{1,200}$/;
-const RISKY = /^\.github\/|^\.gitlab-ci|^\.circleci\/|^\.husky\/|^\.gitattributes$|^\.gitmodules$/;
+// Paths whose changes need an extra confirmation by default: CI and repository settings. A workspace can change the
+// list (riskyPaths); executable files are always flagged
+const RISKY_PATHS = ['.github/**', '.gitlab-ci**', '.circleci/**', '.husky/**', '.gitattributes', '.gitmodules'];
+
+// A path pattern from the repository root: * within one folder, ** across folders, ? one character
+function globRe(glob) {
+  const body = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*|\*|\?/g, (m) => (m === '**' ? '.*' : m === '*' ? '[^/]*' : '[^/]'));
+  return new RegExp(`^${body}$`);
+}
+const cleanPatterns = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p.trim() && p.length <= 200 && !/[\n\r]/.test(p)).map((p) => p.trim()).slice(0, 100) : RISKY_PATHS);
 
 // Files of a change, and which deserve a warning: CI and repository settings run with the repository's secrets
 // once pushed, and executable files can run on the next checkout. raw: `git diff --raw` output
-function changedFiles(raw) {
+function changedFiles(raw, patterns = RISKY_PATHS) {
+  const res = cleanPatterns(patterns).map(globRe);
   const files = [];
   const risky = [];
   for (const line of raw.split('\n')) {
     const m = /^:(\d{6}) (\d{6}) \S+ \S+ \S+\t(.+)$/.exec(line);
     if (!m) continue;
     files.push(m[3]);
-    if (RISKY.test(m[3])) risky.push(m[3]);
+    if (res.some((re) => re.test(m[3]))) risky.push(m[3]);
     else if (m[2] === '100755' && m[1] !== '100755') risky.push(`${m[3]} (executable)`);
   }
   return { files: files.slice(0, MAX_FILES), risky };
 }
 
-// Reads a finished run's answer and its commits from the clone. ctx: { pr, clone, headSha, git, read(endpoint) }.
-// Throws with a message for the user
-async function collectResult(answer, { pr, clone, headSha, git, read }) {
+// The GitHub name of a split branch from the workspace's pattern ({pr}, {head}, {name}: the run's short name), or
+// the run's own name when there is no pattern
+function splitName(pattern, pr, b, local) {
+  if (!pattern) return b.name;
+  const short = (b.local || '').slice(`${local}-`.length);
+  return pattern.replaceAll('{pr}', String(pr.number)).replaceAll('{head}', pr.head || '').replaceAll('{name}', short);
+}
+
+// Reads a finished run's answer and its commits from the clone. ctx: { pr, clone, headSha, git, read(endpoint),
+// riskyPaths, splitBranch (the pattern of split branch names) }. Throws with a message for the user
+async function collectResult(answer, { pr, clone, headSha, git, read, riskyPaths = RISKY_PATHS, splitBranch = '' }) {
   if (!answer || typeof answer !== 'object') throw new Error('The run returned no result');
   if (!answer.done) throw new Error(answer.error || 'The run did not finish its work');
   const local = headBranch(pr);
   const branches = [];
-  for (const b of answer.branches || []) {
+  for (const given of answer.branches || []) {
+    const b = given?.key === 'head' ? given : { ...given, name: splitName(splitBranch, pr, given || {}, local) };
     if (!BRANCH.test(b.name || '') || !BRANCH.test(b.local || '')) throw new Error(`Invalid branch name: ${b.name} / ${b.local}`);
     const head = b.key === 'head';
     if (head && (b.name !== pr.head || b.local !== local)) throw new Error(`The pull request branch is ${pr.head} (${local}), not ${b.name} (${b.local})`);
@@ -109,7 +129,7 @@ async function collectResult(answer, { pr, clone, headSha, git, read }) {
       return { sha, subject };
     });
     if (commits.length === 0) continue;
-    const { files, risky } = changedFiles(await git(['-C', clone, 'diff', '--raw', '--no-renames', base, tip]));
+    const { files, risky } = changedFiles(await git(['-C', clone, 'diff', '--raw', '--no-renames', base, tip]), riskyPaths);
     branches.push({ key: head ? 'head' : String(b.key), name: b.name, local: b.local, base: head ? null : b.base, baseSha: base, tip, commits, files, risky,
       pull: !head && b.pull ? { title: String(b.pull.title), body: String(b.pull.body) } : null });
   }
@@ -155,8 +175,8 @@ function swapShas(text, pairs) {
 
 // When the pull request branch moved since the run (e.g. rebased on GitHub), replays the run's commits onto the new
 // head in the clone, without a worktree. Returns the result to check again, or null when the branch didn't move.
-// Throws when they don't apply cleanly. deps: { clone, git }
-async function moveOntoNewHead(result, progress, { clone, git }) {
+// Throws when they don't apply cleanly. deps: { clone, git, riskyPaths }
+async function moveOntoNewHead(result, progress, { clone, git, riskyPaths = RISKY_PATHS }) {
   const branch = result.branches.find((b) => b.key === 'head');
   if (!branch || progress.pushed?.head) return null;
   await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch.name}:refs/remotes/origin/${branch.name}`]);
@@ -184,7 +204,7 @@ async function moveOntoNewHead(result, progress, { clone, git }) {
   await git(['-C', clone, 'update-ref', ref, tip]);
   const pairs = branch.commits.map((c, i) => [c.sha, commits[i].sha]);
   const swap = (text) => swapShas(text, pairs);
-  const { files, risky } = changedFiles(await git(['-C', clone, 'diff', '--raw', '--no-renames', head, tip]));
+  const { files, risky } = changedFiles(await git(['-C', clone, 'diff', '--raw', '--no-renames', head, tip]), riskyPaths);
   const branches = result.branches.map((b) => (b === branch ? { ...b, baseSha: head, tip, commits, files, risky } : { ...b, pull: b.pull && { ...b.pull, body: swap(b.pull.body) } }));
   return { ...result, headSha: head, branches,
     summary: swap(result.summary),
@@ -290,4 +310,4 @@ async function publish(pr, result, progress, deps) {
   return progress;
 }
 
-module.exports = { APPLY_SCHEMA, applyHandback, collectResult, changedFiles, branchPatch, replyEndpoint, fillLinks, publish, moveOntoNewHead, swapShas, headBranch };
+module.exports = { APPLY_SCHEMA, RISKY_PATHS, applyHandback, collectResult, changedFiles, globRe, splitName, branchPatch, replyEndpoint, fillLinks, publish, moveOntoNewHead, swapShas, headBranch };

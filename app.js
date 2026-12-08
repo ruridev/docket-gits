@@ -1260,10 +1260,11 @@ async function openSettings() {
             <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td></tr>`).join('')}</tbody>
           </table>`;
   };
-  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
+  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'commitName', 'commitEmail', 'commitTrailers', 'npmrc'],
+    workspace: ['ghTokenEnv', 'ghUser', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    'agent-checks': ['riskyPaths', 'selfReviewMax', 'autoHoldRisky'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
     'agent-run': ['maxConcurrent', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1323,7 +1324,7 @@ async function openSettings() {
           <button data-pane="workspace" class="${pane === 'workspace' ? 'on' : ''}">${tr('nav.workspace')}</button>
           <div class="settings-group" role="group" aria-labelledby="agent-settings-heading">
             <div class="settings-group-title" id="agent-settings-heading">${tr('nav.agent')}</div>
-            <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
+            <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'checks', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
           </div>
           ${['refresh', 'lang', 'theme', 'lanes', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
         </nav>
@@ -1340,6 +1341,8 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.commitName')}</label><input data-cfg="commitName" value="${esc(cfg.commitName || '')}"></div>
           <div class="form-row"><label>${tr('s.commitEmail')}</label><input data-cfg="commitEmail" spellcheck="false" value="${esc(cfg.commitEmail || '')}"></div>
           <div class="form-row"><label>${tr('s.commitTrailers')}</label><textarea data-cfg="commitTrailers" rows="2" spellcheck="false" placeholder="Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;">${esc(cfg.commitTrailers || '')}</textarea></div>
+          <div class="form-row"><label>${tr('s.splitBranch')}</label><input data-cfg="splitBranch" spellcheck="false" placeholder="{head}-{name}" value="${esc(cfg.splitBranch || '')}"></div>
+          <p class="muted">${tr('s.splitBranch.help')}</p>
           <h4>${tr('s.npmrc')}</h4>
           <p class="muted">${tr('s.npmrc.help')}</p>
           <div class="form-row"><label>npmrc</label><input data-cfg="npmrc" spellcheck="false" placeholder="~/.npmrc" value="${esc(cfg.npmrc || '')}"></div>
@@ -1382,6 +1385,17 @@ async function openSettings() {
           <p class="muted">${tr('s.fixPrompt.help')}</p>
           <textarea data-cfg="fixPrompt" rows="10" style="width:100%" placeholder="${esc(board.defaultPrompts[lang].fixPrompt)}">${esc(ownPrompt(cfg, 'fixPrompt'))}</textarea>
           ${resetBtn('agent-prompts')}
+        </div>
+        <div class="settings-pane" data-pane-body="agent-checks">
+          <h3>${tr('agent.checks')}</h3>
+          <h4>${tr('s.riskyPaths')}</h4>
+          <p class="muted">${tr('s.riskyPaths.help')}</p>
+          <textarea data-cfg="riskyPaths" rows="7" style="width:100%" spellcheck="false" placeholder=".github/**">${esc((cfg.riskyPaths || []).join('\n'))}</textarea>
+          <h4>${tr('auto')}</h4>
+          <div class="form-row"><label>${tr('s.selfReviewMax')}</label><input data-cfg="selfReviewMax" type="number" min="1" max="20" value="${esc(cfg.selfReviewMax ?? 5)}"></div>
+          <div class="form-row"><label><input type="checkbox" data-cfg="autoHoldRisky" ${cfg.autoHoldRisky !== false ? 'checked' : ''}> ${tr('s.autoHoldRisky')}</label></div>
+          <p class="muted">${tr('s.autoHolds.help')}</p>
+          ${resetBtn('agent-checks')}
         </div>
         <div class="settings-pane" data-pane-body="agent-roadmap">
           <h3>${tr('tab.roadmap')}</h3>
@@ -1455,7 +1469,7 @@ async function openSettings() {
     } else if (t.dataset.cfg === 'authorLangs') {
       // Pick only "login language" lines. Drop lines whose language is not ja / ko / en
       cfg.authorLangs = Object.fromEntries(t.value.split('\n').map((s) => s.trim().split(/\s+/)).filter(([a, l]) => a && LANGS[l]));
-    } else if (['authors', 'projects', 'runDomains'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    } else if (['authors', 'projects', 'runDomains', 'riskyPaths'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
     else if (t.dataset.cfg) cfg[t.dataset.cfg] = t.type === 'number' ? Number(t.value) : t.type === 'checkbox' ? t.checked : t.value;
     if (t.dataset.cfg === 'logKeepDays') dlg.querySelector('[data-logs-clear="old"]').textContent = tr('logs.clearOld', { n: t.value });
     if (t.dataset.repo) cfg.repos[t.dataset.repo][t.dataset.field] = t.type === 'checkbox' ? t.checked : t.value;
@@ -1479,7 +1493,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;

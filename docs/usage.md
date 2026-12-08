@@ -59,7 +59,7 @@ flowchart LR
 - **Address comments** first lists the unanswered comments *without* the AI, so you form your own view before reading the AI's. For each one you agree, disagree (with a reason) or skip.
 - **Have the AI plan** returns a plan per comment without changing anything: fix, reply, defer, split into another pull request, create a follow-up issue, or rebut (when the AI thinks your disagreement is wrong).
 - You review the plans, then **Comment** has the AI carry them out in the pull request's worktree: it fixes, runs the tests and commits, and writes the replies, issues and split pull requests. Only a run that changes code runs the tests; planning and reply-only runs just read the code. It can't publish anything itself.
-- **Check and publish** shows what it made: the commits with their diff, the replies, the issues and the Draft pull requests. Changes to CI or repository settings (`.github/`, `.gitattributes`, ...) and executable files are flagged and need an extra confirmation, since they run with the repository's secrets once pushed. **Publish** pushes exactly those commits (never forced; it stops if the branch moved since the run), then creates the issues and pull requests and posts the replies with your `gh` login. If something fails, publishing again does only the rest.
+- **Check and publish** shows what it made: the commits with their diff, the replies, the issues and the Draft pull requests. Changes to CI or repository settings (`.github/`, `.gitattributes`, ...; the list is under **Checks before publishing**) and executable files are flagged and need an extra confirmation, since they run with the repository's secrets once pushed. **Publish** pushes exactly those commits (never forced; it stops if the branch moved since the run), then creates the issues and pull requests and posts the replies with your `gh` login. If something fails, publishing again does only the rest.
 
 A comment counts as unanswered while you are not the last one to have written in its thread. Fix runs on your own pull requests go one at a time per repository.
 
@@ -71,15 +71,15 @@ While a repository has it on:
 
 - **Review requests** that come in after you turned it on are reviewed, every finding is agreed with, and the review is posted. It approves only when every finding is `imo` or `nit` (or there are none); otherwise it comments.
 - **Comments on your pull requests** are planned without your triage (the plan run decides whether each comment is valid), every plan is agreed with, and the fixes and replies are published.
-- **Self-review**: write a pull request comment that is exactly `Self-review` (case-sensitive; Draft pull requests too). It self-reviews, fixes and publishes, and reviews again until a review has no findings, up to 5 reviews. It then comments `Self-review Done! (N cycles)` and, if the pull request is a Draft, marks it ready for review. To run it again, comment `Self-review` again.
+- **Self-review**: write a pull request comment that is exactly `Self-review` (case-sensitive; Draft pull requests too). It self-reviews, fixes and publishes, and reviews again until a review has no findings, up to 5 reviews (**Checks before publishing** sets how many). It then comments `Self-review Done! (N cycles)` and, if the pull request is a Draft, marks it ready for review. To run it again, comment `Self-review` again.
 
 Everything auto mode posts ends with a line saying an AI decided it without a human check, and never says a human read the code. A card it is working on shows **AI decides**; acting on the card yourself takes it back.
 
 It leaves a card to you (**Over to you**, with the reason on hover) when:
 
 - the pull request or one of its open comments was written by someone outside the repository (anyone not an owner, member or collaborator, bots included),
-- the fixes change CI or repository settings or make a file executable,
-- a self-review still has findings after 5 reviews,
+- the fixes change a path that needs an extra confirmation (CI and repository settings by default) or make a file executable; **Checks before publishing** can let it publish the paths instead (executable files always wait),
+- a self-review still has findings after the last allowed review (5 by default),
 - a step fails, or the pull request branch moved since the run.
 
 ### Roadmap
@@ -108,11 +108,12 @@ Description
 
 All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`. They belong to the workspace you are in, except those marked **All workspaces**.
 
-- **This workspace**: its name, its GitHub login, who AI runs commit as, and the npmrc for setup commands (see [Workspaces](#workspaces)).
+- **This workspace**: its name, its GitHub login, who AI runs commit as, the name of branches a fix splits off (`{pr}`, `{head}`, `{name}`; empty lets the AI name them), and the npmrc for setup commands (see [Workspaces](#workspaces)).
 - **Execution & logs**: how many runs at once for the whole PC (2), how long to keep logs (30 days).
 - **Work targets**: working directory, repositories (each can have its own working directory), whether review requests show only from those repositories (on in new workspaces, so two workspaces on one GitHub account never mix), pull request authors to show, how long merged and done pull requests stay on the board.
 - **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
 - **Claude settings**: model, effort, and the skills per repository for review, self-review and addressing comments. Reviews and self-reviews only read the code by default (the author has run the tests); **Run the tests in reviews too** has them run the checks as well.
+- **Checks before publishing**: the paths whose changes need an extra confirmation (one glob per line from the repository root, `*` within a folder, `**` across folders), how many self-review rounds auto mode runs, and whether auto mode waits on those paths.
 - **Roadmap**: GitHub Projects, iterations and periods to list, plan folder.
 - **Refresh**: how often the screen and GitHub are refreshed, and during which hours.
 - **Language**: display language (English / 日本語 / 한국어), the language the AI writes in, a language per pull request author, and the agree / disagree marks.

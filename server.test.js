@@ -1110,7 +1110,7 @@ test('HTTP: API needs the custom header and the session; data is private; CSP al
     assert.equal((await call('/api/auth/setup', { name: 'mallory', password: 'something long' })).status, 409);
     assert.equal((await call('/api/logs')).status, 200);
     assert.match(await (await call('/')).text(), /<title>docket-gits<\/title>/);
-    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/app.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
+    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/app.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
     assert.equal((await call('/api/consent', {})).status, 200);
     // Inherited names are not state entries
     for (const key of ['constructor', '__proto__', 'mine:constructor']) {
@@ -1118,8 +1118,10 @@ test('HTTP: API needs the custom header and the session; data is private; CSP al
       assert.equal((await call('/api/review', { key })).status, 404, key);
     }
     assert.equal((await call('/api/mine/run', { key: 'mine:__proto__' })).status, 404);
-    // Writes go through writeJson with 0600
-    assert.equal(fs.statSync(path.join(data, 'workspaces', 'default', 'config.json')).mode & 0o777, 0o600);
+    // Writes go through writeJson with 0600 (consent is PC-wide; the board belongs to the workspace)
+    assert.equal(fs.statSync(path.join(data, 'app.json')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(data, 'workspaces', 'default', 'state.json')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(data, 'workspaces', 'default')).mode & 0o777, 0o700);
     const page = await fetch(`http://localhost:${port}/`);
     assert.equal(page.status, 200);
     const csp = page.headers.get('content-security-policy');
@@ -1755,4 +1757,15 @@ test('HTTP workspaces: an old data folder becomes the default workspace; each wo
   } finally {
     child.kill();
   }
+});
+
+test('sanitizeConfig: GitHub login names, risky paths, round limit and split branch pattern are checked', () => {
+  assert.deepEqual(sanitizeConfig({ ghTokenEnv: ' WORK_TOKEN ', ghUser: 'octo-cat' }), { ghTokenEnv: 'WORK_TOKEN', ghUser: 'octo-cat' });
+  assert.deepEqual(sanitizeConfig({ ghTokenEnv: 'A B', ghUser: 'a/b', npmrc: 'rel/npmrc' }), {});
+  assert.deepEqual(sanitizeConfig({ riskyPaths: [' .github/** ', '', 'a\nb', 'deploy/*'] }).riskyPaths, ['.github/**', 'deploy/*']);
+  assert.equal(sanitizeConfig({ selfReviewMax: 50 }).selfReviewMax, 20);
+  assert.equal(sanitizeConfig({ selfReviewMax: 0 }).selfReviewMax, 5);
+  assert.equal(sanitizeConfig({ splitBranch: ' split/{pr}-{name} ' }).splitBranch, 'split/{pr}-{name}');
+  assert.equal(sanitizeConfig({ splitBranch: '' }).splitBranch, '');
+  for (const bad of ['split/{pr}', '{name}..x', '-{name}', '{name}/', 'a b {name}', 'a//{name}']) assert.ok(!('splitBranch' in sanitizeConfig({ splitBranch: bad })), bad);
 });

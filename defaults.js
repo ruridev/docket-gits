@@ -3,6 +3,7 @@
 // Default settings (config.json holds only what the user changed on top of these) and the default shared prompts
 
 const { REGISTRIES } = require('./workspace');
+const { RISKY_PATHS } = require('./publish');
 
 const DEFAULT_CONFIG = {
   // Empty = runs fail until set. Home and / are refused (agents must not roam the whole disk)
@@ -85,6 +86,15 @@ const DEFAULT_CONFIG = {
   commitTrailers: '',
   // Show review requests only from the repositories above (my own pull requests always are). On in new workspaces
   reviewReposOnly: false,
+  // Changes to these paths need an extra confirmation before publishing, and auto mode doesn't publish them
+  // (glob from the repository root). Executable files always do
+  riskyPaths: RISKY_PATHS,
+  // Auto mode: how many self-review rounds before it leaves the card to the user, and whether risky changes wait
+  selfReviewMax: 5,
+  autoHoldRisky: true,
+  // The GitHub name of a branch a fix run splits off: {pr}, {head} (the pull request's branch), {name} (the run's
+  // short name). Empty: the run names it
+  splitBranch: '',
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes
   lanes: {},
 };

@@ -18,7 +18,7 @@ const workspaces = require('./workspaces');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
 const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
-const { autoStep } = require('./auto');
+const { autoStep, selfReviewMax } = require('./auto');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
@@ -1142,6 +1142,11 @@ function sanitizeConfig(body) {
   if ('ghUser' in out && !/^([\w-]{1,39})?$/.test(out.ghUser.trim())) delete out.ghUser;
   else if ('ghUser' in out) out.ghUser = out.ghUser.trim();
   if ('npmrc' in out && out.npmrc.trim() && !path.isAbsolute(out.npmrc.trim())) delete out.npmrc;
+  if ('riskyPaths' in out) out.riskyPaths = out.riskyPaths.filter((p) => typeof p === 'string' && p.trim() && p.length <= 200 && !/[\n\r]/.test(p)).map((p) => p.trim()).slice(0, 100);
+  if ('selfReviewMax' in out) out.selfReviewMax = selfReviewMax(out.selfReviewMax);
+  // A pattern must name each split apart ({name}) and give a valid branch name
+  if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
+  else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
   if ('lanes' in out) {
     const lanes = cleanLanes(out.lanes);
     if (lanes) out.lanes = lanes;
@@ -1485,7 +1490,7 @@ const resultView = ({ clone, ...r }) => r;
 async function collectApply(res, run, pr) {
   if (!res.ok) return res;
   try {
-    return { ...res, collected: { ...(await withLock(run.clone, () => collectResult(res.structured, { pr, clone: run.clone, headSha: run.headSha, git, read: (endpoint) => gh(['api', endpoint]).then(JSON.parse) }))), clone: run.clone } };
+    return { ...res, collected: { ...(await withLock(run.clone, () => collectResult(res.structured, { pr, clone: run.clone, headSha: run.headSha, git, read: (endpoint) => gh(['api', endpoint]).then(JSON.parse), riskyPaths: config.riskyPaths, splitBranch: config.splitBranch }))), clone: run.clone } };
   } catch (e) {
     return { ...res, ok: false, error: E('applyResultInvalid', { message: e.message }) };
   }
@@ -1510,7 +1515,7 @@ function enqueuePublish(key) {
     try {
       const result = JSON.parse(fs.readFileSync(resultFile(key), 'utf8'));
       // The PR branch changed since the run (e.g. rebased): move the commits onto it and let the user check them again
-      const moved = await withLock(result.clone, () => moveOntoNewHead(result, state.mine[key].publishProgress || {}, { clone: result.clone, git }));
+      const moved = await withLock(result.clone, () => moveOntoNewHead(result, state.mine[key].publishProgress || {}, { clone: result.clone, git, riskyPaths: config.riskyPaths }));
       if (moved) {
         writeJson(resultFile(key), moved);
         return updateEntry(key, { status: 'ready', error: E('headMoved'), result: resultView(moved) });
@@ -1590,7 +1595,7 @@ function runAuto() {
       for (const key of Object.keys(state[kind])) {
         const e = state[kind][key];
         if (!e?.pr) continue;
-        const step = autoStep(kind, e, autoSince(e.pr.repo));
+        const step = autoStep(kind, e, autoSince(e.pr.repo), { maxRounds: config.selfReviewMax, holdRisky: config.autoHoldRisky !== false });
         if (!step) {
           if (e.auto && kind === 'mine' && e.status === 'idle' && !e.selfLoop) updateEntry(key, { auto: false });
           continue;
