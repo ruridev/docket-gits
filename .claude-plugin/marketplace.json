@@ -1,0 +1,12 @@
+{
+  "name": "docket-gits",
+  "owner": { "name": "ruridev" },
+  "description": "docket-gits' skills as a Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "docket-gits",
+      "source": "./",
+      "description": "The skills docket-gits runs are made of: actions on the pull request (through docket-act), judgments (review, fix one finding, report) and composites of them."
+    }
+  ]
+}

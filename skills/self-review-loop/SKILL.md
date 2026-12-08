@@ -1,0 +1,20 @@
+---
+name: self-review-loop
+description: Reviews the user's own branch, fixes the findings one commit at a time, and reviews again until no finding asks for a change or the round limit is reached; then pushes. A composite skill of docket-gits; a role can use another skill instead.
+metadata:
+  docket-gits-kind: composite
+---
+
+# Self-review until clean
+
+The pull request, and the most rounds (default 3): $ARGUMENTS
+
+Repeat, at most that many rounds:
+
+1. Review: follow `${CLAUDE_SKILL_DIR}/../review/SKILL.md`. From the second round on, review the branch as it is now (`git diff <base>...HEAD` in the worktree), since the pull request on the hosting does not have the new commits yet.
+2. If no finding has severity must or want, stop repeating.
+3. Fix each must and want finding: follow `${CLAUDE_SKILL_DIR}/../fix-finding/SKILL.md`, one commit per finding.
+
+Then, if any commit was made, push: follow `${CLAUDE_SKILL_DIR}/../push/SKILL.md`.
+
+End the answer with the last round's findings block, as the review skill writes it, so what is left can be seen.
