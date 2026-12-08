@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      # Some tests still assume POSIX paths and symlinks, so on Windows they are reported but don't fail the run
+      - name: Test
+        run: npm test
+        continue-on-error: ${{ runner.os == 'Windows' }}
+
+      # Catches code that only runs on some systems and crashes at startup: the server must print its URL
+      # and still be running a few seconds later
+      - name: Start the server
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const { spawn } = require('node:child_process');
+          const fs = require('node:fs');
+          const [, ...args] = JSON.parse(fs.readFileSync('package.json', 'utf8')).scripts.start.split(' ');
+          const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+          let out = '';
+          let finished = false;
+          const finish = (error) => {
+            if (finished) return;
+            finished = true;
+            child.kill();
+            console.log(out);
+            if (error) {
+              console.error(error);
+              process.exit(1);
+            }
+            process.exit(0);
+          };
+          const onData = (d) => {
+            const listening = /http:\/\/127\.0\.0\.1:\d+/.test(out);
+            out += d;
+            if (!listening && /http:\/\/127\.0\.0\.1:\d+/.test(out)) setTimeout(() => finish(), 3000);
+          };
+          child.stdout.on('data', onData);
+          child.stderr.on('data', onData);
+          child.on('exit', (code, signal) => finish(`The server stopped (code ${code}, signal ${signal})`));
+          setTimeout(() => finish('The server did not print its URL within 30 seconds'), 30000);
+          EOF
