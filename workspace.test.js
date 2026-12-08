@@ -16,12 +16,12 @@ const tmpdir = (t) => {
   return dir;
 };
 
-test('agentEnv: keeps what claude and toolchains need, drops secrets, points gh at the gatekeeper and caches at docket-gits', () => {
+test('agentEnv: keeps what claude and toolchains need, drops secrets, leaves gh without a login and caches at docket-gits', () => {
   const env = agentEnv({ HOME: '/h', PATH: '/bin', ANTHROPIC_API_KEY: 'k', CLAUDE_CODE_USE_BEDROCK: '1', RBENV_VERSION: '3.3', CLAUDECODE: '1', GITHUB_TOKEN: 'w', GH_TOKEN: 'w', SSH_AUTH_SOCK: '/s', NPM_TOKEN: 'n' }, { home: '/d' });
   for (const k of ['HOME', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'RBENV_VERSION']) assert.ok(k in env, k);
-  for (const k of ['CLAUDECODE', 'GITHUB_TOKEN', 'SSH_AUTH_SOCK', 'NPM_TOKEN']) assert.ok(!(k in env), k);
-  assert.equal(env.GH_TOKEN, 'docket-gits');
-  assert.equal(env.GH_CONFIG_DIR, `/d/gh-${process.env.PORT || 4649}`);
+  for (const k of ['CLAUDECODE', 'GITHUB_TOKEN', 'GH_TOKEN', 'SSH_AUTH_SOCK', 'NPM_TOKEN']) assert.ok(!(k in env), k);
+  // The Git hosting is docket-act's: gh gets an empty config, with no account in it
+  assert.equal(env.GH_CONFIG_DIR, '/d/gh-none');
   assert.equal(env.npm_config_store_dir, '/d/cache/pnpm-store');
   assert.equal(env.GIT_CONFIG_KEY_0, 'core.hooksPath');
 });
@@ -38,7 +38,7 @@ test('runEnv: KEY=VALUE lines the user set reach a run, but never replace what k
   const env = agentEnv({ PATH: '/bin' }, { home: '/d', extra });
   assert.equal(env.DB_PASSWORD, 'p=w');
   assert.equal(env.RAILS_ENV, 'test');
-  assert.equal(env.GH_TOKEN, 'docket-gits');
+  assert.equal(env.GH_CONFIG_DIR, '/d/gh-none');
   assert.equal(env.GIT_CONFIG_VALUE_0, '/dev/null');
   assert.equal(env.PNPM_HOME, '/d/cache/pnpm-home');
 });
@@ -89,13 +89,15 @@ test('agentEnv: git really skips hooks with that env', (t) => {
 
 test('agentSettings / agentArgs: what a commit needs is writable; config, hooks and other branches are not', () => {
   const ws = { cwd: '/wt', gitDir: '/c/.git', adminDir: '/c/.git/worktrees/x' };
-  const s = agentSettings({ ws, dataDir: '/data', home: '/d', socket: '/sock' }).sandbox;
+  const s = agentSettings({ ws, dataDir: '/data', home: '/d', act: '/sock' }).sandbox;
   assert.equal(s.failIfUnavailable, true);
   assert.equal(s.allowUnsandboxedCommands, false);
   // The run's own temp folder (CLAUDE_CODE_TMPDIR): short enough for socket paths, and dev servers may make sockets there
   const tmp = runTmpOf(ws);
   assert.ok(tmp.length <= 30 && runTmpOf({ cwd: '/other' }) !== tmp, tmp);
+  // The run's docket-act socket is its only way to the Git hosting
   assert.deepEqual(s.network.allowUnixSockets, ['/sock', tmp]);
+  assert.deepEqual(agentSettings({ ws, dataDir: '/data', home: '/d' }).sandbox.network.allowUnixSockets, [tmp]);
   // File watching (fs.watch, dev servers) needs FSEvents on macOS
   assert.deepEqual(s.network.allowMachLookup, ['com.apple.FSEvents']);
   assert.equal(s.network.allowLocalBinding, true);
@@ -180,7 +182,7 @@ test('prepareWorkspace: a worktree per pull request at its head, reset each run,
   assert.equal(sh(ws.cwd, 'branch', '--show-current'), 'docket/pr-7');
   assert.ok(ws.adminDir.startsWith(path.join(clone, '.git', 'worktrees')));
   assert.equal(sh(clone, 'rev-parse', 'origin/main'), sh(origin, 'rev-parse', 'main'));
-  assert.match(fs.readFileSync(path.join(home, `gh-${process.env.PORT || 4649}`, 'config.yml'), 'utf8'), /^http_unix_socket: /);
+  assert.deepEqual(fs.readdirSync(path.join(home, 'gh-none')), []);
 
   // A run's changes and commits go away next run; installed dependencies stay. A forged .git file is ignored
   fs.writeFileSync(path.join(ws.cwd, 'a.js'), 'changed\n');

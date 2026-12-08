@@ -138,7 +138,7 @@ test('ghEnvNow: gh and git get the token of the workspace they work for, and nev
 });
 
 test('tokenSource: a workspace names an environment variable holding its token; only the name is saved', async () => {
-  const { tokenSource } = require('./github-proxy');
+  const { tokenSource } = require('./hosting');
   process.env.DOCKET_TEST_WORK_TOKEN = ' t0ken \n';
   try {
     assert.equal(await tokenSource({ env: 'DOCKET_TEST_WORK_TOKEN' })(), 't0ken');

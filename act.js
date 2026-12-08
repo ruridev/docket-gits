@@ -177,7 +177,7 @@ async function handle(run, req, deps) {
 
 /**
  * Opens the docket-act socket of one run. target: the pinned target. readOnly: the run may only read.
- * Resolves to { socket, env (for the run: where to connect and its key), queued (items it queued), close() }.
+ * Resolves to { socket, env (for the run: where to connect and its key), target, queued (items it queued), close() }.
  */
 function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
   const id = crypto.randomBytes(8).toString('hex');
@@ -224,6 +224,7 @@ function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
         socket,
         env: { DOCKET_ACT_SOCKET: socket, DOCKET_ACT_KEY: secret },
         queued: run.queued,
+        target: run.target,
         close: () => new Promise((done) => {
           server.close(() => done());
           server.closeAllConnections?.();

@@ -2,6 +2,7 @@
 
 // Default settings (config.json holds only what the user changed on top of these) and the default shared prompts
 
+const crypto = require('node:crypto');
 const { REGISTRIES } = require('./workspace');
 const { RISKY_PATHS } = require('./publish');
 
@@ -10,7 +11,7 @@ const DEFAULT_CONFIG = {
   workdir: '',
   // Fix runs may edit <working directory>/.claude/skills without asking (off: those edits are denied)
   skillEdits: false,
-  // What AI runs may reach besides GitHub (read-only, through the server): localhost ports, for databases tests use,
+  // What AI runs may reach besides the Git hosting (through docket-act, see act.js): localhost ports, for databases tests use,
   // and these hosts, for installing dependencies. Everything else is blocked by the sandbox
   runLocalhost: false,
   runDomains: REGISTRIES,
@@ -90,6 +91,10 @@ const DEFAULT_CONFIG = {
   commitTrailers: '',
   // Show review requests only from the repositories above (my own pull requests always are). On in new workspaces
   reviewReposOnly: false,
+  // docket-act writes to the workspace's own pull requests (act.js): sent right away (on) or after the user approves
+  // each in the pending list (off), and at most this many a run sent right away. Others' always wait
+  actMineAuto: false,
+  actMineMax: 10,
   // Changes to these paths need an extra confirmation before publishing, and auto mode doesn't publish them
   // (glob from the repository root). Executable files always do
   riskyPaths: RISKY_PATHS,
@@ -124,7 +129,7 @@ const DEFAULT_PROMPTS = {
   ja: {
     reviewPrompt: `PR {pr-url} をレビューしてください。
 
-- \`gh pr view {pr-url}\` で概要を、\`gh pr diff {pr-url}\` で差分を確認する。必要なら周辺のコードも読む。
+- \`docket-act view\` で概要を、\`docket-act diff\` で差分を確認する。必要なら周辺のコードも読む。
 - 正しさ (バグ・境界値・エラー処理)・セキュリティ・性能・可読性の観点で、修正すべき点を挙げる。好みの問題は避ける。
 - 重要度は must (直さないと壊れる) / want (直した方がよい) / imo (意見) / nit (些細) のいずれかにする。
 - 各指摘は該当するファイルと diff 上の行番号を添え、なぜ問題か・どう直すかを具体的に書く。`,
@@ -132,15 +137,15 @@ const DEFAULT_PROMPTS = {
 
 - カレントディレクトリが対象リポジトリの clone でなければ、何もせず理由を返す。
 - 未コミットの変更があれば、何もせず理由を返す (ユーザーの作業を消さないため)。
-- \`gh pr checkout {pr-url}\` で PR ブランチをチェックアウトする。
-- 未解決のレビュースレッドとPR コメントを \`gh api\` で取得し、指摘ごとに修正・返信のどちらで対応するかを決める。
-- 修正は 1 指摘 1 コミットにし、既存のコミットメッセージの書き方に合わせる。push は force しない。
-- 返信には対応したコミット SHA を含める。スレッドへは \`gh api repos/{full-repo-name}/pulls/{pr-number}/comments/<comment_id>/replies\`、PR コメントへは元のコメントを引用して \`gh pr comment {pr-url}\` で返信する。`,
+- PR ブランチはカレントディレクトリにチェックアウト済み。
+- 未解決のレビュースレッドとPR コメントを \`docket-act comments\` で取得し、指摘ごとに修正・返信のどちらで対応するかを決める。
+- 修正は 1 指摘 1 コミットにし、既存のコミットメッセージの書き方に合わせる。push は \`docket-act push\` で行う (force しない)。
+- 返信には対応したコミット SHA を含める。スレッドへは \`docket-act reply --to <スレッドの URL> --body ...\`、PR コメントへは元のコメントを引用して \`docket-act comment --body ...\` で返信する。`,
   },
   ko: {
     reviewPrompt: `PR {pr-url} 를 리뷰해 주세요.
 
-- \`gh pr view {pr-url}\` 로 개요를, \`gh pr diff {pr-url}\` 로 변경 내용을 확인한다. 필요하면 주변 코드도 읽는다.
+- \`docket-act view\` 로 개요를, \`docket-act diff\` 로 변경 내용을 확인한다. 필요하면 주변 코드도 읽는다.
 - 정확성 (버그·경계값·오류 처리)·보안·성능·가독성 관점에서 고쳐야 할 점을 든다. 취향 문제는 피한다.
 - 중요도는 must (고치지 않으면 깨짐) / want (고치는 편이 좋음) / imo (의견) / nit (사소함) 중 하나로 한다.
 - 각 지적에는 해당 파일과 diff 상의 줄 번호를 붙이고, 왜 문제인지·어떻게 고칠지를 구체적으로 쓴다.`,
@@ -148,15 +153,15 @@ const DEFAULT_PROMPTS = {
 
 - 현재 디렉터리가 대상 저장소의 clone 이 아니면, 아무것도 하지 말고 이유를 돌려준다.
 - 커밋하지 않은 변경이 있으면, 아무것도 하지 말고 이유를 돌려준다 (사용자의 작업을 지우지 않기 위해).
-- \`gh pr checkout {pr-url}\` 로 PR 브랜치를 체크아웃한다.
-- 해결되지 않은 리뷰 스레드와 PR 코멘트를 \`gh api\` 로 가져와, 지적마다 수정·답글 중 어느 쪽으로 대응할지 정한다.
-- 수정은 지적 하나에 커밋 하나로 하고, 기존 커밋 메시지 작성 방식에 맞춘다. push 는 force 하지 않는다.
-- 답글에는 대응한 커밋 SHA 를 넣는다. 스레드에는 \`gh api repos/{full-repo-name}/pulls/{pr-number}/comments/<comment_id>/replies\`, PR 코멘트에는 원래 코멘트를 인용해 \`gh pr comment {pr-url}\` 로 답한다.`,
+- PR 브랜치는 현재 디렉터리에 체크아웃되어 있다.
+- 해결되지 않은 리뷰 스레드와 PR 코멘트를 \`docket-act comments\` 로 가져와, 지적마다 수정·답글 중 어느 쪽으로 대응할지 정한다.
+- 수정은 지적 하나에 커밋 하나로 하고, 기존 커밋 메시지 작성 방식에 맞춘다. push 는 \`docket-act push\` 로 한다 (force 하지 않는다).
+- 답글에는 대응한 커밋 SHA 를 넣는다. 스레드에는 \`docket-act reply --to <스레드 URL> --body ...\`, PR 코멘트에는 원래 코멘트를 인용해 \`docket-act comment --body ...\` 로 답한다.`,
   },
   en: {
     reviewPrompt: `Please review PR {pr-url}.
 
-- Check the overview with \`gh pr view {pr-url}\` and the changes with \`gh pr diff {pr-url}\`. Read the surrounding code if needed.
+- Check the overview with \`docket-act view\` and the changes with \`docket-act diff\`. Read the surrounding code if needed.
 - List what should be fixed in terms of correctness (bugs, edge cases, error handling), security, performance and readability. Avoid matters of taste.
 - Give each one a severity of must (breaks if not fixed) / want (better fixed) / imo (opinion) / nit (minor).
 - Attach the file and the line number in the diff to each finding, and write concretely why it is a problem and how to fix it.`,
@@ -164,16 +169,20 @@ const DEFAULT_PROMPTS = {
 
 - If the current directory is not a clone of the target repository, do nothing and return the reason.
 - If there are uncommitted changes, do nothing and return the reason (so the user's work is not lost).
-- Check out the PR branch with \`gh pr checkout {pr-url}\`.
-- Fetch the unresolved review threads and PR comments with \`gh api\`, and decide for each one whether to fix it or reply.
-- Make one commit per comment, following the style of the existing commit messages. Do not force push.
-- Include the SHA of the fixing commit in each reply. Reply to threads with \`gh api repos/{full-repo-name}/pulls/{pr-number}/comments/<comment_id>/replies\`, and to PR comments by quoting the original with \`gh pr comment {pr-url}\`.`,
+- The PR branch is already checked out in the current directory.
+- Fetch the unresolved review threads and PR comments with \`docket-act comments\`, and decide for each one whether to fix it or reply.
+- Make one commit per comment, following the style of the existing commit messages. Push with \`docket-act push\` (never forced).
+- Include the SHA of the fixing commit in each reply. Reply to threads with \`docket-act reply --to <thread URL> --body ...\`, and to PR comments by quoting the original with \`docket-act comment --body ...\`.`,
   },
 };
-// Defaults used to be saved verbatim in config.json, so treat a value equal to any language's default as empty
+// The defaults of earlier versions (sha256 of the text, first 16 hex), which told runs to use gh
+const EARLIER_DEFAULTS = new Set(['2b26042e399d8ae6', '97b7a1aacfaa5dc4', 'bf47ed1908cd2307', '63b49761b3452865', '1945959e0e32f622', 'eb1d1c9af4d1956c']);
+const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+// Defaults used to be saved verbatim in config.json, so treat a value equal to any language's default, now or
+// earlier, as empty
 function sharedPrompt(cfg, key) {
   const value = (cfg[key] || '').trim();
-  const isDefault = !value || Object.values(DEFAULT_PROMPTS).some((p) => p[key] === value);
+  const isDefault = !value || Object.values(DEFAULT_PROMPTS).some((p) => p[key] === value) || EARLIER_DEFAULTS.has(hashOf(value));
   return isDefault ? (DEFAULT_PROMPTS[cfg.uiLang] || DEFAULT_PROMPTS.en)[key] : value;
 }
 

@@ -764,7 +764,7 @@ test('buildReviewPrompt: (prompt) expands the configured prompt template', () =>
 
 test('buildReviewPrompt: uses the default prompt when the configured one is empty', () => {
   const prompt = buildReviewPrompt({ url: 'https://x/1', number: 1, repo: 'o/r' }, { skill: PROMPT_SKILL }, '  ');
-  assert.match(prompt, /gh pr diff https:\/\/x\/1/);
+  assert.match(prompt, /^Please review PR https:\/\/x\/1\.[\s\S]*`docket-act diff`/);
 });
 
 test('buildFixPlanPrompt: (prompt) expands the configured fix prompt template', () => {
@@ -772,7 +772,7 @@ test('buildFixPlanPrompt: (prompt) expands the configured fix prompt template', 
   const prompt = buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, '{pr-url} に対応');
   assert.match(prompt, /^https:\/\/x\/3 に対応\n/);
   assert.match(prompt, /<docket-fix-plan>/);
-  assert.match(buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, ''), /gh pr checkout https:\/\/x\/3/);
+  assert.match(buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, ''), /^Please address the review comments on PR https:\/\/x\/3\.[\s\S]*`docket-act comments`/);
 });
 
 test('apply prompts: follow the steps of the first instruction even without a skill', () => {
@@ -812,7 +812,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1410,8 +1410,11 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   const agentScript = `
     const fs = require('node:fs');
     const { command, args, calls } = JSON.parse(process.argv[1]);
-    fs.appendFileSync(calls, JSON.stringify({ command, args, token: process.env.GH_TOKEN || null, ghConfig: process.env.GH_CONFIG_DIR || null, cwd: process.cwd() }) + '\\n');
     const prompt = args[args.indexOf('-p') + 1];
+    // The fix plan run also writes a comment, and asks for another repository, with docket-act
+    const act = (...a) => { const r = require('node:child_process').spawnSync('docket-act', a, { encoding: 'utf8' }); return { status: r.status, out: r.stdout, err: r.stderr || String(r.error || '') }; };
+    const acted = prompt.includes('<docket-fix-plan>') ? { comment: act('comment', '--body', 'From the run'), other: act('view', '--repo', 'acme/other') } : null;
+    fs.appendFileSync(calls, JSON.stringify({ command, args, token: process.env.GH_TOKEN || null, ghConfig: process.env.GH_CONFIG_DIR || null, actSocket: Boolean(process.env.DOCKET_ACT_SOCKET), acted, cwd: process.cwd() }) + '\\n');
     // A fix run answers with its schema: here only a reply, which docket-gits posts after the user publishes
     const structured = prompt.includes('## How this run ends')
       ? { done: true, error: null, summary: 'Replied', branches: [], issues: [], review: null, replies: [{ to: 'https://github.com/acme/api/pull/1#issuecomment-5', body: 'Done' }] } : undefined;
@@ -1532,14 +1535,33 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   for (const args of [review, check, self, fix]) assert.ok(!args.includes('--permission-mode') && args[args.indexOf('--allowedTools') + 1] === 'Bash');
   assert.ok(apply.includes('--permission-mode'));
   for (const args of calls.map((c) => c.args)) assert.ok(!args.includes('--resume'));
-  // Every run is sandboxed, holds no token (gh goes through the gatekeeper), and works in the pull request's worktree
+  // Every run is sandboxed, holds no token (gh has no login; the hosting is docket-act's, through the run's own
+  // socket), and works in the pull request's worktree
   for (const args of calls.map((c) => c.args)) assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.enabled, true);
   const worktree = fs.realpathSync(path.join(dir, 'home', 'worktrees', 'acme-api-1'));
   for (const c of calls) {
-    assert.equal(c.token, 'docket-gits');
-    assert.ok(c.ghConfig.startsWith(path.join(dir, 'home', 'gh-')), c.ghConfig);
+    assert.equal(c.token, null);
+    assert.ok(c.ghConfig.startsWith(path.join(dir, 'home')) && c.ghConfig.endsWith('gh-none'), c.ghConfig);
+    assert.ok(c.actSocket);
     assert.equal(fs.realpathSync(c.cwd), worktree);
+    assert.match(c.args[c.args.indexOf('-p') + 1], /## The Git hosting in this run[\s\S]*someone else's/);
   }
+  // The pull request is someone else's (its author isn't the workspace's account): the comment waits for the user,
+  // and another repository is refused
+  const { acted } = calls.at(-1);
+  assert.equal(acted.comment.status, 0, acted.comment.err);
+  assert.match(acted.comment.out, /Waiting for the user's approval/);
+  assert.equal(acted.other.status, 1);
+  assert.match(acted.other.err, /may only reach acme\/api/);
+  const waiting = (await api('/api/board')).data.pending;
+  assert.deepEqual(waiting.map((i) => [i.action, i.body, i.target.repo, i.target.number, i.status]), [['comment', 'From the run', 'acme/api', 1, 'pending']]);
+  assert.equal(waiting[0].target.clone, undefined);
+  // Approving sends it as it was, with the user's gh login
+  assert.equal((await api('/api/pending/approve', { id: waiting[0].id })).status, 200);
+  const approved = (await api('/api/board')).data;
+  assert.deepEqual(approved.pending, []);
+  assert.deepEqual(approved.acts.map((a) => [a.action, a.outcome]), [['comment', 'queued'], ['view', 'refused'], ['comment', 'approved']]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'gh.jsonl'), 'utf8').trim().split('\n').at(-1)), { endpoint: 'repos/acme/api/issues/1/comments', body: { body: 'From the run' } });
   // Each run is told about its worktree; with no clone of its own here, there is none to copy from
   for (const c of calls) assert.match(c.args[c.args.indexOf('-p') + 1], /## The folder of this run[\s\S]*no local clone/);
   // No clone of the repository under the working directory, so docket-gits keeps its own

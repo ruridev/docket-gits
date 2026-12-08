@@ -1,7 +1,7 @@
 'use strict';
 
 // What a fix run hands back, and how docket-gits publishes it after the user checks it.
-// The run can't write to GitHub (see workspace.js). It commits in its worktree, on docket/pr-<n> (and on
+// The run doesn't write to GitHub itself (see act.js). It commits in its worktree, on docket/pr-<n> (and on
 // docket/pr-<n>-<name> for a split), and answers with APPLY_SCHEMA. docket-gits reads the commits from the clone
 // (whose config and hooks the run can't change), shows them, and on Publish pushes exactly those commits without
 // force, then opens pull requests, creates issues and posts the review and replies with the user's gh login.
@@ -52,7 +52,7 @@ function applyHandback(pr, trailers = '', splitBranch = '') {
   const local = headBranch(pr);
   const lines = String(trailers).split('\n').map((l) => l.trim()).filter(Boolean);
   return `## How this run ends
-You can't push, reply, post, open pull requests or create issues: gh here can only read, and those commands fail. docket-gits does them after the user checks your work. Skip those steps of the skill or the instructions above, and hand the work back instead:
+Don't push, reply, post, open pull requests or create issues yourself, not with docket-act either: docket-gits does them after the user checks your work. Skip those steps of the skill or the instructions above, and hand the work back instead:
 - The current directory is a worktree of the pull request, on branch ${local} at its head. Commit there as usual (one commit per comment or finding). Never rewrite or drop commits that are already on the pull request.${lines.length ? `
 - End every commit message with exactly these lines, after a blank line, and add no other trailer lines:
 ${lines.map((l) => `  ${l}`).join('\n')}` : ''}
@@ -60,7 +60,7 @@ ${lines.map((l) => `  ${l}`).join('\n')}` : ''}
 - branches: one entry per branch with new commits. The pull request branch: key "head", name "${pr.head || ''}", local "${local}", base null, pull null. A split: key, name (the branch to create on GitHub${splitBranch ? `; it will be ${splitBranch.replaceAll('{pr}', String(pr.number)).replaceAll('{head}', pr.head || '').replaceAll('{name}', '<short-name>')}` : ''}), local (${local}-<short-name>), base, and pull with the title and body of the Draft pull request.
 - issues: follow-up issues to create (key, title, body, parent: the number of the issue to link it under, or null, and repo: the owner/name repository to create it in, where the parent is, or null for ${pr.repo}). The repository must belong to ${pr.repo.split('/')[0]}.
 - review: only for a self-review: the review body and one comment per agreed finding (no, body). Otherwise null.
-- prBody: the whole new body of ${pr.url} when a comment asks to change it (read the current one with \`gh pr view --json body\`), otherwise null.
+- prBody: the whole new body of ${pr.url} when a comment asks to change it (read the current one with \`docket-act view\`), otherwise null.
 - replies: one per reply. to: the URL of the comment you answer (a review thread comment or a pull request comment of ${pr.url}), or "finding:<no>" for a finding of the self-review above.
 - In replies and bodies, use your commit SHAs as they are, "{pull:<key>}" for the URL of a split's pull request and "{issue:<key>}" for an issue's URL. docket-gits fills them in after publishing.
 - summary: what you did, for the user. done: false with error when you could not do the work.`;

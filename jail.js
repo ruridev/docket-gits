@@ -60,11 +60,12 @@ const subpaths = (list, home) => [...new Set(list.filter(Boolean).map((p) => rea
  * The sandbox profile.
  * denyRead: paths (files or folders, ~ allowed) that can't be read.
  * allowWrite: the only paths that can be written (/dev is always writable: /dev/null, ttys); denyWrite: exceptions in them.
- * ports: loopback ports that may be reached, or '*' for any loopback port. Nothing else on the network,
- * not even name lookups, is reachable.
+ * ports: loopback ports that may be reached, or '*' for any loopback port. sockets: Unix socket files that may be
+ * reached (a run's docket-act). Nothing else on the network, not even name lookups, is reachable.
  */
-function profile({ denyRead = [], allowWrite = [], denyWrite = [], ports = [], home = os.homedir() }) {
-  const reach = ports === '*' ? ['(remote ip "localhost:*")'] : ports.map((p) => `(remote ip "localhost:${Number(p)}")`);
+function profile({ denyRead = [], allowWrite = [], denyWrite = [], ports = [], sockets = [], home = os.homedir() }) {
+  const reach = [...(ports === '*' ? ['(remote ip "localhost:*")'] : ports.map((p) => `(remote ip "localhost:${Number(p)}")`)),
+    ...sockets.map((p) => `(remote unix-socket (path-literal ${lit(real(p, home))}))`)];
   return [
     '(version 1)',
     '(allow default)',
@@ -119,6 +120,8 @@ function bwrapArgs({ denyRead = [], allowWrite = [], denyWrite = [], home = os.h
  * [command, args] that run cmd with args inside the sandbox.
  * inward (Linux only): [{ port, socket }]: a server the command starts on 127.0.0.1:<port> in the sandbox's own
  * loopback is reached from outside through the Unix socket at socket (in an allowWrite folder).
+ * sockets: Unix socket files outside it may connect to. On Linux the files are in the read-only view of the system and
+ * reachable from the sandbox's own network as they are; on macOS the profile lets them through.
  */
 function wrap(cmd, args, opts = {}) {
   if (process.platform === 'darwin') return [SANDBOX_EXEC, ['-p', profile(opts), cmd, ...args]];

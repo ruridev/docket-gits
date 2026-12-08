@@ -8,6 +8,13 @@ const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
 const jail = require('./jail');
 
+test('profile: a run reaches its docket-act socket file and no other Unix socket', () => {
+  const p = jail.profile({ sockets: [path.join(os.tmpdir(), 'act-1.sock')] });
+  assert.match(p, /\(allow network-outbound \(remote unix-socket \(path-literal "[^"]*act-1\.sock"\)\)\)/);
+  assert.match(p, /\(deny network-outbound\)/);
+  assert.doesNotMatch(jail.profile({}), /unix-socket/);
+});
+
 test('profile: real paths, quoted; ~ is the home folder; only the listed ports', () => {
   const p = jail.profile({ denyRead: ['~/.ssh', '/tmp/a "b"\\c'], allowWrite: ['/tmp/w'], ports: [8080], home: '/Users/u' });
   assert.match(p, /\(deny file-read\* \(subpath "\/Users\/u\/\.ssh"\)/);

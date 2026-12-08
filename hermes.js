@@ -10,7 +10,7 @@
 //     records folder (by default <the user's Hermes home>/runs/docket-gits), which the run can't read;
 //   - a skill the run calls (/<skill> ...) is found in the user's Hermes skills folder (<Hermes home>/skills) and only
 //     it is copied into that home, read-only; -s is refused one-shot. Nothing else of the user's Hermes home is read;
-//   - the network is the model server's port and nothing else (so no GitHub: runs read the pull request from git);
+//   - the network is the model server's port and the run's docket-act socket (act.js), its only way to the Git hosting;
 //   - the user's own Hermes folder, credentials, docket-gits data and other workspaces can't be read; only the run's
 //     home is writable, plus the worktree (and what a commit needs in the clone) for runs that change code or test;
 //   - --ignore-user-config and --ignore-rules: the user's config, AGENTS.md, memory and skills stay out.
@@ -228,7 +228,7 @@ function runHermes(opts) {
   return oneAtATime(() => runOnce(opts));
 }
 
-function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
+function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
   if (!jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run. On Windows, run docket-gits in Docker.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
@@ -256,10 +256,12 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
     allowWrite: [dirs.home, dirs.hermes, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
     denyWrite: [path.join(dirs.hermes, 'skills'), ...(writesWorktree ? commitDenies(ws) : [])],
     ports: [portOf(base)],
+    sockets: act ? [act.socket] : [],
   });
   // Commits use the run's name and email and no hooks, as for Claude runs (agentEnv)
   const gitEnv = Object.fromEntries(Object.entries(agentEnv(process.env)).filter(([k]) => /^GIT_/.test(k)));
-  const env = { PATH: process.env.PATH, HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1', ...gitEnv };
+  // act: the run's docket-act (its socket, key and the folder of its command, first on PATH)
+  const env = { ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1', ...gitEnv };
   return new Promise((resolve) => {
     const out = [];
     const err = [];

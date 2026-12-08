@@ -10,13 +10,14 @@ const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { HOME: DOCKET_HOME, ghEnvNow, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
-const { startGitHubProxy, socketOf, tokenSource } = require('./github-proxy');
+const { tokenSource, github } = require('./hosting');
+const act = require('./act');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
-const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
+const { repoTool, actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
@@ -70,6 +71,9 @@ function permissionArgs(cwd) {
   return ['--mcp-config', JSON.stringify({ mcpServers: { docket: { command: process.execPath, args: [path.join(__dirname, 'permission-mcp.js')], env: { DOCKET_SKILLS_ROOT: cwd || '' } } } }), '--permission-prompt-tool', 'mcp__docket__approve'];
 }
 
+// The PATH of a run with docket-act: its command first
+const actPath = (channel, envPath = '') => [channel.bin, envPath].filter(Boolean).join(path.delimiter);
+
 // If unset, subagents (Explore etc.) run on Haiku, so match the configured model
 function modelOptions(cfg) {
   return {
@@ -85,9 +89,10 @@ function modelOptions(cfg) {
 // ws: the run's workspace (see workspace.js), with workdir
 // repo: the run's repository. Registries are reached only by repositories turned on (repos[repo].network): an
 // allowed registry also takes uploads, so a run could publish what it read with a token of its own
-function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '') {
+// channel: the run's docket-act (openAct), whose socket the sandbox lets through and whose command comes first on PATH
+function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null) {
   const network = cfg.repos?.[repo]?.network === true;
-  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: process.env.PATH, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [],
+  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [],
     network: { allowLocal: cfg.runLocalhost === true || cfg.runBrowser === true, domains: network && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] } });
   if (mode === 'compose') return ['--tools', '', '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
   // Every Bash command runs in the sandbox (it can't leave it), so allow them all: without this, claude still asks
@@ -1024,6 +1029,126 @@ async function ghRest(method, endpoint, body) {
   });
 }
 
+// ---------- docket-act (act.js) ----------
+
+// gh with the workspace's login, given input on stdin
+async function ghIn(args, input) {
+  const env = await ghEnvNow();
+  return new Promise((resolve, reject) => {
+    const child = execFile('gh', args, { env, maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => (err ? reject(new Error(lastLine(stderr || err.message))) : resolve(stdout)));
+    if (input !== undefined) child.stdin.end(input);
+    else child.stdin.end();
+  });
+}
+
+// The workspace's Git hosting (hosting.js). Its account: the board's viewer, else the login the settings name
+const hostingNow = () => github({ gh: ghIn, login: () => state.viewer?.login || config.ghUser || '' });
+
+// Writes to the user's own pull requests: sent right away only when the settings say so, and at most this many a run
+const actSettings = () => ({ mineAuto: config.actMineAuto === true, mineMax: Math.max(0, Math.min(100, Number(config.actMineMax) || 0)), riskyPaths: config.riskyPaths });
+
+// The pending list (writes waiting for the user) and the record of docket-act's writes, per workspace
+const pendingFile = () => wsFile('pending.json');
+const actsFile = () => wsFile('acts.jsonl');
+const ACTS_SHOWN = 50;
+function loadActs(w) {
+  w.pending = readJson(path.join(w.dir, 'pending.json'), []);
+  let lines = [];
+  try {
+    lines = fs.readFileSync(path.join(w.dir, 'acts.jsonl'), 'utf8').trim().split('\n').slice(-ACTS_SHOWN);
+  } catch { /* nothing recorded yet */ }
+  w.acts = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+const savePending = () => writeJson(pendingFile(), W().pending);
+function recordAct(entry) {
+  const line = { at: Date.now(), ...entry };
+  const w = W();
+  w.acts = [...w.acts, line].slice(-ACTS_SHOWN);
+  try {
+    fs.appendFileSync(actsFile(), `${JSON.stringify(line)}\n`, { mode: 0o600 });
+  } catch (e) {
+    console.error(`docket-act record (${w.id}): ${e.code || e.message}`);
+  }
+  if (entry.outcome === 'refused' || entry.outcome === 'failed') console.log(`docket-act (${w.id}): ${entry.outcome} ${entry.action} on ${entry.repo}#${entry.number}: ${entry.reason}`);
+}
+
+// Whether the user's own pull request may be merged: only through the requirements flow's machine checks and the
+// gate for risky changes, which docket-gits doesn't have yet. Until then, never
+const mergeOpen = () => false;
+
+// The pinned target of a run on pr in its worktree ws. Mine: the pull request's author is the workspace's own account
+async function actTarget(pr, ws) {
+  const account = await hostingNow().account().catch(() => '');
+  const author = pr.author?.login || null;
+  return { repo: pr.repo, number: pr.number, url: pr.url, branch: pr.head || null, base: pr.base || null, headSha: ws.headSha, clone: ws.clone, local: ws.branch,
+    author, mine: Boolean(account && author && account.toLowerCase() === author.toLowerCase()) };
+}
+
+// Opens the docket-act socket of a run on a pull request's worktree; null for runs with no worktree (a post's text).
+// readOnly: check steps, which only read
+async function openAct({ pr, ws, key, logName: log, actRead = false }) {
+  if (!pr || !ws?.gitDir) return null;
+  const w = W();
+  // The socket answers outside any request or job: every call it makes is put back in the run's workspace, so it
+  // uses that workspace's login, settings and lists only
+  const inW = (fn) => (...a) => inWorkspace(w, () => fn(...a));
+  const hosting = Object.fromEntries(Object.entries(hostingNow()).map(([k, v]) => [k, typeof v === 'function' ? inW(v) : v]));
+  const channel = await act.openRun({ target: await actTarget(pr, ws), readOnly: actRead, key, log,
+    hosting, git: inW(git), settings: inW(actSettings), mergeOpen: inW(mergeOpen),
+    queue: inW((item) => { w.pending.push(item); savePending(); }), record: inW(recordAct) });
+  act.writeShim(actBinOf());
+  return { ...channel, bin: actBinOf() };
+}
+
+// The workspace's check steps (checks.js) on what a run left in the pending list, in its worktree, before the user
+// approves it: its comments as a review, its push as a fix. A failed check doesn't block; approving asks once more
+async function checkQueued(items, { key, ws, pr }) {
+  if (!key || !items.length) return;
+  const words = items.filter((i) => i.action !== 'push');
+  const pushes = items.filter((i) => i.action === 'push');
+  const set = (list, results) => {
+    if (!results) return;
+    for (const i of list) {
+      const item = W().pending.find((p) => p.id === i.id);
+      if (item) item.checks = results;
+    }
+    savePending();
+  };
+  if (words.length) set(words, (await runChecks('review', ws, pr, key, { findings: words.map((i, n) => ({ no: n + 1, title: i.action, path: i.path || null, line: i.line || null, body: i.body })) })).results);
+  for (const p of pushes) set([p], (await runChecks('fix', ws, pr, key, { headSha: p.push.base })).results);
+}
+
+// What the pending list shows: the item as it will be sent, without the server's own paths
+const pendingView = (i) => ({ ...i, target: { repo: i.target.repo, number: i.target.number, url: i.target.url, branch: i.target.branch, mine: i.target.mine, author: i.target.author } });
+
+// Sends an approved item exactly as stored. Resolves to { ok } or { ok: false, error }
+async function approvePending(item) {
+  item.status = 'sending';
+  savePending();
+  const base = { run: item.run, repo: item.target.repo, number: item.target.number, action: item.action, mine: item.target.mine, id: item.id };
+  try {
+    const url = await act.sendItem(item, { hosting: hostingNow(), git });
+    W().pending = W().pending.filter((p) => p.id !== item.id);
+    savePending();
+    if (item.push) await git(['-C', item.target.clone, 'update-ref', '-d', act.holdRef(item.id)]).catch(() => {});
+    recordAct({ ...base, outcome: 'approved', url });
+    return { ok: true, url };
+  } catch (e) {
+    const error = lastLine(String(e.message || e)).slice(0, 500);
+    Object.assign(item, { status: 'failed', error });
+    savePending();
+    recordAct({ ...base, outcome: 'failed', reason: error });
+    return { ok: false, error };
+  }
+}
+
+async function rejectPending(item) {
+  W().pending = W().pending.filter((p) => p.id !== item.id);
+  savePending();
+  if (item.push) await git(['-C', item.target.clone, 'update-ref', '-d', act.holdRef(item.id)]).catch(() => {});
+  recordAct({ run: item.run, repo: item.target.repo, number: item.target.number, action: item.action, mine: item.target.mine, id: item.id, outcome: 'rejected' });
+}
+
 const planApplying = new Set();
 
 // Issues to create (no number) and issues changed since the last apply
@@ -1147,6 +1272,7 @@ function sanitizeConfig(body) {
   if ('runDenyRead' in out) out.runDenyRead = denyPaths(out.runDenyRead);
   if ('riskyPaths' in out) out.riskyPaths = out.riskyPaths.filter((p) => typeof p === 'string' && p.trim() && p.length <= 200 && !/[\n\r]/.test(p)).map((p) => p.trim()).slice(0, 100);
   if ('selfReviewMax' in out) out.selfReviewMax = selfReviewMax(out.selfReviewMax);
+  if ('actMineMax' in out) out.actMineMax = Math.max(0, Math.min(100, Math.floor(out.actMineMax)));
   // A pattern must name each split apart ({name}) and give a valid branch name
   if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
   else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
@@ -1243,7 +1369,7 @@ const pruneOldLogs = () => {
 };
 
 // Start claude in its own process group writing output to files, so a server restart neither stops it nor loses its result
-// ws: the run's workspace from withWorkspace. Claude runs in ws.cwd; it reaches GitHub only through the gatekeeper
+// ws: the run's workspace from withWorkspace. Claude runs in ws.cwd; it reaches GitHub only through docket-act (act.js)
 // readOnly: review / self-review / fix plan, which edit no files. mode: 'compose' for the text of a post
 // One gateway for every run, started the first time a run needs it. It serves all workspaces, so it can't read
 // the folders any of them names (as they are when it starts)
@@ -1262,25 +1388,37 @@ function runAgent(prompt, opts) {
   return browser.then((endpoint) => startAgent(prompt, { ...opts, browser: endpoint }));
 }
 
-// checks: false for a review, which runs no tests (see workspaceNote)
-function startAgent(prompt, opts) {
-  return config.agent === 'hermes' ? startHermes(prompt, opts) : startClaude(prompt, opts);
+// checks: false for a review, which runs no tests (see workspaceNote). Every run on a pull request's worktree gets its
+// own docket-act socket, its only way to the Git hosting, closed when the run ends; what it left in the pending
+// list then goes through the workspace's check steps
+async function startAgent(prompt, opts) {
+  let channel = null;
+  try {
+    channel = opts.mode === 'compose' ? null : await openAct(opts);
+  } catch (e) {
+    return { ok: false, error: `docket-gits could not open docket-act for this run: ${e.message}` };
+  }
+  const run = { ...opts, act: channel };
+  let res;
+  try {
+    res = await (config.agent === 'hermes' ? startHermes(prompt, run) : startClaude(prompt, run));
+  } finally {
+    await channel?.close();
+  }
+  if (res.ok && channel?.queued.length) await checkQueued(channel.queued, opts).catch((e) => console.error(`docket-act checks: ${e.message}`));
+  return res;
 }
-
-// What a Hermes run is told on top: its sandbox reaches only the model, so no GitHub
-const hermesNote = (ws) => `## GitHub in this run
-- Nothing on the network but the model can be reached here: gh, git fetch and git push fail. Read the pull request from git in this worktree${ws.base ? ` (git log origin/${ws.base}..HEAD, git diff origin/${ws.base}...HEAD)` : ''}.`;
 
 // The same run with Hermes Agent, the workspace's other AI (hermes.js). Its output goes to the same log files.
 // It isn't carried over a restart: the card goes back like an interrupted run (startWorkspace)
-function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true }) {
+function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null }) {
   const mode = forced || (readOnly ? 'read' : 'apply');
-  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks })}\n\n${hermesNote(ws)}` : prompt, lang);
+  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
   return hermes.runHermes({
     hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
-    kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true,
+    kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true, act: channel,
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
     skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills'), dataDir: DATA_DIR, logBase: base,
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
@@ -1295,7 +1433,7 @@ function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readO
   });
 }
 
-function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true }) {
+function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null }) {
   return new Promise((resolve) => {
     // Throwing (e.g. log file can't be opened) would leave the caller's card stuck running, so return a failure
     // If it throws after starting (e.g. saving state fails), claude is running, so return the result on close
@@ -1305,14 +1443,15 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       // Only fix runs may edit skills, and only when turned on: review and post runs read other people's PRs
       const mode = forced || (readOnly ? 'read' : 'apply');
       // Runs in a worktree are told what it lacks and where the user's clone is (a post's text needs no folder)
-      const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks })}` : prompt, lang);
-      const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo)];
+      const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
+      const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel)];
       if (resume) args.push('--resume', resume);
       fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
       const base = path.join(logDir(), logName);
       const out = fs.openSync(`${base}.out`, 'w', 0o600);
       const err = fs.openSync(`${base}.err`, 'w', 0o600);
-      child = spawn('claude', args, { cwd: ws.cwd, env: { ...agentEnv(process.env, { extra: runEnv(config.runEnv) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
+      const env = agentEnv(process.env, { extra: runEnv(config.runEnv) });
+      child = spawn('claude', args, { cwd: ws.cwd, env: { ...env, ...(channel && { ...channel.env, PATH: actPath(channel, env.PATH) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
       fs.closeSync(out);
       fs.closeSync(err);
       child.on('error', (e) => resolve({ ok: false, error: e.message }));
@@ -1426,7 +1565,7 @@ async function runChecks(at, ws, pr, key, { findings, headSha, cancelled = () =>
   for (const check of list) {
     if (cancelled()) break;
     updateEntry(key, { checking: check.name });
-    const res = await runForTag('docket-check', buildCheckPrompt(check, pr, at, { findings, headSha, tests }), { key, ws, pr, readOnly: true, checks: tests, logName: logName(key, `check-${check.id}`), cancelled });
+    const res = await runForTag('docket-check', buildCheckPrompt(check, pr, at, { findings, headSha, tests }), { key, ws, pr, readOnly: true, actRead: true, checks: tests, logName: logName(key, `check-${check.id}`), cancelled });
     usage = addUsage(usage, res.usage);
     const result = checkResult(check, res, extractTagJson);
     results.push(result);
@@ -1844,6 +1983,9 @@ function boardPayload() {
     prs: Object.entries(state.prs).map(([key, e]) => boardEntry(key, e)),
     mine: Object.entries(state.mine).map(([key, e]) => boardEntry(key, e)),
     auto: state.auto || {},
+    // docket-act: what runs left for the user to approve, and the latest writes, approvals and refusals
+    pending: W().pending.map(pendingView),
+    acts: W().acts,
     workspace: { id: W().id, name: W().name },
     workspaces: workspaces.list(DATA_DIR),
     config: W().config,
@@ -2096,6 +2238,19 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { ok: true });
   }
 
+  // The pending list (docket-act writes waiting for the user): approving sends the item exactly as stored
+  if (req.method === 'POST' && (url.pathname === '/api/pending/approve' || url.pathname === '/api/pending/reject')) {
+    const item = W().pending.find((i) => i.id === body.id);
+    if (!item || item.status === 'sending') return send(res, 404, { error: E('pendingGone') });
+    if (url.pathname === '/api/pending/reject') {
+      await rejectPending(item);
+      return send(res, 200, { ok: true });
+    }
+    if (checksFailed(item.checks) && !body.confirmChecks) return send(res, 400, { error: E('checksNotConfirmed') });
+    const sent = await approvePending(item);
+    return sent.ok ? send(res, 200, { ok: true, url: sent.url }) : send(res, 502, { error: E('pendingFailed', { message: sent.error }) });
+  }
+
   // Auto mode per repository: { repo, on } turns one on or off, { all: false } turns every one off
   if (req.method === 'POST' && url.pathname === '/api/auto') {
     state.auto ||= {};
@@ -2223,7 +2378,7 @@ async function handleWorkspace(req, res, url) {
   return send(res, 404, { error: 'not found' });
 }
 
-// Loads a workspace (see workspaces.js) and starts what it runs on its own: its gatekeeper, polling and log pruning,
+// Loads a workspace (see workspaces.js) and starts what it runs on its own: polling and log pruning,
 // and the runs a restart left behind. Everything it starts runs inside it (context.js)
 function openWorkspace({ id, name }) {
   const dir = workspaces.dataOf(DATA_DIR, id);
@@ -2240,7 +2395,6 @@ function openWorkspace({ id, name }) {
     config: mergedConfig(saved),
     state: { mine: {}, ...readJson(path.join(dir, 'state.json'), { prs: {} }) },
     home: workspaces.homeOf(DOCKET_HOME, id),
-    socket: socketOf(id),
     token: tokenSource({ user: saved.ghUser, env: saved.ghTokenEnv }),
     get otherHomes() { return workspaces.otherHomes(DOCKET_HOME, [...openWs.keys()], id); },
     get npmrcs() { return [...openWs.values()].map((o) => o.config.npmrc).filter((p) => typeof p === 'string' && path.isAbsolute(p)); },
@@ -2249,6 +2403,7 @@ function openWorkspace({ id, name }) {
     projectCache: new Map(Object.entries(readJson(path.join(dir, 'sprint-cache.json'), {}))),
     planSync: readJson(path.join(dir, 'plan-sync.json'), {}),
   };
+  loadActs(w);
   openWs.set(id, w);
   inWorkspace(w, startWorkspace);
   return w;
@@ -2311,8 +2466,10 @@ function startWorkspace() {
   schedulePoll();
   pruneOldLogs();
   setInterval(pruneOldLogs, 24 * 60 * 60 * 1000);
-  // AI runs reach GitHub only through this gatekeeper, which lets reads through with this workspace's GitHub login
-  startGitHubProxy({ socket: w.socket, getToken: () => w.token(), log: (m) => console.log(`github gatekeeper (${w.id}): ${m}`) }).catch((e) => console.error(`github gatekeeper (${w.id}): ${e.message}`));
+  // A write that was being sent when the server stopped may or may not have gone out: the user looks before sending again
+  const interrupted = w.pending.filter((i) => i.status === 'sending');
+  for (const i of interrupted) Object.assign(i, { status: 'failed', error: 'docket-gits stopped while sending this: check the pull request before approving it again' });
+  if (interrupted.length) savePending();
 }
 
 // A docket-gits from before workspaces keeps working with the gh account it used: the default workspace is pinned

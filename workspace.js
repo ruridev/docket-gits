@@ -7,22 +7,21 @@
 // pull request head. The user's clones and working directory are never written to.
 // The run's Bash commands are in Claude Code's sandbox: it may write to its worktree, to what a commit needs in
 // the clone's .git (objects, its own worktree admin folder, branches under docket/), and to a package cache;
-// never to the clone's config or hooks (the server pushes from that clone), other branches or anything else. It reads GitHub only through the
-// gatekeeper (github-proxy.js) and holds no token. Publishing is done by the server (publish.js).
+// never to the clone's config or hooks (the server pushes from that clone), other branches or anything else. It reaches the
+// Git hosting only through docket-act (act.js), pinned to its pull request, and holds no token. Publishing is done by the
+// server (publish.js).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
-const { SOCKET, ghConfig } = require('./github-proxy');
 const jail = require('./jail');
 const { current } = require('./context');
 
 const HOME = path.resolve(process.env.DOCKET_HOME || path.join(os.homedir(), '.docket-gits'));
-// The folders and gatekeeper of the workspace being worked on (see context.js); HOME and the shared socket outside one
+// The folders of the workspace being worked on (see context.js); HOME outside one
 const homeNow = () => current()?.home || HOME;
-const socketNow = () => current()?.socket || SOCKET;
 
 // Package registries runs may reach to install dependencies, for repositories the user turned on (repos[repo].network).
 // The sandbox sees hosts, not methods: a run can publish there with a token of its own, so a host here is a way out.
@@ -68,8 +67,10 @@ const ENV_KEEP = /^(HOME|USER|LOGNAME|PATH|SHELL|LANG|LC_\w+|TERM|TMPDIR|TZ|NODE
 // Cloud credentials, kept only when claude itself signs in through that cloud
 const CLOUD_KEEP = { CLAUDE_CODE_USE_BEDROCK: /^AWS_\w+$/, CLAUDE_CODE_USE_VERTEX: /^(CLOUD_ML_REGION|VERTEX_\w+|GOOGLE_\w+)$/ };
 
-// gh's config for runs, one per server (port) like the gatekeeper socket it points to
-const ghDirOf = (home) => path.join(home, `gh-${process.env.PORT || 4649}`);
+// gh's config for runs: an empty folder, so a gh in the run has no login at all (the hosting is docket-act's)
+const ghDirOf = (home) => path.join(home, 'gh-none');
+// Where the docket-act command for runs is (act.js writeShim): put first on their PATH, written only by the server
+const actBinOf = (home = homeNow()) => path.join(home, 'bin');
 
 // Absolute paths in permission rules start with //
 const abs = (p) => (p.startsWith('~') ? p : `/${p}`);
@@ -92,8 +93,7 @@ function agentEnv(env, { home = homeNow(), extra = {} } = {}) {
     BASH_DEFAULT_TIMEOUT_MS: '300000',
     BASH_MAX_TIMEOUT_MS: '600000',
     ...extra,
-    // gh sends every request to the gatekeeper, which adds the user's token; the placeholder only makes gh try
-    GH_TOKEN: 'docket-gits',
+    // The Git hosting is reached through docket-act only; gh has no login here
     GH_CONFIG_DIR: ghDirOf(home),
     GH_PROMPT_DISABLED: '1',
     GH_NO_UPDATE_NOTIFIER: '1',
@@ -135,8 +135,8 @@ const commitDenies = (ws) => (ws.gitDir ? [path.join(ws.cwd, '.git'), path.join(
   path.join(ws.adminDir, 'commondir'), path.join(ws.adminDir, 'gitdir'), path.join(ws.adminDir, 'config.worktree')] : []);
 
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
-// workdir: added to the run read-only (--add-dir would make it writable)
-function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, socket = socketNow() }) {
+// workdir: added to the run read-only (--add-dir would make it writable). act: the run's docket-act socket
+function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, act = null }) {
   return {
     ...(envPath && { env: { PATH: envPath } }),
     sandbox: {
@@ -146,7 +146,7 @@ function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domain
       autoAllowBashIfSandboxed: true,
       allowUnsandboxedCommands: false,
       // FSEvents: file watching (fs.watch, dev servers) on macOS fails without it
-      network: { allowedDomains: domains, allowUnixSockets: [socket, runTmpOf(ws)], allowLocalBinding: Boolean(allowLocal), allowMachLookup: ['com.apple.FSEvents'] },
+      network: { allowedDomains: domains, allowUnixSockets: [...(act ? [act] : []), runTmpOf(ws)], allowLocalBinding: Boolean(allowLocal), allowMachLookup: ['com.apple.FSEvents'] },
       filesystem: {
         denyRead: deniedPaths(dataDir),
         allowWrite: [ws.cwd, path.join(home, 'cache'), ...PNPM_LOCKS, runTmpOf(ws), ...commitWrites(ws)],
@@ -190,10 +190,10 @@ function workdirPlugin(workdir, home = homeNow()) {
 // deny: more rules for the run's mode. --strict-mcp-config: the user's MCP servers run outside the sandbox
 // --setting-sources user: the worktree is the pull request's code, and its .claude/ (settings, hooks, skills,
 // plugins) would run outside the sandbox or widen it, so only the user's own settings load
-function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, home = homeNow() }) {
+function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow() }) {
   const plugin = workdir && workdirPlugin(workdir, home);
   for (const dir of [...PNPM_LOCKS, runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const settings = agentSettings({ ws, workdir, dataDir, envPath, ...network });
+  const settings = agentSettings({ ws, workdir, dataDir, envPath, act, ...network });
   // Skills load from the plugin, so their relative links (../_shared/x.md) resolve there, outside --add-dir.
   // The Read tool wants a rule for the link and for where it points (the working directory's skills, which runs
   // can read already); --add-dir doesn't count for the latter
@@ -363,7 +363,6 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
     fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
     await writeGitConfig(home);
     fs.mkdirSync(ghDirOf(home), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(ghDirOf(home), 'config.yml'), ghConfig(socketNow()));
     // sourceClone: the user's own clone, which the run may read (local settings, dependencies that aren't in git)
     return { cwd, clone, gitDir, adminDir, headSha, base: base || null, branch: branchOf(pr), sourceClone: findClone(workdir, pr.repo) };
   });
@@ -441,4 +440,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { HOME, ghEnvNow, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { HOME, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

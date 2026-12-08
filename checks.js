@@ -1,8 +1,9 @@
 'use strict';
 
 // Check steps: the workspace's own checks (a security check, a style rule...) that run after a review and before its
-// post, or after a fix run and before it is published. Each is a run that reads only (the same sandbox and
-// gatekeeper as other runs; it may run tests only when reviews may) and answers pass or fail. A failed check doesn't
+// post, or after a fix run and before it is published, and on what runs leave in the pending list (act.js). Each is a
+// run that reads only (the same sandbox as other runs, and docket-act for reading only; it may run tests only when
+// reviews may) and answers pass or fail. A failed check doesn't
 // block: the user sees why and confirms once more to post or publish anyway; auto mode leaves the card to the user.
 
 const { fillTemplate } = require('./prompts');

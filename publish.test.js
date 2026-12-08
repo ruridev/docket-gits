@@ -241,7 +241,7 @@ test('applyHandback: tells the run to commit on docket/pr-<n> and that it cannot
   const text = applyHandback({ url: 'https://github.com/o/r/pull/4', repo: 'o/r', number: 4, head: 'feat' });
   assert.match(text, /on branch docket\/pr-4 at its head/);
   assert.match(text, /git switch -c docket\/pr-4-<short-name> origin\/<base>/);
-  assert.match(text, /gh here can only read/);
+  assert.match(text, /not with docket-act either: docket-gits does them after the user checks your work/);
   assert.match(text, /name "feat", local "docket\/pr-4"/);
 });
 
