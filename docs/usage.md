@@ -63,6 +63,25 @@ flowchart LR
 
 A comment counts as unanswered while you are not the last one to have written in its thread. Fix runs on your own pull requests go one at a time per repository.
 
+### Auto mode
+
+**Auto mode** in the board's sidebar turns on, per repository, an AI that makes your decisions for you. It is off by default, and it works only while the board is open in a browser: close the page and it stops at the next decision, which then waits for you like any other card. The header shows **Auto mode · N** while any repository has it on, and **Turn all off** turns every one off.
+
+While a repository has it on:
+
+- **Review requests** that come in after you turned it on are reviewed, every finding is agreed with, and the review is posted. It approves only when every finding is `imo` or `nit` (or there are none); otherwise it comments.
+- **Comments on your pull requests** are planned without your triage (the plan run decides whether each comment is valid), every plan is agreed with, and the fixes and replies are published.
+- **Self-review**: write a pull request comment that is exactly `Self-review` (case-sensitive; Draft pull requests too). It self-reviews, fixes and publishes, and reviews again until a review has no findings, up to 5 reviews. It then comments `Self-review Done! (N cycles)` and, if the pull request is a Draft, marks it ready for review. To run it again, comment `Self-review` again.
+
+Everything auto mode posts ends with a line saying an AI decided it without a human check, and never says a human read the code. A card it is working on shows **AI decides**; acting on the card yourself takes it back.
+
+It leaves a card to you (**Over to you**, with the reason on hover) when:
+
+- the pull request or one of its open comments was written by someone outside the repository (anyone not an owner, member or collaborator, bots included),
+- the fixes change CI or repository settings or make a file executable,
+- a self-review still has findings after 5 reviews,
+- a step fails, or the pull request branch moved since the run.
+
 ### Roadmap
 
 A plan is one Markdown file. Heading depth is the issue tree, the text under a heading is the issue description, and attributes go in `{...}` at the end of the heading:

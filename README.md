@@ -10,6 +10,7 @@ docket-gits is a local web app for code review with an AI agent. It collects the
 - **Get reviewed**: your own open pull requests. Run a self-review, or triage the comments you received and let the AI plan and fix; you check the result before docket-gits pushes and replies.
 - **Roadmap**: plan a feature as an issue / sub-issue tree in a Markdown file, then create or sync it on GitHub in one go.
 - **Home**: what is left to do, decisions waiting on you, unanswered comments and AI cost, at a glance.
+- **Auto mode** (off by default, per repository): the AI makes these decisions and posts, only while the board is open. Your comment `Self-review` starts a self-review loop.
 
 Everything runs on your machine. There are no dependencies to install, and state is kept in plain JSON files.
 

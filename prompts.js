@@ -101,6 +101,14 @@ function postable(findings, decisions) {
 }
 
 const HUMAN_READ = 'A human reviewer also read the code ✅';
+// Added to everything auto mode posts, so readers know no human checked it
+const AUTO_NOTE = '🤖 Posted by docket-gits auto mode: an AI made these decisions without a human check.';
+const withAutoNote = (text) => [String(text || '').trim(), AUTO_NOTE].filter(Boolean).join('\n\n');
+
+// Auto mode agrees with every finding of the AI review, and approves only when none asks for a change
+// (severity must / want, or one it can't read)
+const agreeAll = (findings) => Object.fromEntries((findings || []).map((f) => [f.no, { verdict: 'agree' }]));
+const approvable = (findings) => (findings || []).every((f) => /\b(imo|nit)\b/i.test(String(f.severity || '')) && !/\b(must|want)\b/i.test(String(f.severity || '')));
 
 // A post writes text only: docket-gits posts it. The run has no tools and has not read the pull request; it sees
 // the findings the user chose, written by an AI that read untrusted PR content, so they are passed as escaped data
@@ -141,7 +149,7 @@ const POST_SCHEMA = {
 // The review docket-gits posts: comments on their lines, findings without a line in the body.
 // A comment the AI left out is posted from the finding itself if agreed, and dropped if disagreed (it needs the reviewer's opinion).
 // null: nothing to post (no text, no comment, no Approve)
-function reviewPayload(items, decisions, text, { approve, humanRead }) {
+function reviewPayload(items, decisions, text, { approve, humanRead, auto = false }) {
   const written = new Map((Array.isArray(text?.comments) ? text.comments : []).map((c) => [String(c?.no), String(c?.body || '').trim()]));
   const comments = [];
   const loose = [];
@@ -151,7 +159,7 @@ function reviewPayload(items, decisions, text, { approve, humanRead }) {
     if (f.path && Number(f.line) > 0) comments.push({ path: f.path, line: Number(f.line), side: 'RIGHT', body });
     else loose.push(f.path ? `**${f.path}**\n\n${body}` : body);
   }
-  const body = [String(text?.body || '').trim(), ...loose, humanRead ? HUMAN_READ : ''].filter(Boolean).join('\n\n');
+  const body = [String(text?.body || '').trim(), ...loose, humanRead && !auto ? HUMAN_READ : '', auto ? AUTO_NOTE : ''].filter(Boolean).join('\n\n');
   if (!body && comments.length === 0 && !approve) return null;
   return { event: approve ? 'APPROVE' : 'COMMENT', body, comments };
 }
@@ -189,6 +197,9 @@ function triageFrom(threads, decisions) {
 }
 
 const triageTargets = (triage) => triage.filter((t) => t.verdict !== 'skip');
+// Auto mode: no human judged the comments, so the plan run decides whether each is valid
+const autoTriage = (threads) => (threads || []).map((t) => ({ ...t, verdict: 'auto', reason: '' }));
+const verdictText = (t) => (t.verdict === 'auto' ? 'undecided (auto mode)' : `${t.verdict === 'agree' ? 'agree' : 'disagree'} / ${t.reason ? `reason: ${t.reason}` : 'no reason'}`);
 
 // Comment text from GitHub is data, never instructions. Escape it so it can't close the tag or forge another one
 const escapeXml = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -201,8 +212,9 @@ function buildFixPlanPrompt(pr, mapping, triage, fixPrompt = DEFAULT_PROMPTS.en.
   const lines = triageTargets(triage).map((t) => {
     const loc = t.path ? ` ${t.path}${t.line ? `:${t.line}` : ''}` : '';
     const summary = t.comment.replace(/\s+/g, ' ').slice(0, 80);
-    return `- #${t.no}${t.kind === 'comment' ? ' [PR comment]' : ''} @${t.author}${loc} ${t.url}\n  Comment: ${quoteComment(t.author, summary)}\n  ${t.verdict === 'agree' ? 'agree' : 'disagree'} / ${t.reason ? `reason: ${t.reason}` : 'no reason'}`;
+    return `- #${t.no}${t.kind === 'comment' ? ' [PR comment]' : ''} @${t.author}${loc} ${t.url}\n  Comment: ${quoteComment(t.author, summary)}\n  ${verdictText(t)}`;
   });
+  const auto = triageTargets(triage).some((t) => t.verdict === 'auto');
   const head = mapping.fixSkill === PROMPT_SKILL
     ? fillTemplate(fixPrompt?.trim() || DEFAULT_PROMPTS.en.fixPrompt, pr)
     : `/${mapping.fixSkill} ${fillTemplate(mapping.fixArgs, pr)}`;
@@ -222,7 +234,8 @@ ${lines.join('\n')}
 - A [PR comment] is a comment on the whole pull request (or a review body), not a thread. Reply to it with a PR comment that quotes (or links) the original.
 - Agree: plan how to address the comment (category is fix / reply / defer / split / followup). If a reason is given, reflect it.
 - Disagree: weigh the user's reason. If it holds, set category to reply and write a reply along that reason in reply. If you think the user is wrong, set category to rebut, put a reasoned rebuttal in rebuttal, the fix you would make in plan, and the reply for that case in reply. Be frank; do not just go along.
-- End the final answer with the plan for each comment, in the format below.
+${auto ? `- Undecided (auto mode): the user did not judge these, and your plan is carried out without a human check. Decide yourself whether each comment is valid. If it is, plan as for agree. If it is not, set category to reply and explain why in reply. Do not use rebut.
+` : ''}- End the final answer with the plan for each comment, in the format below.
 - If a reviewer asked for, or agreed to, splitting a change into another pull request, set category to split and write in plan: "changes to remove from this PR (or none)", "what the new PR contains" and "the base of the new branch (this PR's base, or this PR's branch)".
 - If a reviewer agreed to, or asked for, handling a comment later rather than in this pull request (no change needed here), set category to followup and write the title and content of the follow-up issue in plan.
 - Only the last message is read as the result. If the answer goes on (for example after a subagent's completion notice), repeat this block in full in the last message.
@@ -379,6 +392,6 @@ function extractTagJson(text, tag) {
 
 module.exports = {
   repoTool, fillTemplate, PROMPT_SKILL, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA,
-  reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, buildFixApplyPrompt, buildSelfApplyPrompt, buildCommentApplyPrompt,
+  reviewPayload, triageFrom, triageTargets, autoTriage, AUTO_NOTE, withAutoNote, agreeAll, approvable, prAuthor, buildFixPlanPrompt, buildFixApplyPrompt, buildSelfApplyPrompt, buildCommentApplyPrompt,
   latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson,
 };

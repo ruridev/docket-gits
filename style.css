@@ -102,6 +102,16 @@
   .chip.merged { border-color: var(--merged); color: var(--merged); }
   .chip.err { border-color: var(--danger); color: var(--danger); }
   .chip.off { border-color: var(--warn); color: var(--warn); }
+  .chip.auto { border-color: var(--accent); color: var(--accent); }
+  .chip.hold { border-color: var(--warn); color: var(--warn); cursor: help; }
+  .auto-chip { font-size: 12px; border-radius: 10px; padding: 1px 10px; border: 1px solid var(--accent); color: var(--accent); background: var(--chip); white-space: nowrap; }
+  #auto-side { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
+  #auto-side .auto-row { display: flex; align-items: center; gap: 6px; cursor: pointer; overflow: hidden; }
+  #auto-side .auto-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #auto-side input { width: auto; margin: 0; }
+  #auto-side button { align-self: flex-start; font-size: 12px; padding: 2px 10px; }
+  #auto-side .auto-help { margin: 0; font-size: 11px; }
+  #auto-sec:not(.on) .auto-dot { display: none; }
   .pending-dot { display: inline-block; width: 7px; height: 7px; margin-left: 5px; border-radius: 50%; background: var(--danger); vertical-align: middle; cursor: help; position: relative; }
   .pending-dot:hover::after { content: attr(aria-label); position: absolute; top: 12px; right: -4px; z-index: 10; padding: 3px 8px; border-radius: 4px; background: var(--text); color: var(--panel); font-size: 12px; font-weight: normal; white-space: nowrap; }
   .issue { font-size: 12px; display: block; color: var(--muted); }

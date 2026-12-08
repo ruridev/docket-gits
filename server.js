@@ -14,8 +14,9 @@ const { HOME: DOCKET_HOME, REGISTRIES, deniedPaths, workspaceNote, agentArgs, ag
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
 const { startGitHubProxy } = require('./github-proxy');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
-const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson } = require('./prompts');
-const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine } = require('./board');
+const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
+const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
+const { autoStep } = require('./auto');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 
@@ -404,6 +405,7 @@ async function fetchFromGitHub() {
   state.lastFetchedAt = Date.now();
   state.fetchError = partialError;
   saveState();
+  runAuto();
 }
 
 // ---------- GitHub Projects ----------
@@ -1258,6 +1260,7 @@ function pump() {
     job.run().catch((e) => console.error(e)).finally(() => {
       running--;
       busyRepos.delete(job.repo);
+      runAuto();
       pump();
     });
   }
@@ -1365,7 +1368,7 @@ function cancelRun(key, status) {
 }
 
 // An AI run with no tools writes the text; docket-gits posts it with the user's gh login
-function enqueuePost(key, decisions, approve, humanRead, note = '') {
+function enqueuePost(key, decisions, approve, humanRead, note = '', auto = false) {
   const entry = state.prs[key];
   updateEntry(key, { status: 'posting', error: null, decisions, approve, humanRead });
   queue.push({ key, run: async () => {
@@ -1379,7 +1382,7 @@ function enqueuePost(key, decisions, approve, humanRead, note = '') {
       text = res.ok && res.structured && typeof res.structured === 'object' ? res.structured : null;
       if (!text) return finishPost(key, { ...res, error: res.error || E('postTextMissing') });
     }
-    const review = reviewPayload(items, decisions, text, { approve, humanRead });
+    const review = reviewPayload(items, decisions, text, { approve, humanRead, auto });
     try {
       finishPost(key, { ...res, posted: true, url: review ? await postReview(entry.pr, review, entry.reviewedAt || 0) : null });
     } catch (e) {
@@ -1513,6 +1516,89 @@ function enqueueApply(key, decisions, comment = '') {
 }
 
 
+// ---------- Auto mode ----------
+
+// Auto mode works only while the board is open, so the user always knows it runs. A card it can't finish waits
+// on the board like any other. state.auto: { [repo]: { since } } (kept out of the settings, so saving them never turns it on or off)
+const autoSince = (repo) => (viewing(Date.now()) ? state.auto?.[repo]?.since || null : null);
+let autoBusy = false;
+function runAuto() {
+  if (autoBusy || !state.auto || Object.keys(state.auto).length === 0) return;
+  autoBusy = true;
+  try {
+    for (const kind of ['prs', 'mine']) {
+      for (const key of Object.keys(state[kind])) {
+        const e = state[kind][key];
+        if (!e?.pr) continue;
+        const step = autoStep(kind, e, autoSince(e.pr.repo));
+        if (!step) {
+          if (e.auto && kind === 'mine' && e.status === 'idle' && !e.selfLoop) updateEntry(key, { auto: false });
+          continue;
+        }
+        doAutoStep(key, e, step);
+      }
+    }
+  } finally {
+    autoBusy = false;
+  }
+}
+
+function doAutoStep(key, e, step) {
+  if (step.hold) return updateEntry(key, { auto: false, autoHold: step.hold, selfLoop: null, ...(e.selfLoop && { selfHandled: e.selfLoop.trigger }) });
+  switch (step.do) {
+    case 'review':
+      updateEntry(key, { auto: true });
+      return enqueueReview(key);
+    case 'post':
+      return enqueuePost(key, step.decisions, step.approve, false, '', true);
+    case 'fix':
+      updateEntry(key, { auto: true, autoHandled: step.handled });
+      return enqueueMine(key, 'fix', step.triage);
+    case 'self':
+      updateEntry(key, { auto: true, selfLoop: { round: step.round, trigger: step.trigger || e.selfLoop.trigger } });
+      return enqueueMine(key, 'self');
+    case 'apply':
+      return enqueueApply(key, step.decisions);
+    case 'publish': {
+      // Mark what auto mode posts, so nobody takes it for a human's decision
+      const result = readJson(resultFile(key), null);
+      if (!result) return updateEntry(key, { auto: false, autoHold: 'failed' });
+      if (!result.autoNoted) {
+        if (result.review) result.review.body = withAutoNote(result.review.body);
+        result.replies = (result.replies || []).map((r) => ({ ...r, body: withAutoNote(r.body) }));
+        writeJson(resultFile(key), { ...result, autoNoted: true });
+      }
+      return enqueuePublish(key);
+    }
+    case 'idle':
+      return updateEntry(key, { status: 'idle', auto: false, findings: null, summary: null, raw: null, sessionId: null });
+    case 'done':
+      return finishSelfReview(key, e, step.cycles);
+  }
+}
+
+// The self-review loop ended with no findings: say so on the pull request, and mark a Draft ready for review
+function finishSelfReview(key, e, cycles) {
+  updateEntry(key, { status: 'publishing', error: null });
+  queue.push({ key, run: async () => {
+    try {
+      await ghRest('POST', `repos/${e.pr.repo}/issues/${e.pr.number}/comments`, { body: selfReviewDone(cycles) });
+      if (e.pr.isDraft) await gh(['pr', 'ready', e.pr.url]);
+      updateEntry(key, { status: 'idle', auto: false, findings: null, summary: null, raw: null, sessionId: null, selfLoop: null, selfHandled: e.selfLoop?.trigger || null });
+    } catch (err) {
+      updateEntry(key, { status: 'planned', auto: false, autoHold: 'failed', selfLoop: null, selfHandled: e.selfLoop?.trigger || null, error: E('publishFailed', { message: lastLine(err.message) }) });
+    }
+  } });
+  pump();
+}
+
+// The user acted on the card by hand: auto mode leaves it alone until the next request or comment
+// (a self-review loop it stops is not started again by the same Self-review comment)
+function takeOver(key) {
+  const e = own(mapOf(key), key);
+  if (e) updateEntry(key, { auto: false, autoHold: null, selfLoop: null, ...(e.selfLoop && { selfHandled: e.selfLoop.trigger }) });
+}
+
 // ---------- Skill candidates ----------
 
 // roots: also include working dirs being edited (unsaved) in settings
@@ -1605,6 +1691,7 @@ function boardPayload() {
     consentVersion: CONSENT_VERSION,
     prs: Object.entries(state.prs).map(([key, e]) => boardEntry(key, e)),
     mine: Object.entries(state.mine).map(([key, e]) => boardEntry(key, e)),
+    auto: state.auto || {},
     config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
@@ -1718,6 +1805,7 @@ async function handle(req, res) {
       refreshFromGitHub().catch((e) => { state.fetchError = e.message; });
     }
     lastViewAt = now;
+    runAuto();
     if (url.searchParams.get('refresh') === '1') {
       try {
         await refreshFromGitHub();
@@ -1811,18 +1899,38 @@ async function handle(req, res) {
     return send(res, 200, { ok: true });
   }
 
+  // Auto mode per repository: { repo, on } turns one on or off, { all: false } turns every one off
+  if (req.method === 'POST' && url.pathname === '/api/auto') {
+    state.auto ||= {};
+    if (body.all === false) state.auto = {};
+    else {
+      const repo = String(body.repo || '');
+      const known = new Set([...Object.keys(config.repos), ...Object.values(state.prs).map((e) => e.pr?.repo), ...Object.values(state.mine).map((e) => e.pr?.repo)]);
+      if (!validRepo(repo) || !known.has(repo)) return send(res, 400, { error: 'invalid repo' });
+      if (body.on === true) {
+        state.auto[repo] = { since: Date.now() };
+        // Look again at cards auto mode left to the user before
+        for (const map of [state.prs, state.mine]) for (const e of Object.values(map)) if (e.pr?.repo === repo) delete e.autoHold;
+      } else delete state.auto[repo];
+    }
+    saveState();
+    runAuto();
+    return send(res, 200, { auto: state.auto });
+  }
   if (req.method === 'POST' && url.pathname === '/api/move') {
     const target = own(mapOf(String(body.key)), body.key);
     if (!target) return send(res, 404, { error: 'not found' });
     if (!MOVE_LANES[body.key.startsWith('mine:') ? 'mine' : 'prs'].includes(body.lane)) return send(res, 400, { error: 'invalid lane' });
     if (RUNNING.includes(target.status)) return send(res, 409, { error: E('running') });
-    updateEntry(body.key, { manual: { lane: body.lane, ...laneSnapshot(target) } });
+    takeOver(body.key);
+    updateEntry(body.key, { manual: { lane: body.lane, ...laneSnapshot(mapOf(body.key)[body.key]) } });
     return send(res, 200, { ok: true });
   }
 
   if (req.method === 'POST' && url.pathname.startsWith('/api/mine/')) {
-    const mine = own(state.mine, body.key);
-    if (!mine) return send(res, 404, { error: 'not found' });
+    if (!own(state.mine, body.key)) return send(res, 404, { error: 'not found' });
+    takeOver(body.key);
+    const mine = state.mine[body.key];
     if (url.pathname === '/api/mine/run') {
       const skill = repoTool(config.repos[mine.pr.repo])[body.mode === 'self' ? 'selfSkill' : 'fixSkill'];
       if (!['self', 'fix'].includes(body.mode) || !skill) return send(res, 400, { error: E('skillMissing', { repo: mine.pr.repo }) });
@@ -1879,8 +1987,9 @@ async function handle(req, res) {
     return send(res, 404, { error: 'not found' });
   }
 
-  const entry = own(state.prs, body.key);
-  if (req.method !== 'POST' || !entry) return send(res, 404, { error: 'not found' });
+  if (req.method !== 'POST' || !own(state.prs, body.key)) return send(res, 404, { error: 'not found' });
+  takeOver(body.key);
+  const entry = state.prs[body.key];
 
   if (url.pathname === '/api/review') {
     if (!repoTool(config.repos[entry.pr.repo]).skill) return send(res, 400, { error: E('skillMissing', { repo: entry.pr.repo }) });

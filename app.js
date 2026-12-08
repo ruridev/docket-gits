@@ -230,6 +230,7 @@ function render() {
   $('#home').hidden = !home;
   if (about && !$('#about').innerHTML) renderAbout(); // Changing the language reloads the page, so draw this only once
   if (home) renderHome();
+  renderAuto(Object.keys(board.config.repos || {}));
   if (page || home || plan) return;
   const hidden = hiddenOf('repos', view());
   const hiddenAuthors = mine ? [] : hiddenOf('authors', view());
@@ -565,6 +566,8 @@ function cardShell(e, action, attrs, showError) {
       ${pr.state === 'MERGED' ? `<span class="chip merged" title="${esc(new Date(pr.mergedAt).toLocaleString(lang))}">Merged</span>` : ''}
       ${e.active === false ? `<span class="chip off">${tr('requestRemoved')}</span>` : ''}
       ${e.error ? `<span class="chip err" title="${esc(errText(e.error))}">${tr('error')}</span>` : ''}
+      ${e.auto ? `<span class="chip auto" title="${esc(tr('auto.card.title'))}">${e.selfLoop ? tr('auto.card.self', { n: e.selfLoop.round }) : tr('auto.card')}</span>` : ''}
+      ${e.autoHold ? `<span class="chip hold" title="${esc(tr(`auto.hold.${e.autoHold}`))}">${tr('auto.hold')}</span>` : ''}
       ${pr.labels.map((l) => `<span class="chip label" style="border-color:#${esc(l.color)}">${esc(l.name)}</span>`).join('')}
     </div>
     ${stackHtml(pr)}
@@ -579,6 +582,37 @@ function cardShell(e, action, attrs, showError) {
     <div class="actions">${action}</div>
   </article>`;
 }
+
+// ---------- Auto mode ----------
+
+// Per repository switches in the sidebar, and a header chip while any is on, so the user always sees it
+function renderAuto(order) {
+  const on = board.auto || {};
+  const repos = [...new Set([...order, ...board.prs.map((p) => p.pr.repo), ...board.mine.map((p) => p.pr.repo)])].sort((a, b) => (order.indexOf(a) + 1 || 1e9) - (order.indexOf(b) + 1 || 1e9));
+  const count = Object.keys(on).length;
+  $('#auto-side').innerHTML = `${repos.map((r) => `<label class="auto-row" title="${esc(r)}"><input type="checkbox" data-auto-repo="${esc(r)}"${on[r] ? ' checked' : ''}><span>${esc(r.split('/')[1])}</span></label>`).join('') || `<span class="muted">—</span>`}
+    ${count ? `<button data-auto-off>${tr('auto.allOff')}</button>` : ''}
+    <p class="muted auto-help">${tr('auto.help')}</p>`;
+  $('#auto-sec').classList.toggle('on', count > 0);
+  $('#auto-chip').hidden = count === 0;
+  $('#auto-chip').textContent = tr('auto.chip', { n: count });
+  $('#auto-chip').title = Object.keys(on).join('\n');
+}
+async function setAuto(body) {
+  try {
+    board.auto = (await api('/api/auto', { method: 'POST', body })).auto;
+    render();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+document.addEventListener('change', (ev) => {
+  const repo = ev.target.dataset?.autoRepo;
+  if (repo) setAuto({ repo, on: ev.target.checked });
+});
+document.addEventListener('click', (ev) => {
+  if (ev.target.closest('[data-auto-off]')) setAuto({ all: false });
+});
 
 // ---------- Decision dialog ----------
 

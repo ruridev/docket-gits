@@ -36,6 +36,7 @@ const PR_FRAGMENT = `fragment pr on PullRequest {
       id number title url isDraft state mergedAt createdAt updatedAt baseRefName headRefName
       repository { nameWithOwner }
       author { login avatarUrl }
+      authorAssociation
       milestone { title }
       labels(first: 10) { nodes { name color } }
       closingIssuesReferences(first: 5) { nodes { number title url repository { nameWithOwner } } }
@@ -52,10 +53,10 @@ const DETAIL_FIELDS = {
   merged: '...pr',
   mine: `...pr
     reviewThreads(last: 100) { nodes { isResolved path line
-      root: comments(first: 1) { nodes { author { login } body url } }
-      comments(last: 1) { nodes { author { login } body url createdAt } } } }
-    comments(last: 50) { nodes { author { login } body url createdAt } }
-    reviews(last: 50) { nodes { author { login } body url submittedAt } }`,
+      root: comments(first: 1) { nodes { author { login } authorAssociation body url } }
+      comments(last: 1) { nodes { author { login } authorAssociation body url createdAt } } } }
+    comments(last: 50) { nodes { author { login } authorAssociation body url createdAt } }
+    reviews(last: 50) { nodes { author { login } authorAssociation body url submittedAt } }`,
   reviewed: `...pr
     reviewThreads(last: 100) { nodes { isResolved
       root: comments(first: 1) { nodes { author { login } } }
@@ -120,6 +121,8 @@ function normalizePr(node) {
     base: node.baseRefName,
     head: node.headRefName,
     author: node.author,
+    // OWNER / MEMBER / COLLABORATOR, or someone from outside the repository (auto mode leaves those to the user)
+    association: node.authorAssociation || null,
     labels: node.labels.nodes,
     issues: node.closingIssuesReferences.nodes.map((i) => ({ ...i, repo: i.repository.nameWithOwner })),
     reviews: node.latestReviews.nodes.map((r) => ({ state: r.state, login: r.author?.login, avatarUrl: r.author?.avatarUrl })),
@@ -149,7 +152,7 @@ function mergeBoard(prs, fetched, now, reviewed = [], login = null, keepMs = DON
     let entry = prs[key];
     if (!entry || (entry.status === 'commented' && !entry.skipped && now - (entry.commentedAt || 0) > RE_REQUEST_GRACE_MS)) {
       // Keep the PR's cumulative usage across re-requests
-      entry = { status: 'requested', ...(entry?.usage && { usage: entry.usage }) };
+      entry = { status: 'requested', requestedAt: now, ...(entry?.usage && { usage: entry.usage }) };
     }
     next[key] = { ...entry, pr: normalizePr(node), active: true };
   }
@@ -161,7 +164,7 @@ function mergeBoard(prs, fetched, now, reviewed = [], login = null, keepMs = DON
     if (entry.status === 'commented' && !entry.skipped && node) {
       const { waiting, answered } = myThreadCounts(node, login);
       if (waiting > 0 && !entry.awaitingAuthor) entry = { ...entry, awaitingAuthor: true };
-      if (waiting === 0 && (entry.awaitingAuthor || (!entry.reopened && answered > 0))) entry = { status: 'requested', reopened: true, ...(entry.usage && { usage: entry.usage }) };
+      if (waiting === 0 && (entry.awaitingAuthor || (!entry.reopened && answered > 0))) entry = { status: 'requested', reopened: true, requestedAt: now, ...(entry.usage && { usage: entry.usage }) };
     }
     // Drop untouched PRs whose request was removed (moved-back PRs stay while open); keep in-progress and done ones
     if (entry.status === 'requested' && !(entry.reopened && node)) continue;
@@ -196,6 +199,7 @@ function pendingThreads(node, login, appliedAt = 0) {
         line: t.line ?? null,
         comment: root?.body || '',
         lastUrl: last?.url || null,
+        trusted: isTrusted(root?.authorAssociation) && isTrusted(last?.authorAssociation ?? root?.authorAssociation),
         ...(last && last.url !== root?.url && { latest: { author: last.author?.login || null, body: last.body || '' } }),
       };
     });
@@ -210,11 +214,35 @@ function pendingComments(node, login) {
   const reviews = (node.reviews?.nodes || []).map((r) => ({ ...r, at: r.submittedAt, mine: false })).filter((r) => r.at && r.body?.trim());
   const myLatest = reviews.filter((r) => r.author?.login === login).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
   const all = [...comments, ...reviews.filter((r) => r.author?.login !== login || r === myLatest)].filter((c) => c.at && c.body?.trim());
-  const lastMine = all.filter((c) => c.mine).map((c) => c.at).sort().at(-1) || '';
+  // The self-review trigger and its Done comment answer nobody, so they don't count as my reply
+  const lastMine = all.filter((c) => c.mine && !isSelfReviewMarker(c.body)).map((c) => c.at).sort().at(-1) || '';
   return all
     .filter((c) => !c.mine && c.at > lastMine)
     .sort((a, b) => a.at.localeCompare(b.at))
-    .map((c) => ({ kind: 'comment', author: c.author?.login || null, url: c.url, path: null, line: null, comment: c.body, lastUrl: c.url }));
+    .map((c) => ({ kind: 'comment', author: c.author?.login || null, url: c.url, path: null, line: null, comment: c.body, lastUrl: c.url, trusted: isTrusted(c.authorAssociation) }));
+}
+
+// People who can push to the repository. Anyone else (and bots) may plant instructions for the AI, so auto mode
+// leaves their pull requests and comments to the user
+const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const isTrusted = (association) => TRUSTED.has(association);
+
+// The author writes SELF_REVIEW on their own pull request to start the auto self-review; docket-gits answers with
+// SELF_REVIEW_DONE when it ends with no findings. Case-sensitive, surrounding whitespace ignored
+const SELF_REVIEW = 'Self-review';
+const SELF_REVIEW_DONE = 'Self-review Done!';
+const isSelfReviewMarker = (body) => {
+  const text = String(body ?? '').trim();
+  return text === SELF_REVIEW || text.startsWith(SELF_REVIEW_DONE);
+};
+const selfReviewDone = (cycles) => `${SELF_REVIEW_DONE} (${cycles} ${cycles === 1 ? 'cycle' : 'cycles'})`;
+
+// The author's latest SELF_REVIEW comment written after their last SELF_REVIEW_DONE, or null
+function selfReviewTrigger(node, login) {
+  const mine = (node.comments?.nodes || []).filter((c) => c.author?.login === login && c.createdAt).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const done = mine.filter((c) => String(c.body ?? '').trim().startsWith(SELF_REVIEW_DONE)).at(-1)?.createdAt || '';
+  const last = mine.filter((c) => String(c.body ?? '').trim() === SELF_REVIEW && c.createdAt > done).at(-1);
+  return last ? { url: last.url, at: Date.parse(last.createdAt) } : null;
 }
 
 // Skipped comments are remembered with their last comment at that time. A new comment changes the key and shows it again
@@ -236,7 +264,7 @@ function mergeMine(mine, fetched, login) {
     const skipped = all.map(skipKey).filter((k) => prev.has(k));
     const threads = all.filter((t) => !prev.has(skipKey(t))).map((t, i) => ({ ...t, no: i + 1 }));
     const pending = threads.filter((t) => t.kind !== 'comment').length;
-    next[key] = { status: 'idle', ...mine[key], pr: normalizePr(node), pending, threads, skipped };
+    next[key] = { status: 'idle', ...mine[key], pr: normalizePr(node), pending, threads, skipped, selfTrigger: selfReviewTrigger(node, login) };
   }
   for (const [key, entry] of Object.entries(mine)) {
     if (!next[key] && ['queued', 'running', 'applying', 'ready', 'publishing'].includes(entry.status)) next[key] = entry;
@@ -247,4 +275,5 @@ function mergeMine(mine, fetched, login) {
 module.exports = {
   RE_REQUEST_GRACE_MS, doneKeepMs, DONE_KEEP_MS, SEARCH_MAX, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries,
   authorKey, filterByAuthors, normalizePr, mergeBoard, pendingThreads, pendingComments, skipKey, mergeMine,
+  isTrusted, SELF_REVIEW, SELF_REVIEW_DONE, isSelfReviewMarker, selfReviewDone, selfReviewTrigger,
 };

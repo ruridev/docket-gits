@@ -330,7 +330,7 @@ test('pendingThreads: keeps the first comment and, if replies follow, the latest
     { isResolved: false, path: null, line: null, root: { nodes: [c('amy', 'なぜ?', 'u2')] }, comments: { nodes: [c('amy', '再度確認を', 'u3')] } },
   ] } };
   const [a, b] = pendingThreads(n, 'me');
-  assert.deepEqual(a, { no: 1, author: 'bob', url: 'u1', path: 'a.rb', line: 3, comment: '直して', lastUrl: 'u1' });
+  assert.deepEqual(a, { no: 1, author: 'bob', url: 'u1', path: 'a.rb', line: 3, comment: '直して', lastUrl: 'u1', trusted: false });
   assert.equal(b.no, 2);
   assert.deepEqual(b.latest, { author: 'amy', body: '再度確認を' });
 });
@@ -382,8 +382,8 @@ test('pendingComments: returns non-empty comments by others and review bodies af
     reviews: { nodes: [r('bob', '全体的に…', 'r1', '2026-01-03T00:00:00Z'), r('bob', '', 'r2', '2026-01-05T00:00:00Z'), r('bob', '下書き', 'r3', null)] },
   };
   assert.deepEqual(pendingComments(n, 'me'), [
-    { kind: 'comment', author: 'bob', url: 'r1', path: null, line: null, comment: '全体的に…', lastUrl: 'r1' },
-    { kind: 'comment', author: 'amy', url: 'c3', path: null, line: null, comment: '新しい', lastUrl: 'c3' },
+    { kind: 'comment', author: 'bob', url: 'r1', path: null, line: null, comment: '全体的に…', lastUrl: 'r1', trusted: false },
+    { kind: 'comment', author: 'amy', url: 'c3', path: null, line: null, comment: '新しい', lastUrl: 'c3', trusted: false },
   ]);
   assert.deepEqual(pendingComments({}, 'me'), []);
 });
@@ -806,7 +806,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'setup-proxy.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'setup-proxy.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {

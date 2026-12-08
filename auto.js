@@ -1,0 +1,53 @@
+'use strict';
+
+// Auto mode: for a repository the user turned it on for, the AI takes the decisions the user would make on the board.
+// autoStep only says what to do next with one card; server.js does it. Pure functions
+
+const { skipKey, isTrusted } = require('./board');
+const { autoTriage, agreeAll, approvable } = require('./prompts');
+
+// A self-review loop stops here when the review still has findings
+const SELF_REVIEW_MAX = 5;
+
+// Why auto mode left a card to the user (shown on the card)
+const HOLD = { external: 'external', risky: 'risky', limit: 'limit', failed: 'failed' };
+
+// One card's next auto step, or null. kind: 'prs' (review requests) or 'mine' (my pull requests).
+// since: when auto mode was turned on for the card's repository. Only requests and triggers after it count
+function autoStep(kind, e, since) {
+  if (!since || e.autoHold) return null;
+  if (e.auto && e.error) return { hold: HOLD.failed };
+  if (kind === 'prs') {
+    if (e.status === 'requested' && e.active !== false && !e.error && !e.manual && (e.requestedAt || 0) >= since) {
+      return isTrusted(e.pr?.association) ? { do: 'review' } : { hold: HOLD.external };
+    }
+    if (e.auto && e.status === 'reviewed' && Array.isArray(e.findings)) {
+      return { do: 'post', decisions: agreeAll(e.findings), approve: approvable(e.findings) };
+    }
+    return null;
+  }
+  if (e.status === 'idle' && !e.error) {
+    // Comments first; a self-review loop goes on once they are answered
+    const handled = new Set(e.autoHandled || []);
+    const fresh = (e.threads || []).filter((t) => !handled.has(skipKey(t)));
+    if (fresh.length) return fresh.every((t) => t.trusted) ? { do: 'fix', triage: autoTriage(e.threads), handled: e.threads.map(skipKey) } : { hold: HOLD.external };
+    if (e.selfLoop) return { do: 'self', round: e.selfLoop.round + 1 };
+    const t = e.selfTrigger;
+    if (t && t.at >= since && t.url !== e.selfHandled) return { do: 'self', round: 1, trigger: t.url };
+    return null;
+  }
+  if (!e.auto) return null;
+  if (e.status === 'planned' && Array.isArray(e.findings)) {
+    if (e.mode === 'self') {
+      const round = e.selfLoop?.round || 1;
+      if (e.findings.length === 0) return { do: 'done', cycles: round };
+      if (round >= SELF_REVIEW_MAX) return { hold: HOLD.limit };
+    }
+    if (e.mode !== 'self' && e.findings.length === 0) return { do: 'idle' };
+    return { do: 'apply', decisions: agreeAll(e.findings) };
+  }
+  if (e.status === 'ready') return e.result?.risky?.length ? { hold: HOLD.risky } : { do: 'publish' };
+  return null;
+}
+
+module.exports = { autoStep, SELF_REVIEW_MAX, HOLD };

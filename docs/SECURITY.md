@@ -53,6 +53,14 @@ So configure only repositories you trust, turn registries on only where everyone
 - The agent's commits are code you push to your repository: read the diff. Changes to CI or repository settings and executable files are flagged and need an extra confirmation, because they run with the repository's secrets once pushed. Protect your default branches.
 - A fix run starts a new session that gets only the plan you approved (or, with **Follow PR comments**, your own last comment, which docket-gits fetches by your login) and the code. The plan was written by an AI that read the comments, so read it before you approve it. A post is written by a run with no tools that sees only the findings and your decisions.
 
+## Auto mode
+
+Auto mode takes away the human check before posting and pushing, for the repositories you turn it on for. Runs keep the same sandbox and gatekeeper, and docket-gits still does the posting, but nobody reads the findings, plans or diffs first. So:
+
+- It skips pull requests and comments by anyone outside the repository (`authorAssociation` other than `OWNER`, `MEMBER` or `COLLABORATOR`, bots included), and changes to CI or repository settings or executable files. A collaborator's account that is taken over can still steer it.
+- What the AI hands back is pushed and posted with your `gh` login, approvals included. Turn it on only for repositories where you accept that, and protect your default branches.
+- It runs only while the board is open, so it never works without you knowing.
+
 ## Claude Code's sandbox
 
 - Bash commands run in [Claude Code's sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing). A run can't read credential stores (`~/.ssh`, `~/.config/gh`, the macOS keychain, `~/.aws`, `~/.netrc`, `~/.npmrc`, `~/.gitconfig` (runs get a copy with only your name and email), ...) or docket-gits' `data/`.
