@@ -81,14 +81,14 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 
 A run can't read any credential file, so it can't install from a registry you sign in to. A setup command fills that gap for npm registries only: docket-gits adds the tokens from your `~/.npmrc` (or the npmrc set for the workspace, whose tokens no other workspace gets) for it. Give the repository a setup command under **Settings → Agent settings → Claude settings** (for example `pnpm install --frozen-lockfile --ignore-scripts --ignore-pnpmfile`): docket-gits runs it in the worktree before each run, and the run starts with the dependencies in place. If it fails, the run stops with its output.
 
-What it installs and how is up to the pull request (the lockfile, `.npmrc`, install code) and to files earlier runs left in the worktree, so the command runs in a sandbox of its own (`sandbox-exec` on macOS, `bubblewrap` on Linux and WSL2):
+What it installs and how is up to the pull request (the lockfile, `.npmrc`, install code) and to files earlier runs left in the worktree, so the command runs in a sandbox of its own (`sandbox-exec` on macOS, `bubblewrap` on Linux):
 
 - It can't read credentials (`~/.npmrc` included) or docket-gits' data, can't open apps or send Apple events (macOS), can't see or signal other processes, and writes only the worktree, the package cache and its own temp folder.
 - It reaches the network only through docket-gits: the registries in your `~/.npmrc` (or the npm registry when it names none) and GitHub's download hosts (`codeload.github.com`, `*.githubusercontent.com`). The other package registries and the hosts you allow for runs are reachable only for repositories whose runs may reach registries.
 - docket-gits ends TLS with a certificate authority of its own (made in `data/`, trusted only by the setup command through `NODE_EXTRA_CA_CERTS`), for every host. Only reads (GET and HEAD, without a body) go through, with your token added for the registry it belongs to, so the command never holds the token and can upload nothing anywhere.
 - The command gets your `~/.npmrc` without its tokens, the env vars of runs (not the server's), and a proxy address that works only while it runs. Credentials other than `~/.npmrc` tokens (SSH keys for `git+ssh` dependencies, `~/.bundle/config`, ...) are not available to it.
 - On Linux the sandbox has a network of its own with nothing in it but its loopback; docket-gits carries only the proxy's port into it (over a Unix socket, `jail-bridge.js`).
-- Without that sandbox (no `bubblewrap`, user namespaces turned off, native Windows) the setup command is not run, and the run goes on without it.
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows outside Docker) the setup command is not run, and the run goes on without it.
 
 Downloads alone can still leak data slowly, since which packages are fetched can be seen in public download counts. A command that runs the pull request's code (install scripts, a `Gemfile`, a `yarnPath`, `pip install -e`) could use that to send out files your user can read. So give the setup command flags that run nothing from the pull request:
 
@@ -101,22 +101,22 @@ Count any other command (yarn, bundler, pip, ...) as running the pull request's 
 
 ## The browser for Playwright
 
-**Give AI runs a browser for Playwright** (off by default) starts Chromium outside Claude Code's sandbox, since it can't start inside. docket-gits puts the browser and its Playwright server in a sandbox of their own (`sandbox-exec` on macOS, `bubblewrap` on Linux and WSL2) instead:
+**Give AI runs a browser for Playwright** (off by default) starts Chromium outside Claude Code's sandbox, since it can't start inside. docket-gits puts the browser and its Playwright server in a sandbox of their own (`sandbox-exec` on macOS, `bubblewrap` on Linux) instead:
 
 - They can't read what a run can't (credentials, docket-gits' data), write only their temp folder, can't open apps or send Apple events (macOS), and can't see or signal other processes.
 - They reach only loopback. Page traffic goes through a proxy that lets through only hosts resolving to loopback, loopback addresses included. On Linux that proxy's port is the only way out of the sandbox's own network, and docket-gits reaches the Playwright server through a Unix socket.
 - Chromium's own sandbox is off there; this outer sandbox is the fence.
-- Without that sandbox (no `bubblewrap`, user namespaces turned off, native Windows) there is no browser, and runs are told so.
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows outside Docker) there is no browser, and runs are told so.
 
 ## Hermes Agent
 
-A workspace can run its AI work with [Hermes Agent](https://github.com/NousResearch/hermes-agent) instead of Claude Code, and that is the only way docket-gits uses a local model. Hermes has no sandbox of its own that docket-gits can rely on, so the whole Hermes process runs inside docket-gits' (`sandbox-exec` on macOS, `bubblewrap` on Linux and WSL2), the same one as the setup command:
+A workspace can run its AI work with [Hermes Agent](https://github.com/NousResearch/hermes-agent) instead of Claude Code, and that is the only way docket-gits uses a local model. Hermes has no sandbox of its own that docket-gits can rely on, so the whole Hermes process runs inside docket-gits' (`sandbox-exec` on macOS, `bubblewrap` on Linux), the same one as the setup command:
 
-- Each run gets a fresh home and Hermes home (0700, no `.env`, so no keys; Hermes' gateway starts inside the sandbox and ends with it), removed afterwards. The run's record (its events, one jsonl file per run, see [Claude Code or Hermes Agent](usage.md#claude-code-or-hermes-agent)) is written outside it by docket-gits, where the run can't read it. `--ignore-user-config` and `--ignore-rules` keep your Hermes settings, rules, memory and skills out.
+- Each run gets a fresh home and Hermes home (0700, no `.env`, so no keys; Hermes' gateway starts inside the sandbox and ends with it), removed afterwards. The run's record (its events, one jsonl file per run, see [Claude Code or Hermes Agent](usage.md#claude-code-or-hermes-agent)) is written outside it by docket-gits, where the run can't read it. `--ignore-user-config` and `--ignore-rules` keep your Hermes settings, rules, memory and other skills out.
 - It can't read what a Claude run can't (credentials, docket-gits' data, other workspaces' folders) nor your own Hermes folder (`~/.hermes`, `HERMES_HOME`, `%LOCALAPPDATA%\hermes`, or the **Hermes home** set for the workspace). It writes only its home, plus the worktree and what a commit needs in the clone for runs that change code or run tests.
 - Its network is the model server's port on this PC, and nothing else: no GitHub (it reads the pull request from git), no registries, no other local ports. The model server address must be on this PC.
 - A skill set for the repository is looked up in your Hermes skills folder (`skills` in your Hermes home), not in Claude's, and only that skill is copied into the run's Hermes home, where it can't be changed. Nothing else in your Hermes home is read: not its `.env`, `auth.json`, settings or memory.
-- Without that sandbox (Windows itself), Hermes is not run at all.
+- Without that sandbox (Windows outside Docker), Hermes is not run at all.
 - What it hands back goes through the same checks as Claude's: nothing is posted or pushed until you check it, and auto mode keeps its limits.
 
 ## The server and your data

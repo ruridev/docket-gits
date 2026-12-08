@@ -19,7 +19,7 @@ Everything runs on your machine. There are no dependencies to install, and state
 
 ## Getting started
 
-Needs Node.js 22+, macOS or Linux (on Windows, WSL2), and a logged-in [GitHub CLI](https://cli.github.com/) and [Claude Code](https://claude.com/claude-code).
+Needs Node.js 22+, macOS or Linux (on Windows, Docker), and a logged-in [GitHub CLI](https://cli.github.com/) and [Claude Code](https://claude.com/claude-code).
 
 ```bash
 git clone https://github.com/ruridev/docket-gits.git
