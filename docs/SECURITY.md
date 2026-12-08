@@ -113,9 +113,9 @@ Count any other command (yarn, bundler, pip, ...) as running the pull request's 
 A workspace can run its AI work with [Hermes Agent](https://github.com/NousResearch/hermes-agent) instead of Claude Code, and that is the only way docket-gits uses a local model. Hermes has no sandbox of its own that docket-gits can rely on, so the whole Hermes process runs inside docket-gits' (`sandbox-exec` on macOS, `bubblewrap` on Linux and WSL2), the same one as the setup command:
 
 - Each run gets a fresh home and Hermes home (0700, no `.env`, so no keys; Hermes' gateway starts inside the sandbox and ends with it), removed afterwards. `--ignore-user-config` and `--ignore-rules` keep your Hermes settings, rules, memory and skills out.
-- It can't read what a Claude run can't (credentials, docket-gits' data, other workspaces' folders) nor your own Hermes folder (`~/.hermes`, `HERMES_HOME`). It writes only its home, plus the worktree and what a commit needs in the clone for runs that change code or run tests.
+- It can't read what a Claude run can't (credentials, docket-gits' data, other workspaces' folders) nor your own Hermes folder (`~/.hermes`, `HERMES_HOME`, `%LOCALAPPDATA%\hermes`, or the **Hermes home** set for the workspace). It writes only its home, plus the worktree and what a commit needs in the clone for runs that change code or run tests.
 - Its network is the model server's port on this PC, and nothing else: no GitHub (it reads the pull request from git), no registries, no other local ports. The model server address must be on this PC.
-- A skill set for the repository is copied into the run's Hermes home and can't be changed there.
+- A skill set for the repository is looked up in your Hermes skills folder (`skills` in your Hermes home), not in Claude's, and only that skill is copied into the run's Hermes home, where it can't be changed. Nothing else in your Hermes home is read: not its `.env`, `auth.json`, settings or memory.
 - Without that sandbox (Windows itself), Hermes is not run at all.
 - What it hands back goes through the same checks as Claude's: nothing is posted or pushed until you check it, and auto mode keeps its limits.
 

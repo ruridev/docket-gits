@@ -6,7 +6,8 @@
 // fenced as a whole with jail.js, and where there is no OS sandbox (native Windows) Hermes is not run at all:
 //   - a fresh HOME and Hermes home per run (0700, no .env: no keys, and no gateway left from another run; Hermes'
 //     gateway starts inside the sandbox and ends with it), removed afterwards;
-//   - a skill the run calls (/<skill> ...) is copied into that home, read-only; -s is refused one-shot;
+//   - a skill the run calls (/<skill> ...) is found in the user's Hermes skills folder (<Hermes home>/skills) and only
+//     it is copied into that home, read-only; -s is refused one-shot. Nothing else of the user's Hermes home is read;
 //   - the network is the model server's port and nothing else (so no GitHub: runs read the pull request from git);
 //   - the user's own Hermes folder, credentials, docket-gits data and other workspaces can't be read; only the run's
 //     home is writable, plus the worktree (and what a commit needs in the clone) for runs that change code or test;
@@ -21,7 +22,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const jail = require('./jail');
-const { deniedPaths, commitWrites, commitDenies, agentEnv } = require('./workspace');
+const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv } = require('./workspace');
 
 const EFFORTS = ['', 'none', 'low', 'medium', 'high'];
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -31,8 +32,22 @@ const KINDS = {
   read: { tools: 'file,terminal,skills', turns: 40 },
   apply: { tools: 'file,terminal,skills', turns: 60, yolo: true },
 };
-// Where a user's own Hermes keeps its settings, keys and skills: never readable by a run
-const userHermes = (env = process.env) => ['~/.hermes', ...(env.HERMES_HOME ? [path.resolve(env.HERMES_HOME)] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'hermes')] : [])];
+// A path from the settings (absolute or under ~, see denyPath) as an absolute path
+const expandHome = (p, home = os.homedir()) => (p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
+
+// The user's own Hermes home: the one set in the settings (hermesHome), else HERMES_HOME, else ~/.hermes, else on
+// Windows %LOCALAPPDATA%\hermes (the first of the last two that exists; ~/.hermes when neither does)
+function hermesHome(setting = '', env = process.env, home = os.homedir()) {
+  const set = denyPath(setting);
+  if (set) return expandHome(set, home);
+  if (env.HERMES_HOME) return path.resolve(env.HERMES_HOME);
+  const dot = path.join(home, '.hermes');
+  const local = env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'hermes');
+  return !fs.existsSync(dot) && local && fs.existsSync(local) ? local : dot;
+}
+
+// Where a user's own Hermes keeps its settings, keys and skills: never readable by a run (setting: hermesHome)
+const userHermes = (env = process.env, setting = '') => [...new Set(['~/.hermes', ...(env.HERMES_HOME ? [path.resolve(env.HERMES_HOME)] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'hermes')] : []), hermesHome(setting, env)])];
 
 // The model server's base address without a trailing /v1, or null when it is not on this PC
 function localBase(url) {
@@ -106,15 +121,41 @@ function jsonIn(text, keys = []) {
   return fits.at(-1) || all.at(-1) || null;
 }
 
-// The skill a prompt starts with (/name ...), found under .claude/skills of the given folders, or null
-function skillOf(prompt, roots) {
-  const name = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
-  if (!name) return null;
-  for (const root of roots.filter(Boolean)) {
-    const dir = path.join(root, '.claude', 'skills', name);
-    if (fs.existsSync(path.join(dir, 'SKILL.md'))) return { name, dir };
+// Hermes keeps skills in folders by category (skills/<category>/<name>/SKILL.md) or directly (skills/<name>/SKILL.md).
+// Like Hermes, folders starting with . (.archive, .hub, ...) and a skill's own support folders hold no skills.
+// Links are not followed. Calls fn(name, dir) for each skill until it returns true
+const SUPPORT = new Set(['references', 'templates', 'assets', 'scripts']);
+function eachSkill(dir, fn, depth = 4) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
   }
-  return null;
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.') || SUPPORT.has(e.name)) continue;
+    const sub = path.join(dir, e.name);
+    if (fs.existsSync(path.join(sub, 'SKILL.md'))) {
+      if (fn(e.name, sub)) return true;
+    } else if (depth > 1 && eachSkill(sub, fn, depth - 1)) return true;
+  }
+  return false;
+}
+
+// The names of the skills in a Hermes skills folder, sorted
+function listSkills(skillsDir) {
+  const names = new Set();
+  eachSkill(skillsDir, (name) => { names.add(name); });
+  return [...names].sort();
+}
+
+// The skill a prompt starts with (/name ...), found in the Hermes skills folder skillsDir, or null
+function skillOf(prompt, skillsDir) {
+  const name = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
+  if (!name || !skillsDir) return null;
+  let found = null;
+  eachSkill(skillsDir, (n, dir) => n === name && (found = { name, dir }));
+  return found;
 }
 
 // Copies a skill folder without its links (a link could point anywhere), at most 2 MB
@@ -143,14 +184,14 @@ function oneAtATime(fn) {
  * One Hermes run. hermes: the workspace's settings { bin, baseUrl, model, effort }. kind: compose / read / apply.
  * ws: the run's worktree ({ cwd, gitDir, adminDir }, or { cwd } for a folder without code); tests: a read run that may
  * run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON taken from the answer.
- * skillRoots: folders whose .claude/skills hold a skill the prompt calls. logBase: <base>.out / .err get the output.
+ * skillsDir: the user's Hermes skills folder, where a skill the prompt calls is found. logBase: <base>.out / .err get the output.
  * onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
  */
 function runHermes(opts) {
   return oneAtATime(() => runOnce(opts));
 }
 
-function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillRoots = [], dataDir, logBase, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
+function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
   if (!jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux or WSL2). There is none here, so it was not run.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
@@ -162,7 +203,7 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   // Hermes refuses a home that other users can write
   for (const d of [run, ...Object.values(dirs), path.join(run, 'hermes', 'skills')]) fs.chmodSync(d, 0o700);
-  const skill = skillOf(prompt, skillRoots);
+  const skill = skillOf(prompt, skillsDir);
   if (skill) copySkill(skill.dir, path.join(dirs.skills, skill.name));
   const query = path.join(run, 'query.md');
   fs.writeFileSync(query, `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`, { mode: 0o600 });
@@ -174,7 +215,7 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   const [cmd0, args0] = bin.endsWith('.js') ? [process.execPath, [bin, ...args]] : [bin, args];
   const writesWorktree = Boolean(ws?.gitDir) && (kind === 'apply' || tests);
   const [cmd, cmdArgs] = jail.wrap(cmd0, args0, {
-    denyRead: [...deniedPaths(dataDir), ...userHermes()],
+    denyRead: [...deniedPaths(dataDir), ...userHermes(process.env, hermes.home)],
     allowWrite: [dirs.home, dirs.hermes, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
     denyWrite: [path.join(dirs.hermes, 'skills'), ...(writesWorktree ? commitDenies(ws) : [])],
     ports: [portOf(base)],
@@ -218,4 +259,4 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   });
 }
 
-module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, skillOf, userHermes, runHermes };
+module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, listSkills, skillOf, userHermes, runHermes };

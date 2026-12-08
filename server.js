@@ -10,7 +10,7 @@ const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { HOME: DOCKET_HOME, ghEnvNow, REGISTRIES, deniedPaths, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { HOME: DOCKET_HOME, ghEnvNow, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
 const { startGitHubProxy, socketOf, tokenSource } = require('./github-proxy');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
@@ -1156,6 +1156,8 @@ function sanitizeConfig(body) {
   if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
   if ('hermesBin' in out && (/[\r\n]/.test(out.hermesBin) || out.hermesBin.length > 300)) delete out.hermesBin;
   if ('hermesModel' in out && (/[\r\n]/.test(out.hermesModel) || out.hermesModel.length > 200)) delete out.hermesModel;
+  if ('hermesHome' in out && out.hermesHome.trim() && !denyPath(out.hermesHome)) delete out.hermesHome;
+  else if ('hermesHome' in out) out.hermesHome = denyPath(out.hermesHome) || '';
   if ('lanes' in out) {
     const lanes = cleanLanes(out.lanes);
     if (lanes) out.lanes = lanes;
@@ -1275,10 +1277,10 @@ function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readO
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
   return hermes.runHermes({
-    hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort },
+    hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort, home: config.hermesHome },
     kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true,
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
-    skillRoots: [ws.workdir, config.workdir, os.homedir()], dataDir: DATA_DIR, logBase: base,
+    skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills'), dataDir: DATA_DIR, logBase: base,
     onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, hermes: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
   }).then((res) => {
     try {
@@ -2016,6 +2018,12 @@ async function handleWorkspace(req, res, url) {
     }
   }
   if (req.method === 'GET' && url.pathname === '/api/skills') {
+    // Hermes runs take their skills from the user's Hermes skills folder, Claude runs from Claude's. agent and
+    // hermesHome: the values being edited (unsaved) in settings
+    if ((url.searchParams.get('agent') || config.agent) === 'hermes') {
+      const home = url.searchParams.has('hermesHome') ? url.searchParams.get('hermesHome') : config.hermesHome;
+      return send(res, 200, { skills: hermes.listSkills(path.join(hermes.hermesHome(home), 'skills')) });
+    }
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
     return send(res, 200, { skills: listSkills(roots) });
   }

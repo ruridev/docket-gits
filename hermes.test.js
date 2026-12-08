@@ -7,7 +7,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const jail = require('./jail');
-const { localBase, portOf, listModels, jsonIn, skillOf, runHermes, userHermes } = require('./hermes');
+const { localBase, portOf, listModels, jsonIn, hermesHome, listSkills, skillOf, runHermes, userHermes } = require('./hermes');
 const { sanitizeConfig } = require('./server');
 
 test('localBase: only a model server on this PC, without /v1, credentials or a query', () => {
@@ -42,18 +42,54 @@ test('jsonIn: the whole answer, or the last JSON object in it with the keys aske
   assert.equal(jsonIn('no json'), null);
 });
 
-test('skillOf: a run that starts with /skill gets that skill from a working directory, nothing else', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-'));
-  fs.mkdirSync(path.join(dir, '.claude', 'skills', 'be-review'), { recursive: true });
-  fs.writeFileSync(path.join(dir, '.claude', 'skills', 'be-review', 'SKILL.md'), '---\nname: be-review\n---\n');
-  assert.deepEqual(skillOf('/be-review 12\n\n---', ['', dir]), { name: 'be-review', dir: path.join(dir, '.claude', 'skills', 'be-review') });
-  assert.equal(skillOf('/missing 12', [dir]), null);
-  assert.equal(skillOf('Please review', [dir]), null);
-  assert.equal(skillOf('/../../etc 1', [dir]), null);
+// A Hermes skills folder: skills by category and directly, an archived one, one in a skill's support folder, a link
+function hermesSkills(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const skill = (rel) => {
+    fs.mkdirSync(path.join(dir, rel), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel, 'SKILL.md'), `---\nname: ${path.basename(rel)}\n---\n`);
+  };
+  for (const rel of ['software-development/be-review', 'plain', '.archive/old', 'plain/scripts/inner']) skill(rel);
+  // A link is never followed, even to a folder that holds a skill
+  try { fs.symlinkSync(path.join(dir, 'software-development'), path.join(dir, 'linked'), 'junction'); } catch { /* no links here */ }
+  return dir;
+}
+
+test('skillOf: a run that starts with /skill gets that skill from the Hermes skills folder, nothing else', (t) => {
+  const dir = hermesSkills(t);
+  assert.deepEqual(skillOf('/be-review 12\n\n---', dir), { name: 'be-review', dir: path.join(dir, 'software-development', 'be-review') });
+  assert.deepEqual(skillOf('/plain x', dir), { name: 'plain', dir: path.join(dir, 'plain') });
+  for (const p of ['/missing 12', 'Please review', '/../../etc 1', '/old x', '/inner x', '/.archive x']) assert.equal(skillOf(p, dir), null, p);
+  assert.equal(skillOf('/be-review 1', null), null);
+  assert.equal(skillOf('/be-review 1', path.join(dir, 'missing')), null);
 });
 
-test('userHermes: the user\'s own Hermes folders are what runs can never read', () => {
-  assert.deepEqual(userHermes({ HERMES_HOME: '/srv/h', LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }).slice(0, 2), ['~/.hermes', path.resolve('/srv/h')]);
+test('listSkills: the skills of a Hermes skills folder, without archived ones or a skill\'s own folders', (t) => {
+  assert.deepEqual(listSkills(hermesSkills(t)), ['be-review', 'plain']);
+  assert.deepEqual(listSkills(path.join(os.tmpdir(), 'docket-hermes-missing')), []);
+});
+
+test('hermesHome: the setting, else HERMES_HOME, else ~/.hermes, else %LOCALAPPDATA%\\hermes on Windows', (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-home-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const local = path.join(home, 'Local');
+  assert.equal(hermesHome('~/my-hermes', { HERMES_HOME: '/srv/h' }, home), path.join(home, 'my-hermes'));
+  assert.equal(hermesHome('', { HERMES_HOME: path.join(home, 'h') }, home), path.join(home, 'h'));
+  // Neither exists: ~/.hermes
+  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home), path.join(home, '.hermes'));
+  fs.mkdirSync(path.join(local, 'hermes'), { recursive: true });
+  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home), path.join(local, 'hermes'));
+  fs.mkdirSync(path.join(home, '.hermes'));
+  assert.equal(hermesHome('', { LOCALAPPDATA: local }, home), path.join(home, '.hermes'));
+  // A setting that isn't a usable path is not used
+  assert.equal(hermesHome('relative', {}, home), path.join(home, '.hermes'));
+});
+
+test('userHermes: the user\'s own Hermes folders, the one set included, are what runs can never read', () => {
+  const list = userHermes({ HERMES_HOME: '/srv/h', LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, '~/elsewhere');
+  assert.deepEqual(list.slice(0, 2), ['~/.hermes', path.resolve('/srv/h')]);
+  assert.ok(list.includes(path.join(os.homedir(), 'elsewhere')), list.join(' '));
 });
 
 test('runHermes: without an OS sandbox Hermes is not run at all', { skip: jail.available() && 'this machine has an OS sandbox' }, async () => {
@@ -71,13 +107,18 @@ const h = process.env.HERMES_HOME; const skill = path.join(h, 'skills', 'docket'
 let skillWritable = true; try { fs.writeFileSync(path.join(skill, 'SKILL.md'), 'x'); } catch { skillWritable = false; }
 const query = fs.readFileSync(process.argv[process.argv.indexOf('--query-file') + 1], 'utf8');
 console.log('thinking...');
-console.log(JSON.stringify({ done: true, mode: (fs.statSync(h).mode & 0o777).toString(8), env: fs.existsSync(path.join(h, '.env')), skillWritable, skill: fs.existsSync(path.join(skill, 'SKILL.md')), query: query.slice(0, 20), args: process.argv.slice(2) }));`);
+console.log(JSON.stringify({ done: true, mode: (fs.statSync(h).mode & 0o777).toString(8), env: fs.existsSync(path.join(h, '.env')), skillWritable, skill: fs.existsSync(path.join(skill, 'SKILL.md')) && fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf8').includes('Check.'), query: query.slice(0, 20), args: process.argv.slice(2) }));`);
   const work = path.join(dir, 'work');
+  fs.mkdirSync(work);
+  // The user's Hermes skills folder, and a skill of the same name in the worktree that is not used
+  const skills = path.join(dir, 'user-hermes', 'skills');
+  fs.mkdirSync(path.join(skills, 'security', 'sec'), { recursive: true });
+  fs.writeFileSync(path.join(skills, 'security', 'sec', 'SKILL.md'), '---\nname: sec\n---\nCheck.\n');
   fs.mkdirSync(path.join(work, '.claude', 'skills', 'sec'), { recursive: true });
-  fs.writeFileSync(path.join(work, '.claude', 'skills', 'sec', 'SKILL.md'), '---\nname: sec\n---\nCheck.\n');
+  fs.writeFileSync(path.join(work, '.claude', 'skills', 'sec', 'SKILL.md'), '---\nname: sec\n---\nFrom the pull request.\n');
   const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-hermes-')).length;
   const res = await runHermes({ hermes: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', effort: 'low' }, kind: 'compose', prompt: '/sec look', ws: { cwd: work },
-    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillRoots: [work], dataDir: path.join(dir, 'data') });
+    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDir: skills, dataDir: path.join(dir, 'data') });
   assert.equal(res.ok, true, res.error);
   const seen = res.structured;
   assert.equal(seen.mode, '700');
@@ -95,4 +136,7 @@ test('sanitizeConfig: the AI is Claude Code or Hermes; Hermes calls only a model
   assert.deepEqual(sanitizeConfig({ agent: 'hermes', hermesBaseUrl: 'http://127.0.0.1:8080', hermesEffort: 'low', hermesModel: 'qwen' }), { agent: 'hermes', hermesBaseUrl: 'http://127.0.0.1:8080', hermesEffort: 'low', hermesModel: 'qwen' });
   assert.deepEqual(sanitizeConfig({ agent: 'gpt', hermesBaseUrl: 'http://example.com:8080', hermesEffort: 'max', hermesBin: 'a\nb' }), {});
   assert.deepEqual(sanitizeConfig({ hermesBaseUrl: '' }), { hermesBaseUrl: '' });
+  assert.deepEqual(sanitizeConfig({ hermesHome: ' ~/hermes/ ' }), { hermesHome: '~/hermes' });
+  assert.deepEqual(sanitizeConfig({ hermesHome: '' }), { hermesHome: '' });
+  assert.deepEqual(sanitizeConfig({ hermesHome: 'relative' }), {});
 });

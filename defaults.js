@@ -106,6 +106,9 @@ const DEFAULT_CONFIG = {
   hermesBaseUrl: '',
   hermesModel: '',
   hermesEffort: '',
+  // The user's own Hermes home, whose skills folder Hermes runs take their skills from (read only, copied into the
+  // run). Empty: HERMES_HOME, ~/.hermes, or %LOCALAPPDATA%\hermes on Windows (hermesHome in hermes.js)
+  hermesHome: '',
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes
