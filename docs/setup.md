@@ -6,6 +6,7 @@
 - macOS or Linux; on Windows, run it in WSL2 (native Windows is not supported). On Linux and WSL2 the repository setup command and the browser for Playwright need `bubblewrap` (for example `sudo apt install bubblewrap`); without it they are off. Where unprivileged user namespaces are turned off (some systems do this with AppArmor, as Ubuntu 24.04 can), bubblewrap can't start and they stay off; Claude Code's sandbox needs them too
 - [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`
 - `claude` (Claude Code), logged in. AI runs use its [sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing), which is built in on macOS and needs `bubblewrap` and `socat` on Linux; runs refuse to start without it
+- Optional: [Hermes Agent](https://github.com/NousResearch/hermes-agent) (`hermes` on `PATH`) and a model server on this PC, for workspaces that use a local model. It needs the OS sandbox (macOS, or `bubblewrap` on Linux and WSL2)
 - `git`. AI runs work in a git worktree of the pull request; tests that need a database or other service use the one you already run on `localhost` (turn on **Let AI runs use local ports** in Claude settings for that). Tests that start containers themselves (for example `docker compose run`) can't run inside the sandbox: start the services first
 
 ## First run

@@ -108,7 +108,7 @@ Description
 
 All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`. They belong to the workspace you are in, except those marked **All workspaces**.
 
-- **This workspace**: its name, its GitHub login, who AI runs commit as, the name of branches a fix splits off (`{pr}`, `{head}`, `{name}`; empty lets the AI name them), and the npmrc for setup commands (see [Workspaces](#workspaces)).
+- **This workspace**: its name, its GitHub login, its AI (Claude Code or Hermes Agent, see below), who AI runs commit as, the name of branches a fix splits off (`{pr}`, `{head}`, `{name}`; empty lets the AI name them), and the npmrc for setup commands (see [Workspaces](#workspaces)).
 - **Execution & logs**: how many runs at once for the whole PC (2), how long to keep logs (30 days).
 - **Work targets**: working directory, repositories (each can have its own working directory), whether review requests show only from those repositories (on in new workspaces, so two workspaces on one GitHub account never mix), pull request authors to show, how long merged and done pull requests stay on the board.
 - **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
@@ -119,6 +119,15 @@ All settings are in **Settings**, from the account menu at the top right. They a
 - **Language**: display language (English / 日本語 / 한국어), the language the AI writes in, a language per pull request author, and the agree / disagree marks.
 - **Theme**.
 - **Board lanes**: add, remove, rename and reorder the lanes of both boards, and choose the lane for each state of a card. Every state is in exactly one lane, so no card is left off the board. **Edit lanes** on the board changes the order and names too.
+
+### Claude Code or Hermes Agent
+
+Each workspace picks the AI its runs use under **Settings → This workspace → AI**: **Claude Code** (the default) or **Hermes Agent** ([Nous Research](https://github.com/NousResearch/hermes-agent)). Local models are used only through Hermes: give it the model server on this PC (for example `http://127.0.0.1:8080` for llama-server) and pick a model; **Read the list** shows the server's models and which are loaded. docket-gits only reads that list: it never loads or unloads a model, and only Hermes calls it.
+
+- Every run of the workspace (reviews, self-reviews, fix plans, post text, setup suggestions, fixes, check steps) then runs with Hermes, one at a time on the PC.
+- Hermes runs only inside an OS sandbox (macOS, or Linux and WSL2 with `bubblewrap`). On Windows itself it does not run, and the card says so. See [SECURITY.md](SECURITY.md#hermes-agent).
+- Its sandbox reaches only the model server, so a Hermes run reads the pull request from git in its worktree, not from GitHub. A skill set for the repository is copied into the run; its other skills, settings and memory are not used.
+- Costs are not shown for Hermes runs, and a run that was going when the server restarted is not picked up again: the card goes back to where it was.
 
 ### Check steps
 

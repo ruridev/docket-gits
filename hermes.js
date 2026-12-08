@@ -1,0 +1,221 @@
+'use strict';
+
+// Hermes Agent: the other AI a workspace can choose instead of Claude Code, and the only way docket-gits uses a
+// local model. Hermes calls the model server on this PC; docket-gits only reads which models that server has loaded
+// (/v1/models) and never loads or unloads one. A pull request is text someone else wrote, so every Hermes run is
+// fenced as a whole with jail.js, and where there is no OS sandbox (native Windows) Hermes is not run at all:
+//   - a fresh HOME and Hermes home per run (0700, no .env: no keys, and no gateway left from another run; Hermes'
+//     gateway starts inside the sandbox and ends with it), removed afterwards;
+//   - a skill the run calls (/<skill> ...) is copied into that home, read-only; -s is refused one-shot;
+//   - the network is the model server's port and nothing else (so no GitHub: runs read the pull request from git);
+//   - the user's own Hermes folder, credentials, docket-gits data and other workspaces can't be read; only the run's
+//     home is writable, plus the worktree (and what a commit needs in the clone) for runs that change code or test;
+//   - --ignore-user-config and --ignore-rules: the user's config, AGENTS.md, memory and skills stay out.
+// Hermes can't hold its answer to a schema: the schema is asked for in the prompt and the last JSON object is taken.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const jail = require('./jail');
+const { deniedPaths, commitWrites, commitDenies, agentEnv } = require('./workspace');
+
+const EFFORTS = ['', 'none', 'low', 'medium', 'high'];
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+// What a kind of run may use: tools, turns, and whether it may change the worktree whatever it is asked
+const KINDS = {
+  compose: { tools: 'skills', turns: 4 },
+  read: { tools: 'file,terminal,skills', turns: 40 },
+  apply: { tools: 'file,terminal,skills', turns: 60, yolo: true },
+};
+// Where a user's own Hermes keeps its settings, keys and skills: never readable by a run
+const userHermes = (env = process.env) => ['~/.hermes', ...(env.HERMES_HOME ? [path.resolve(env.HERMES_HOME)] : []), ...(env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'hermes')] : [])];
+
+// The model server's base address without a trailing /v1, or null when it is not on this PC
+function localBase(url) {
+  let u;
+  try { u = new URL(String(url || '').trim()); } catch { return null; }
+  if (!['http:', 'https:'].includes(u.protocol) || !LOOPBACK.has(u.hostname) || u.username || u.password || u.search || u.hash) return null;
+  return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')}`;
+}
+const portOf = (base) => { const u = new URL(base); return Number(u.port) || (u.protocol === 'https:' ? 443 : 80); };
+
+// The models the server lists: [{ id, loaded }]. Asked as localhost: some servers (llama-server) refuse other Host headers
+function listModels(baseUrl, timeoutMs = 15000) {
+  const base = localBase(baseUrl);
+  if (!base) return Promise.reject(new Error('The model server must be on this PC (127.0.0.1, localhost or [::1])'));
+  const url = new URL(`${base}/v1/models`);
+  const lib = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = lib.get(url, { agent: false, timeout: timeoutMs, headers: { host: `localhost:${portOf(base)}` } }, (res) => {
+      const parts = [];
+      res.on('data', (c) => parts.push(c));
+      res.on('end', () => {
+        if (res.statusCode !== 200) return reject(new Error(`The model server answered HTTP ${res.statusCode}`));
+        try {
+          const data = JSON.parse(Buffer.concat(parts).toString('utf8')).data;
+          // A server without load states serves what it lists
+          resolve((Array.isArray(data) ? data : []).map((m) => ({ id: String(m.id), loaded: !m.status?.value || m.status.value === 'loaded' })));
+        } catch {
+          reject(new Error('The model list is not JSON'));
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('The model list took too long')));
+    req.on('error', (e) => reject(new Error(`The model server can't be reached: ${e.code || e.message}`)));
+  });
+}
+
+// The JSON objects in a text, outermost only, in order (matching braces outside strings)
+function objectsIn(t) {
+  const out = [];
+  for (let i = t.indexOf('{'); i >= 0; i = t.indexOf('{', i + 1)) {
+    let depth = 0;
+    let inString = false;
+    for (let j = i; j < t.length; j++) {
+      const c = t[j];
+      if (inString) {
+        if (c === '\\') j++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        try {
+          const v = JSON.parse(t.slice(i, j + 1));
+          if (v && typeof v === 'object' && !Array.isArray(v)) { out.push(v); i = j; }
+        } catch { /* not JSON: try the next brace */ }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// The answer's JSON object: the whole text, or the last object in it that has one of keys (else the last one)
+function jsonIn(text, keys = []) {
+  const t = String(text || '');
+  try {
+    const v = JSON.parse(t.trim());
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  } catch { /* look inside */ }
+  const all = objectsIn(t);
+  const fits = keys.length ? all.filter((o) => keys.some((k) => k in o)) : all;
+  return fits.at(-1) || all.at(-1) || null;
+}
+
+// The skill a prompt starts with (/name ...), found under .claude/skills of the given folders, or null
+function skillOf(prompt, roots) {
+  const name = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
+  if (!name) return null;
+  for (const root of roots.filter(Boolean)) {
+    const dir = path.join(root, '.claude', 'skills', name);
+    if (fs.existsSync(path.join(dir, 'SKILL.md'))) return { name, dir };
+  }
+  return null;
+}
+
+// Copies a skill folder without its links (a link could point anywhere), at most 2 MB
+function copySkill(from, to) {
+  let size = 0;
+  fs.cpSync(from, to, {
+    recursive: true,
+    filter: (src) => {
+      const st = fs.lstatSync(src);
+      if (st.isSymbolicLink()) return false;
+      size += st.isFile() ? st.size : 0;
+      return size <= 2 * 1024 * 1024;
+    },
+  });
+}
+
+// Hermes runs one at a time on the PC: they share the model server with each other and with other programs
+let chain = Promise.resolve();
+function oneAtATime(fn) {
+  const next = chain.then(fn, fn);
+  chain = next.catch(() => {});
+  return next;
+}
+
+/**
+ * One Hermes run. hermes: the workspace's settings { bin, baseUrl, model, effort }. kind: compose / read / apply.
+ * ws: the run's worktree ({ cwd, gitDir, adminDir }, or { cwd } for a folder without code); tests: a read run that may
+ * run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON taken from the answer.
+ * skillRoots: folders whose .claude/skills hold a skill the prompt calls. logBase: <base>.out / .err get the output.
+ * onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
+ */
+function runHermes(opts) {
+  return oneAtATime(() => runOnce(opts));
+}
+
+function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillRoots = [], dataDir, logBase, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
+  if (!jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux or WSL2). There is none here, so it was not run.' });
+  const base = localBase(hermes.baseUrl);
+  if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
+  if (!hermes.model) return Promise.resolve({ ok: false, error: 'Choose the model Hermes uses in Settings → This workspace.' });
+  const spec = KINDS[kind] || KINDS.read;
+  // In the system's temp folder: Hermes needs its home to be 0700
+  const run = path.join(os.tmpdir(), `docket-gits-hermes-${crypto.randomBytes(6).toString('hex')}`);
+  const dirs = { home: path.join(run, 'home'), hermes: path.join(run, 'hermes'), tmp: path.join(run, 'tmp'), work: path.join(run, 'work'), skills: path.join(run, 'hermes', 'skills', 'docket') };
+  for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+  // Hermes refuses a home that other users can write
+  for (const d of [run, ...Object.values(dirs), path.join(run, 'hermes', 'skills')]) fs.chmodSync(d, 0o700);
+  const skill = skillOf(prompt, skillRoots);
+  if (skill) copySkill(skill.dir, path.join(dirs.skills, skill.name));
+  const query = path.join(run, 'query.md');
+  fs.writeFileSync(query, `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`, { mode: 0o600 });
+  const args = ['chat', '--query-file', query, '--quiet', '--source', 'tool', '--ignore-user-config', '--ignore-rules',
+    '--provider', 'custom', '--base-url', `${base}/v1`, '-m', String(hermes.model), '-t', spec.tools, '--max-turns', String(spec.turns),
+    ...(hermes.effort && EFFORTS.includes(hermes.effort) ? ['--reasoning', hermes.effort] : []),
+    ...(spec.yolo ? ['--yolo'] : [])];
+  const bin = String(hermes.bin || 'hermes');
+  const [cmd0, args0] = bin.endsWith('.js') ? [process.execPath, [bin, ...args]] : [bin, args];
+  const writesWorktree = Boolean(ws?.gitDir) && (kind === 'apply' || tests);
+  const [cmd, cmdArgs] = jail.wrap(cmd0, args0, {
+    denyRead: [...deniedPaths(dataDir), ...userHermes()],
+    allowWrite: [dirs.home, dirs.hermes, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
+    denyWrite: [path.join(dirs.hermes, 'skills'), ...(writesWorktree ? commitDenies(ws) : [])],
+    ports: [portOf(base)],
+  });
+  // Commits use the run's name and email and no hooks, as for Claude runs (agentEnv)
+  const gitEnv = Object.fromEntries(Object.entries(agentEnv(process.env)).filter(([k]) => /^GIT_/.test(k)));
+  const env = { PATH: process.env.PATH, HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1', ...gitEnv };
+  return new Promise((resolve) => {
+    const out = [];
+    const err = [];
+    let done = false;
+    const outFile = logBase && fs.openSync(`${logBase}.out`, 'w', 0o600);
+    const errFile = logBase && fs.openSync(`${logBase}.err`, 'w', 0o600);
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      for (const f of [outFile, errFile]) if (f) fs.closeSync(f);
+      fs.rmSync(run, { recursive: true, force: true });
+      resolve(res);
+    };
+    let child;
+    try {
+      child = spawn(cmd, cmdArgs, { cwd: ws?.cwd || dirs.work, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
+    } catch (e) {
+      return finish({ ok: false, error: `Hermes could not start: ${e.message}` });
+    }
+    const timer = setTimeout(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+      finish({ ok: false, error: `Hermes gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
+    }, timeoutMs);
+    if (child.pid) onSpawn(child.pid);
+    child.stdout.on('data', (c) => { out.push(c); if (outFile) fs.writeSync(outFile, c); });
+    child.stderr.on('data', (c) => { err.push(c); if (errFile) fs.writeSync(errFile, c); });
+    child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `Hermes was not found (${bin})` : e.message }));
+    child.on('close', (code) => {
+      const text = Buffer.concat(out).toString('utf8');
+      if (code !== 0) return finish({ ok: false, result: text, error: (Buffer.concat(err).toString('utf8') || text || `exit ${code}`).trim().split('\n').slice(-5).join('\n') });
+      finish({ ok: true, result: text, structured: schema ? jsonIn(text, Object.keys(schema.properties || {})) : null, error: null });
+    });
+  });
+}
+
+module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, skillOf, userHermes, runHermes };

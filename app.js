@@ -1285,7 +1285,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    workspace: ['ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
     'agent-run': ['maxConcurrent', 'logKeepDays'],
@@ -1370,6 +1370,17 @@ async function openSettings() {
           <p class="muted">${tr('s.gh.help')}</p>
           <div class="form-row"><label>${tr('s.ghTokenEnv')}</label><input data-cfg="ghTokenEnv" spellcheck="false" placeholder="WORK_GH_TOKEN" value="${esc(cfg.ghTokenEnv || '')}"></div>
           <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
+          <h4>${tr('s.agent')}</h4>
+          <p class="muted">${tr('s.agent.help')}</p>
+          <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${['claude', 'hermes'].map((a) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${a === 'claude' ? 'Claude Code' : 'Hermes Agent'}</option>`).join('')}</select></div>
+          <div data-hermes ${cfg.agent === 'hermes' ? '' : 'hidden'}>
+            <p class="muted">${tr('s.hermes.help')}</p>
+            <div class="form-row"><label>${tr('s.hermesBin')}</label><input data-cfg="hermesBin" spellcheck="false" placeholder="hermes" value="${esc(cfg.hermesBin || '')}"></div>
+            <div class="form-row"><label>${tr('s.hermesBaseUrl')}</label><input data-cfg="hermesBaseUrl" spellcheck="false" placeholder="http://127.0.0.1:8080" value="${esc(cfg.hermesBaseUrl || '')}"></div>
+            <div class="form-row"><label>${tr('s.hermesModel')}</label><span class="hermes-model"><input data-cfg="hermesModel" list="hermes-models" spellcheck="false" value="${esc(cfg.hermesModel || '')}"><datalist id="hermes-models"></datalist><button data-hermes-models>${tr('s.hermesModels')}</button></span></div>
+            <p class="muted" data-hermes-status></p>
+            <div class="form-row"><label>${tr('s.hermesEffort')}</label><select data-cfg="hermesEffort">${['', 'none', 'low', 'medium', 'high'].map((v) => `<option value="${v}" ${(cfg.hermesEffort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
+          </div>
           <h4>${tr('s.commit')}</h4>
           <p class="muted">${tr('s.commit.help')}</p>
           <div class="form-row"><label>${tr('s.commitName')}</label><input data-cfg="commitName" value="${esc(cfg.commitName || '')}"></div>
@@ -1487,6 +1498,7 @@ async function openSettings() {
     const t = ev.target;
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
+    if (t.matches('[data-agent-pick]')) dlg.querySelector('[data-hermes]').hidden = t.value !== 'hermes';
     if (t.dataset.chk) {
       const c = cfg.checks[Number(t.dataset.chkI)];
       c[t.dataset.chk] = t.type === 'checkbox' ? t.checked : t.value;
@@ -1540,7 +1552,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'agent', 'hermesBin', 'hermesBaseUrl'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
@@ -1585,6 +1597,18 @@ async function openSettings() {
     if (t.dataset.signOut !== undefined) {
       await api('/api/auth/logout', { method: 'POST' });
       return location.reload();
+    }
+    // The models the server lists, to pick from; a model that isn't loaded is marked (docket-gits never loads one)
+    if (t.matches('[data-hermes-models]')) {
+      const status = dlg.querySelector('[data-hermes-status]');
+      try {
+        const { models } = await api(`/api/hermes/models?${new URLSearchParams({ url: cfg.hermesBaseUrl || '' })}`);
+        dlg.querySelector('#hermes-models').innerHTML = models.map((m) => `<option value="${esc(m.id)}">${m.loaded ? '' : esc(tr('s.hermesNotLoaded'))}</option>`).join('');
+        status.textContent = tr('s.hermesFound', { n: models.length, loaded: models.filter((m) => m.loaded).map((m) => m.id).join(', ') || '—' });
+      } catch (err) {
+        status.textContent = err.message;
+      }
+      return;
     }
     if (t.dataset.chkMove || t.matches('[data-chk-del]')) {
       const i = Number(t.dataset.chkI);

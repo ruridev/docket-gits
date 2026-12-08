@@ -20,6 +20,7 @@ const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, post
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
+const hermes = require('./hermes');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
@@ -1149,6 +1150,11 @@ function sanitizeConfig(body) {
   if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
   else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
   if ('checks' in out) out.checks = cleanChecks(out.checks);
+  if ('agent' in out && !['claude', 'hermes'].includes(out.agent)) delete out.agent;
+  if ('hermesBaseUrl' in out && out.hermesBaseUrl.trim() && !hermes.localBase(out.hermesBaseUrl)) delete out.hermesBaseUrl;
+  if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
+  if ('hermesBin' in out && (/[\r\n]/.test(out.hermesBin) || out.hermesBin.length > 300)) delete out.hermesBin;
+  if ('hermesModel' in out && (/[\r\n]/.test(out.hermesModel) || out.hermesModel.length > 200)) delete out.hermesModel;
   if ('lanes' in out) {
     const lanes = cleanLanes(out.lanes);
     if (lanes) out.lanes = lanes;
@@ -1246,7 +1252,38 @@ function runAgent(prompt, opts) {
 }
 
 // checks: false for a review, which runs no tests (see workspaceNote)
-function startAgent(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true }) {
+function startAgent(prompt, opts) {
+  return config.agent === 'hermes' ? startHermes(prompt, opts) : startClaude(prompt, opts);
+}
+
+// What a Hermes run is told on top: its sandbox reaches only the model, so no GitHub
+const hermesNote = (ws) => `## GitHub in this run
+- Nothing on the network but the model can be reached here: gh, git fetch and git push fail. Read the pull request from git in this worktree${ws.base ? ` (git log origin/${ws.base}..HEAD, git diff origin/${ws.base}...HEAD)` : ''}.`;
+
+// The same run with Hermes Agent, the workspace's other AI (hermes.js). Its output goes to the same log files.
+// It isn't carried over a restart: the card goes back like an interrupted run (startWorkspace)
+function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true }) {
+  const mode = forced || (readOnly ? 'read' : 'apply');
+  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks })}\n\n${hermesNote(ws)}` : prompt, lang);
+  fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
+  const base = path.join(logDir(), logName);
+  return hermes.runHermes({
+    hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: config.hermesEffort },
+    kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true,
+    schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
+    skillRoots: [ws.workdir, config.workdir, os.homedir()], dataDir: DATA_DIR, logBase: base,
+    onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, hermes: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
+  }).then((res) => {
+    try {
+      const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+      fs.writeFileSync(`${base}.log`, `exit=${res.ok ? 0 : 1}\n--- stdout\n${read(`${base}.out`)}\n--- stderr\n${read(`${base}.err`)}`, { mode: 0o600 });
+      for (const f of [`${base}.out`, `${base}.err`]) fs.rmSync(f, { force: true });
+    } catch { /* the log is for reading; the result is what counts */ }
+    return { ...res, result: res.result || '', sessionId: null, usage: null, error: res.ok ? null : res.error };
+  });
+}
+
+function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true }) {
   return new Promise((resolve) => {
     // Throwing (e.g. log file can't be opened) would leave the caller's card stuck running, so return a failure
     // If it throws after starting (e.g. saving state fails), claude is running, so return the result on close
@@ -1963,6 +2000,14 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { running: !!run, lines: logLines(text) });
   }
   if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
+  // The models of a model server for Hermes (only one on this PC; docket-gits only reads the list)
+  if (req.method === 'GET' && url.pathname === '/api/hermes/models') {
+    try {
+      return send(res, 200, { models: await hermes.listModels(url.searchParams.get('url') || config.hermesBaseUrl) });
+    } catch (e) {
+      return send(res, 502, { error: e.message });
+    }
+  }
   if (req.method === 'GET' && url.pathname === '/api/skills') {
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
     return send(res, 200, { skills: listSkills(roots) });
@@ -2197,7 +2242,7 @@ function startWorkspace() {
   const requeue = [];
   for (const [key, e] of Object.entries(state.prs)) {
     // A check step was running: its result can't be told from the review's, so the review runs again
-    if (e.status === 'reviewing' && e.checking) {
+    if (e.status === 'reviewing' && (e.checking || e.run?.hermes)) {
       state.prs[key] = { ...e, status: 'requested', run: null, checking: null, error: E('restartInterrupted') };
       continue;
     }
@@ -2212,7 +2257,11 @@ function startWorkspace() {
     if (e.status === 'posting') state.prs[key] = { ...e, status: 'reviewed', error: E('restartPostInterrupted') };
   }
   for (const [key, e] of Object.entries(state.mine)) {
-    if (e.status === 'applying' && e.checking) {
+    if ((e.status === 'applying' || e.status === 'running') && (e.checking || e.run?.hermes)) {
+      if (e.status === 'running') {
+        state.mine[key] = { ...e, status: 'idle', run: null, error: E('restartInterrupted') };
+        continue;
+      }
       state.mine[key] = { ...e, status: 'planned', run: null, checking: null, error: E('restartApplyInterrupted') };
       continue;
     }

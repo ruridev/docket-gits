@@ -17,8 +17,11 @@ function parseLines(text) {
 
 // From a running stream-json output, make one line each for the last `limit` Claude messages and tool calls
 function logLines(text, limit = 50) {
+  const events = parseLines(text);
+  // Hermes writes plain text, not events: show its last lines as they are
+  if (events.length === 0) return text.split('\n').map((l) => l.trimEnd()).filter(Boolean).slice(-limit);
   const lines = [];
-  for (const ev of parseLines(text)) {
+  for (const ev of events) {
     if (ev.type === 'item.completed' || ev.type === 'item.started') {
       const item = ev.item || {};
       if (ev.type === 'item.completed' && item.type === 'agent_message' && item.text?.trim()) lines.push(`💬 ${item.text.trim()}`);

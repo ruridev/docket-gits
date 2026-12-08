@@ -95,6 +95,13 @@ const DEFAULT_CONFIG = {
   // The GitHub name of a branch a fix run splits off: {pr}, {head} (the pull request's branch), {name} (the run's
   // short name). Empty: the run names it
   splitBranch: '',
+  // The AI of this workspace's runs: claude (Claude Code) or hermes (Hermes Agent, the way to a local model; hermes.js).
+  // Hermes: its command, the model server on this PC it calls, the model, and --reasoning (empty: Hermes' default)
+  agent: 'claude',
+  hermesBin: 'hermes',
+  hermesBaseUrl: '',
+  hermesModel: '',
+  hermesEffort: '',
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes

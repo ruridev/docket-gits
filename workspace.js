@@ -116,10 +116,16 @@ const PNPM_LOCKS = ['pnpm-store-operation-locks', 'pnpm-dir-locks'].map((d) => `
 // reach other sessions' sockets, so each worktree gets its own. Short: a socket path must fit in 104 bytes
 const runTmpOf = (ws) => path.join(fs.existsSync('/tmp') ? fs.realpathSync('/tmp') : os.tmpdir(), `dk-${crypto.createHash('sha256').update(ws.cwd || '').digest('hex').slice(0, 10)}`);
 
+// What a run that commits may write in the clone (objects, its worktree's admin folder, branches under docket/), and
+// what it may not: the user's git runs config and hooks later, outside the sandbox; the server trusts the admin
+// folder's links. Also used by Hermes runs (hermes.js)
+const commitWrites = (ws) => (ws.gitDir ? [path.join(ws.gitDir, 'objects'), ws.adminDir, path.join(ws.gitDir, 'refs', 'heads', 'docket'), path.join(ws.gitDir, 'logs', 'refs', 'heads', 'docket')] : []);
+const commitDenies = (ws) => (ws.gitDir ? [path.join(ws.cwd, '.git'), path.join(ws.gitDir, 'config'), path.join(ws.gitDir, 'hooks'), path.join(ws.gitDir, 'info'), path.join(ws.gitDir, 'packed-refs'),
+  path.join(ws.adminDir, 'commondir'), path.join(ws.adminDir, 'gitdir'), path.join(ws.adminDir, 'config.worktree')] : []);
+
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
 // workdir: added to the run read-only (--add-dir would make it writable)
 function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, socket = socketNow() }) {
-  const git = ws.gitDir;
   return {
     ...(envPath && { env: { PATH: envPath } }),
     sandbox: {
@@ -132,10 +138,8 @@ function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domain
       network: { allowedDomains: domains, allowUnixSockets: [socket, runTmpOf(ws)], allowLocalBinding: Boolean(allowLocal), allowMachLookup: ['com.apple.FSEvents'] },
       filesystem: {
         denyRead: deniedPaths(dataDir),
-        allowWrite: [ws.cwd, path.join(home, 'cache'), ...PNPM_LOCKS, runTmpOf(ws), ...(git ? [path.join(git, 'objects'), ws.adminDir, path.join(git, 'refs', 'heads', 'docket'), path.join(git, 'logs', 'refs', 'heads', 'docket')] : [])],
-        // The user's git runs these later, outside the sandbox; the server trusts the admin folder's links
-        denyWrite: [...(workdir ? [workdir] : []), ...(git ? [path.join(ws.cwd, '.git'), path.join(git, 'config'), path.join(git, 'hooks'), path.join(git, 'info'), path.join(git, 'packed-refs'),
-          path.join(ws.adminDir, 'commondir'), path.join(ws.adminDir, 'gitdir'), path.join(ws.adminDir, 'config.worktree')] : [])],
+        allowWrite: [ws.cwd, path.join(home, 'cache'), ...PNPM_LOCKS, runTmpOf(ws), ...commitWrites(ws)],
+        denyWrite: [...(workdir ? [workdir] : []), ...commitDenies(ws)],
       },
     },
   };
@@ -426,4 +430,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { HOME, ghEnvNow, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { HOME, ghEnvNow, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
