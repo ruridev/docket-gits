@@ -161,13 +161,17 @@ async function moveOntoNewHead(result, progress, { clone, git }) {
   if (head === result.headSha) return null;
   const ref = `refs/heads/${branch.local}`;
   await git(['-C', clone, 'update-ref', ref, branch.tip]);
+  // The replayed commits keep the fix commits' committer, so replay needs no user.email of its own
+  const [name, email] = (await git(['-C', clone, 'log', '-1', '--format=%cn%x00%ce', branch.tip])).trim().split('\0');
   let out;
   try {
-    out = await git(['-C', clone, 'replay', '--onto', head, `${result.headSha}..${ref}`]);
+    out = await git(['-C', clone, '-c', `user.name=${name}`, '-c', `user.email=${email}`, 'replay', '--onto', head, `${result.headSha}..${ref}`]);
   } catch {
     throw Object.assign(new Error('The fix commits conflict with the new head'), { headMoved: true });
   }
-  const tip = /^update \S+ ([0-9a-f]{40}) /m.exec(out)?.[1];
+  // Older git prints the ref update; newer git (--ref-action=update by default) moves the ref itself and prints nothing
+  const moved = (await git(['-C', clone, 'rev-parse', '--verify', ref])).trim();
+  const tip = /^update \S+ ([0-9a-f]{40}) /m.exec(out)?.[1] || (moved !== branch.tip ? moved : null);
   const commits = tip ? (await git(['-C', clone, 'log', '--reverse', '--format=%H%x1f%s', `${head}..${tip}`])).split('\n').filter(Boolean).map((l) => {
     const [sha, subject] = l.split('\x1f');
     return { sha, subject };
