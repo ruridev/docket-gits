@@ -815,7 +815,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'skills.js', 'relay.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'skills.js', 'relay.js', 'runmode.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1471,7 +1471,9 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   const mineKey = 'mine:acme/api#1';
   const mapping = { skill: '(prompt)', selfSkill: '(prompt)', fixSkill: '(prompt)' };
   // Settings and cards saved while Codex was supported still load
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ consentVersion: 2, provider: 'codex', codexModel: 'm', codexEffort: 'high', codexArgs: '--approve-for-me', workdir: dir, repos: { 'acme/api': mapping } }));
+  // Where there is no OS sandbox, safe mode wouldn't start the runs at all (runmode.js): there the flow runs in easy mode
+  const runMode = require('./jail').available() ? 'safe' : 'easy';
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ consentVersion: 2, provider: 'codex', codexModel: 'm', codexEffort: 'high', codexArgs: '--approve-for-me', workdir: dir, runMode, repos: { 'acme/api': mapping } }));
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ prs: { 'acme/api#1': { status: 'requested', provider: 'codex', pr } }, mine: { [mineKey]: { status: 'idle', provider: 'codex', pr, threads: [{ no: 1, url: 'https://github.com/acme/api/pull/1#discussion_r1', comment: 'fix this', author: 'reviewer' }] } } }));
   const port = await new Promise((resolve) => {
     const server = require('node:net').createServer().listen(0, '127.0.0.1', () => {
@@ -1543,9 +1545,9 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   for (const args of [review, check, self, fix]) assert.ok(!args.includes('--permission-mode') && args[args.indexOf('--allowedTools') + 1] === 'Bash');
   assert.ok(apply.includes('--permission-mode'));
   for (const args of calls.map((c) => c.args)) assert.ok(!args.includes('--resume'));
-  // Every run is sandboxed, holds no token (gh has no login; the hosting is docket-act's, through the run's own
-  // socket), and works in the pull request's worktree
-  for (const args of calls.map((c) => c.args)) assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.enabled, true);
+  // Every run is sandboxed (in easy mode none is, and nothing else changes), holds no token (gh has no login; the
+  // hosting is docket-act's, through the run's own socket), and works in the pull request's worktree
+  for (const args of calls.map((c) => c.args)) assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.enabled, runMode === 'safe');
   const worktree = fs.realpathSync(path.join(dir, 'home', 'worktrees', 'acme-api-1'));
   for (const c of calls) {
     assert.equal(c.token, null);

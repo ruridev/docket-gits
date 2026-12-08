@@ -113,6 +113,9 @@ function toast(msg, ok = false) {
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// An error as HTML. A step that needs the OS sandbox where there is none (runmode.js) links to running in Docker
+const DOCKER_DOC = 'https://github.com/ruridev/docket-gits/blob/main/docs/setup.md#windows';
+const errHtml = (err) => `${esc(errText(err))}${err?.code === 'sandboxNeeded' ? ` <a href="${DOCKER_DOC}" target="_blank" rel="noopener noreferrer">${tr('sandbox.docker')}</a>` : ''}`;
 // URLs from Claude output also end up in href, so allow only https to avoid javascript: and the like
 const safeUrl = (u) => (/^https:\/\//i.test(u || '') ? u : '#');
 
@@ -227,8 +230,10 @@ function renderWorkspaces() {
   const cur = board.workspace;
   menu.hidden = !cur;
   if (!cur || menu.open) return; // Rebuilding the open menu would lose the click
-  menu.querySelector('summary').innerHTML = `<span>${esc(cur.name)}</span>`;
-  menu.querySelector('nav').innerHTML = (board.workspaces || []).map((w) => `<a data-ws="${esc(w.id)}" class="${w.id === cur.id ? 'on' : ''}">${esc(w.name)}</a>`).join('')
+  // A workspace in easy mode (no sandbox) is always marked, in the header and in the list
+  const easyChip = `<span class="easy-chip" title="${esc(tr('easy.chip.title'))}">${tr('easy.chip')}</span>`;
+  menu.querySelector('summary').innerHTML = `<span>${esc(cur.name)}</span>${board.run?.mode === 'easy' ? easyChip : ''}`;
+  menu.querySelector('nav').innerHTML = (board.workspaces || []).map((w) => `<a data-ws="${esc(w.id)}" class="${w.id === cur.id ? 'on' : ''}">${esc(w.name)}${w.easy ? ` ${easyChip}` : ''}</a>`).join('')
     + `<hr><a data-ws-create>${tr('ws.create')}</a>`;
 }
 
@@ -625,7 +630,7 @@ function cardShell(e, action, attrs, showError) {
     ${stackHtml(pr)}
     ${pr.issues.map((i) => `<a class="issue" href="${esc(safeUrl(i.url))}" target="docket-viewer">◎ ${esc(i.repo.split('/')[1])} #${i.number} ${esc(i.title)}</a>`).join('')}
     <div class="reviewers">${reviewers}</div>
-    ${e.error && showError ? `<div class="muted" style="color:var(--danger)">${esc(errText(e.error))}${e.lastLog && !e.run ? ` <button data-log="${esc(e.key)}">${tr('log')}</button>` : ''}</div>` : ''}
+    ${e.error && showError ? `<div class="muted" style="color:var(--danger)">${errHtml(e.error)}${e.lastLog && !e.run ? ` <button data-log="${esc(e.key)}">${tr('log')}</button>` : ''}</div>` : ''}
     ${e.usage || (e.status === 'idle' && e.appliedAt) ? `<div class="chips foot">
       ${e.usage ? `<span class="usage" title="${esc(tr('usage.title'))}">${fmtTokens(e.usage.tokens)} tok · ${formatCost(e.usage.costUsd)}</span>` : ''}
       ${e.status === 'idle' && e.appliedAt ? `<span class="time" title="${esc(new Date(e.appliedAt).toLocaleString(lang))}">${tr('appliedAgo', { ago: ago(e.appliedAt) })}</span>` : ''}
@@ -814,7 +819,7 @@ function openReview(key) {
         <button data-close>${tr('close')}</button>
       </div>
       <div class="dlg-body">
-        ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${e.error ? `<div class="banner" style="margin:0 0 12px">${errHtml(e.error)}</div>` : ''}
         ${checksHtml(e, checksOk)}
         ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}
         ${unverifiedHtml(live)}
@@ -949,7 +954,7 @@ function openResult(key) {
       </div>
       <div class="dlg-body">
         <p class="muted">${tr('pub.desc')}</p>
-        ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${e.error ? `<div class="banner" style="margin:0 0 12px">${errHtml(e.error)}</div>` : ''}
         ${checksHtml(e, checksOk)}
         ${r.risky.length ? `<div class="banner" style="margin:0 0 12px">${tr('pub.risky')}<ul>${r.risky.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul><label><input type="checkbox" data-risky-ok ${riskyOk ? 'checked' : ''}> ${tr('pub.riskyOk')}</label></div>` : ''}
         ${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
@@ -1089,7 +1094,7 @@ function openMine(key) {
       <div class="dlg-body">
         <p class="muted">${e.mode === 'self' ? tr('desc.self') : tr('desc.fix')}</p>
         ${newCount ? `<div class="banner" style="margin:0 0 12px">${esc(tr('newComments', { n: newCount }))}</div>` : ''}
-        ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${e.error ? `<div class="banner" style="margin:0 0 12px">${errHtml(e.error)}</div>` : ''}
         ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}
         ${unverifiedHtml(live)}
         ${findings ? (findings.length ? findings.map((f) => findingHtml(f, draft.decisions[f.no] || {}, MINE_PLACEHOLDER[e.mode])).join('') : `<p class="muted">${tr('noMineFindings')}</p>`)
@@ -1389,7 +1394,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
@@ -1403,6 +1408,8 @@ async function openSettings() {
   const resetBtn = (p) => `<p><button data-pane-reset="${p}">${tr('pane.reset')}</button></p>`;
   // The workspace's name, saved with the rest; shown here so it is clear which workspace these settings are for
   let wsName = board.workspace?.name || '';
+  // Whether the user ticked the easy mode warning (runmode.js on the server): turning easy mode on needs it
+  let easyOk = false;
   // Marks a setting that is the same in every workspace
   const allWs = `<span class="all-ws">${tr('allWs')}</span>`;
   // Lanes being edited: both boards, valid by construction (every state picks exactly one lane)
@@ -1474,6 +1481,14 @@ async function openSettings() {
           <p class="muted">${tr('s.gh.help')}</p>
           <div class="form-row"><label>${tr('s.ghTokenEnv')}</label><input data-cfg="ghTokenEnv" spellcheck="false" placeholder="WORK_GH_TOKEN" value="${esc(cfg.ghTokenEnv || '')}"></div>
           <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
+          ${board.run?.sandbox ? '' : `<h4>${tr('s.runMode')}</h4>
+          <p class="muted">${tr('s.runMode.help')}</p>
+          <div class="form-row"><label>${tr('s.runMode')}</label><select data-cfg="runMode" data-run-mode>${['safe', 'easy'].map((m) => `<option value="${m}" ${(cfg.runMode || 'safe') === m ? 'selected' : ''}>${tr(`s.runMode.${m}`)}</option>`).join('')}</select></div>
+          <div class="easy-warn" data-easy-warn ${cfg.runMode === 'easy' ? '' : 'hidden'}>
+            <p><strong>${tr('easy.warn')}</strong></p>
+            <ul>${['open', 'token', 'others', 'own', 'yours'].map((k) => `<li>${tr(`easy.warn.${k}`)}</li>`).join('')}</ul>
+            ${board.config.runMode === 'easy' ? '' : `<label><input type="checkbox" data-easy-ok ${easyOk ? 'checked' : ''}> ${tr('easy.confirm')}</label>`}
+          </div>`}
           <h4>${tr('s.agent')}</h4>
           <p class="muted">${tr('s.agent.help')}</p>
           <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${['claude', 'hermes'].map((a) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${a === 'claude' ? 'Claude Code' : 'Hermes Agent'}</option>`).join('')}</select></div>
@@ -1615,6 +1630,8 @@ async function openSettings() {
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
     if (t.matches('[data-agent-pick]')) dlg.querySelector('[data-hermes]').hidden = t.value !== 'hermes';
+    if (t.matches('[data-run-mode]')) dlg.querySelector('[data-easy-warn]').hidden = t.value !== 'easy';
+    if (t.matches('[data-easy-ok]')) easyOk = t.checked;
     if (t.dataset.chk) {
       const c = cfg.checks[Number(t.dataset.chkI)];
       c[t.dataset.chk] = t.type === 'checkbox' ? t.checked : t.value;
@@ -1673,7 +1690,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns'];
+        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
@@ -1840,7 +1857,8 @@ async function openSettings() {
     if (t.matches('[data-save]')) {
       // On failure, keep the dialog open with the inputs intact and notify
       try {
-        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesDraft }), uiLang } });
+        // runModeConfirm: the user ticked the easy mode warning (the server refuses easy mode without it)
+        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesDraft }), uiLang, runModeConfirm: easyOk } });
         if (wsName.trim() !== board.workspace?.name) await api('/api/workspaces', { method: 'PUT', body: { id: board.workspace.id, name: wsName } });
       } catch (err) {
         return toast(err.message);

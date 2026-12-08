@@ -137,7 +137,9 @@ const commitDenies = (ws) => (ws.gitDir ? [path.join(ws.cwd, '.git'), path.join(
 
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
 // workdir: added to the run read-only (--add-dir would make it writable). act: the run's docket-act socket
-function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, act = null }) {
+// fence: false for a run without the sandbox (runmode.js: easy mode, or a run with no tools where there is none)
+function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, act = null, fence = true }) {
+  if (!fence) return { ...(envPath && { env: { PATH: envPath } }), sandbox: { enabled: false } };
   return {
     ...(envPath && { env: { PATH: envPath } }),
     sandbox: {
@@ -193,10 +195,11 @@ function workdirPlugin(workdir, home = homeNow()) {
 // plugins) would run outside the sandbox or widen it, so only the user's own settings load
 // skills: docket-gits' own skills for the run (skills.js runPlugin): dir, the plugin to load for this run only (null:
 // the user installed it), and skills, the folder composite skills read action skills from
-function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow(), skills = null }) {
+// fence: false runs it without the sandbox (agentSettings); the rules for Claude's own tools stay
+function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow(), skills = null, fence = true }) {
   const plugin = workdir && workdirPlugin(workdir, home);
-  for (const dir of [...PNPM_LOCKS, runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const settings = agentSettings({ ws, workdir, dataDir, envPath, act, ...network });
+  for (const dir of [...(fence ? PNPM_LOCKS : []), runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const settings = agentSettings({ ws, workdir, dataDir, envPath, act, fence, ...network });
   // Skills load from the plugin, so their relative links (../_shared/x.md) resolve there, outside --add-dir.
   // The Read tool wants a rule for the link and for where it points (the working directory's skills, which runs
   // can read already); --add-dir doesn't count for the latter
@@ -379,16 +382,18 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
 // which lets it read registries (adding the user's registry tokens itself) and nothing else.
 // sandbox: { port, proxy (its URL with this command's secret), certFile, userconfig, denyRead } from the server; without it (no OS sandbox here) the command
 // is not run, and the run goes on without it. extra: the user's env vars for runs (runEnv).
+// unfenced: run it anyway, without the sandbox or the proxy, as the user (runmode.js: easy mode)
 // ponytail: runs every time; pnpm/bundle are quick when installed
-function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, home = homeNow() } = {}) {
+function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
   if (!command || !command.trim()) return Promise.resolve({ ok: true });
-  if (!sandbox) return Promise.resolve({ ok: true, skipped: true });
+  if (!sandbox && !unfenced) return Promise.resolve({ ok: true, skipped: true });
   const tmp = path.join(home, 'tmp', 'setup');
-  for (const dir of [tmp, path.join(home, 'cache'), ...PNPM_LOCKS]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const { proxy } = sandbox;
+  for (const dir of [tmp, path.join(home, 'cache'), ...(sandbox ? PNPM_LOCKS : [])]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // The env of a run without what only claude needs (its API keys, cloud credentials). Every https request ends at
   // the proxy, so tools trust its authority only
   const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
+  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs });
+  const { proxy } = sandbox;
   const ca = sandbox.certFile;
   // CI: no terminal to answer prompts. pnpm asks before replacing a node_modules installed with another store
   // (and pnpm 10 reads its confirmModulesPurge setting from no env var or user config), then gives up
@@ -406,14 +411,26 @@ function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 
     ...Object.fromEntries(Object.entries(gitPins).flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) });
   const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp, ...PNPM_LOCKS],
     denyWrite: [path.join(cwd, '.git')], ports: [sandbox.port] });
+  return runCommand({ cmd, args }, { cwd, env: setupEnv, timeoutMs });
+}
+
+// The user's shell for their setup command: cmd.exe on Windows (as Node's shell option runs it), /bin/sh elsewhere
+const shellOf = (command) => (process.platform === 'win32'
+  ? { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${command}"`], verbatim: true }
+  : { cmd: '/bin/sh', args: ['-c', command] });
+
+// Runs the setup command to its end: { ok } or { ok: false, output } with the last lines it wrote
+function runCommand({ cmd, args, verbatim = false }, { cwd, env, timeoutMs }) {
+  const windows = process.platform === 'win32';
   return new Promise((resolve) => {
-    // Its own process group, so nothing it starts in the background outlives it
-    const child = spawn(cmd, args, { cwd, env: setupEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Its own process group, so nothing it starts in the background outlives it (on Windows, taskkill /t stops the tree)
+    const child = spawn(cmd, args, { cwd, env, detached: !windows, windowsVerbatimArguments: verbatim, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     const keep = (d) => { output = (output + d).slice(-64 * 1024); };
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
     const killGroup = () => {
+      if (windows) return void (child.pid && execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], () => {}));
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
     };
     const timer = setTimeout(() => { output += '\ntimed out'; killGroup(); }, timeoutMs);
@@ -444,4 +461,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { HOME, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

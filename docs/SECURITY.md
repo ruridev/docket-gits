@@ -77,11 +77,20 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 - What the AI hands back is pushed and posted with your `gh` login, approvals included. Turn it on only for repositories where you accept that, and protect your default branches.
 - It runs only while the board is open, so it never works without you knowing.
 
+## Run modes: safe and easy
+
+Each workspace has a run mode, under **Settings → This workspace → Run mode**. The field shows only where there is no OS sandbox (Windows outside Docker, or Linux where `bubblewrap` can't start); on macOS and on Linux with a working `bubblewrap`, safe mode always applies.
+
+- **Safe** (the default): everything above holds. Where there is no sandbox, the steps that need it (reviews, fixes, fix plans, check steps, setup commands, the browser for Playwright, every Hermes run) don't run, and their cards say why and link to [running in Docker](setup.md#windows). The text of a post, a Claude run with no tools, still runs.
+- **Easy**: every step runs as in safe mode, only without the sandbox: AI runs, the repository's commands, setup commands and the browser run on this PC as you. A run can then read your credentials, write outside its worktree and reach any host. It can also read your GitHub token and use it directly, going around `docket-act` and your approval. Pull requests others opened can run commands on this PC. Use easy mode only for your own requirements and repositories: what happens in that workspace is your responsibility.
+- Turning easy mode on shows these risks and needs you to tick a confirmation; the server refuses the change without it. A workspace in easy mode is marked **Easy mode** in the workspace switcher, and a new workspace copied from it starts in safe mode.
+- docket-gits' own rules don't change in easy mode: writes to others' pull requests still wait in **Approvals**, and docket-gits never merges them. Only the sandbox that kept runs from going around those rules is gone.
+
 ## Claude Code's sandbox
 
 - Bash commands run in [Claude Code's sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing). A run can't read credential stores (`~/.ssh`, `~/.config/gh`, the macOS keychain, `~/.aws`, `~/.netrc`, `~/.npmrc`, `~/.gitconfig` (runs get a copy with only your name and email), ...) or docket-gits' `data/`, nor the folders listed under **Folders AI runs can't read** (settings of the workspace; the setup command, Hermes and the browser for Playwright can't read them either).
 - It can write only to its worktree, to what a commit needs in docket-gits' clone, and to the package cache. It can't change that clone's git config or hooks, or any branch outside `docket/`.
-- Runs refuse to start if the sandbox is unavailable.
+- Runs refuse to start if the sandbox is unavailable (except in [easy mode](#run-modes-safe-and-easy)).
 - Claude's own tools follow the same rules: reading those paths and editing your working directory are denied, web fetch and search are off, and your MCP servers are not loaded.
 - Only an allow list of environment variables reaches a run, so tokens in the server's environment don't (`AWS_*` and `GOOGLE_*` only when Claude itself uses Bedrock or Vertex). The values in **Env vars for AI runs** are added on top, so write local development values only there.
 - Review, self-review, fix plan and check step runs can't use Claude's Edit and Write tools, but their Bash commands can still write in the worktree.

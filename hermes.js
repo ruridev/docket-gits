@@ -3,7 +3,8 @@
 // Hermes Agent: the other AI a workspace can choose instead of Claude Code, and the only way docket-gits uses a
 // local model. Hermes calls the model server on this PC; docket-gits only reads which models that server has loaded
 // (/v1/models) and never loads or unloads one. A pull request is text someone else wrote, so every Hermes run is
-// fenced as a whole with jail.js, and where there is no OS sandbox (Windows outside Docker) Hermes is not run at all:
+// fenced as a whole with jail.js, and where there is no OS sandbox (Windows outside Docker) Hermes is not run at all,
+// unless the workspace is in easy mode (runmode.js: fence false), where it runs the same, only without the sandbox:
 //   - a fresh HOME and Hermes home per run (0700, no .env: no keys, and no gateway left from another run; Hermes'
 //     gateway starts inside the sandbox and ends with it), removed afterwards. So the run's record is kept apart:
 //     its events (--format stream-json) are written as they come, by the server, to one jsonl file per run in the
@@ -228,14 +229,14 @@ function oneAtATime(fn) {
  * run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON taken from the answer.
  * skillsDir: the user's Hermes skills folder, where a skill the prompt calls is found. logBase: <base>.out / .err get the output.
  * meta: what the run is (kind, repository, pull request, ...), the first line of its record.
- * onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
+ * fence: false runs it without the sandbox (easy mode, runmode.js). onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
  */
 function runHermes(opts) {
   return oneAtATime(() => runOnce(opts));
 }
 
-function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000 }) {
-  if (!jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run. On Windows, run docket-gits in Docker.' });
+function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
+  if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run. On Windows, run docket-gits in Docker.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
   if (!hermes.model) return Promise.resolve({ ok: false, error: 'Choose the model Hermes uses in Settings → This workspace.' });
@@ -261,7 +262,7 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   const bin = String(hermes.bin || 'hermes');
   const [cmd0, args0] = bin.endsWith('.js') ? [process.execPath, [bin, ...args]] : [bin, args];
   const writesWorktree = Boolean(ws?.gitDir) && (kind === 'apply' || tests);
-  const [cmd, cmdArgs] = jail.wrap(cmd0, args0, {
+  const [cmd, cmdArgs] = !fence ? [cmd0, args0] : jail.wrap(cmd0, args0, {
     denyRead: [...deniedPaths(dataDir), ...userHermes(process.env, hermes.home), recordsDir(hermes)],
     allowWrite: [dirs.home, dirs.hermes, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
     denyWrite: [path.join(dirs.hermes, 'skills'), ...(writesWorktree ? commitDenies(ws) : [])],

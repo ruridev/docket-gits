@@ -245,6 +245,15 @@ function writeShim(dir) {
   let current = null;
   try { current = fs.readFileSync(file, 'utf8'); } catch { /* not written yet */ }
   if (current !== body) fs.writeFileSync(file, body, { mode: 0o755 });
+  // Windows (easy mode, runmode.js): Git Bash runs the one above; cmd and PowerShell need a .cmd
+  if (process.platform === 'win32') {
+    const cmd = `@"${process.execPath}" "${path.join(__dirname, 'act-cli.js')}" %*
+`;
+    const cmdFile = `${file}.cmd`;
+    let now = null;
+    try { now = fs.readFileSync(cmdFile, 'utf8'); } catch { /* not written yet */ }
+    if (now !== cmd) fs.writeFileSync(cmdFile, cmd);
+  }
   return dir;
 }
 
