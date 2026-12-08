@@ -7,11 +7,12 @@
 - [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`
 - `claude` (Claude Code), logged in. AI runs use its [sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing), which is built in on macOS and needs `bubblewrap` and `socat` on Linux; runs refuse to start without it
 - Optional: [Hermes Agent](https://github.com/NousResearch/hermes-agent) (`hermes` on `PATH`) and a model server on this PC, for workspaces that use a local model. It needs the OS sandbox (macOS, or `bubblewrap` on Linux)
+- Optional, for the same: [OpenCode](https://opencode.ai) 1.19.6 (`npm install -g opencode-ai@1.19.6`, `opencode` on `PATH`) and `ripgrep` (`rg` on `PATH`; without it OpenCode tries to download it, which the sandbox blocks). It needs the OS sandbox too. Use that version: how docket-gits keeps a repository's own OpenCode plugins out was checked with it ([SECURITY.md](SECURITY.md#opencode))
 - `git`. AI runs work in a git worktree of the pull request; tests that need a database or other service use the one you already run on `localhost` (turn on **Let AI runs use local ports** in Claude settings for that). Tests that start containers themselves (for example `docker compose run`) can't run inside the sandbox: start the services first
 
 ## Windows
 
-AI runs, setup commands, the browser for Playwright and Hermes run only inside an OS sandbox, and Windows has none that docket-gits or Claude Code can use, so on Windows itself they don't run. On Windows, run docket-gits in Docker, in a Linux container, where the sandbox works. This repository doesn't ship a Docker image yet.
+AI runs, setup commands, the browser for Playwright, OpenCode and Hermes run only inside an OS sandbox, and Windows has none that docket-gits or Claude Code can use, so on Windows itself they don't run. On Windows, run docket-gits in Docker, in a Linux container, where the sandbox works. This repository doesn't ship a Docker image yet.
 
 ## First run
 
