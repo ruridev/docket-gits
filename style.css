@@ -211,6 +211,11 @@
   .settings-submenu { display: flex; flex-direction: column; border-left: 1px solid var(--border); margin-left: 12px; padding-left: 4px; }
   .settings-pane h3 { margin: 0 0 16px; font-size: 16px; }
   .tip { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+  .pending-item .pending-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .pending-item .pending-body { white-space: pre-wrap; word-break: break-word; background: var(--lane); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; font: inherit; }
+  .pending-item .pending-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .pending-acts { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .pending-acts td { padding: 4px 8px 4px 0; border-top: 1px solid var(--border); vertical-align: top; }
   .tip summary { cursor: pointer; font-weight: 600; }
   /* Tip illustrations. Drawn by passing fake data to the real render functions (not interactive) */
   .tip-shot { margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: auto; max-height: 420px; }

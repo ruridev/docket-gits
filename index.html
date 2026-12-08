@@ -12,7 +12,7 @@
 <body>
 <header>
   <h1><a href="#"><svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><path d="M30 9q1-6 7-5M33 9q3-3 6-1"/><circle cx="32" cy="34" r="24" fill="#f2c94c"/><circle cx="23" cy="29" r="3.2" fill="#1f2328" stroke="none"/><circle cx="41" cy="29" r="3.2" fill="#1f2328" stroke="none"/><circle cx="24" cy="28" r="1" fill="#fff" stroke="none"/><circle cx="42" cy="28" r="1" fill="#fff" stroke="none"/><ellipse cx="32" cy="39" rx="9" ry="5" fill="#f2994a"/><path d="M24 39h16"/><circle cx="15" cy="37" r="3" fill="#f4a6a6" stroke="none"/><circle cx="49" cy="37" r="3" fill="#f4a6a6" stroke="none"/></svg>docket-gits</a></h1>
-  <nav class="tabs"><a href="#review" data-view="review"><span data-i18n="tab.review"></span><span class="badges"></span></a><a href="#receive" data-view="receive"><span data-i18n="tab.receive"></span><span class="badges"></span></a><a href="#plan" data-view="plan"><span data-i18n="tab.roadmap"></span></a></nav>
+  <nav class="tabs"><a href="#review" data-view="review"><span data-i18n="tab.review"></span><span class="badges"></span></a><a href="#receive" data-view="receive"><span data-i18n="tab.receive"></span><span class="badges"></span></a><a href="#plan" data-view="plan"><span data-i18n="tab.roadmap"></span></a><a href="#pending" data-view="pending"><span data-i18n="tab.pending"></span><span class="badges"></span></a></nav>
   <div class="hdr-mid"><details class="ws" id="ws-menu"><summary></summary><nav></nav></details></div>
   <span id="auto-chip" class="auto-chip" hidden></span>
   <details class="user-menu"><summary id="viewer"></summary><nav><a href="#settings" data-i18n="settings"></a><a href="#tips">Tip</a><a href="#about">About</a></nav></details>
@@ -59,6 +59,7 @@
   <button data-open-consent data-i18n="consent.open"></button>
 </main>
 <main id="settings" class="page" hidden></main>
+<main id="pending" class="page" hidden></main>
 <footer class="site-foot"><a href="https://github.com/ruridev/docket-gits" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg></a></footer>
 
 <dialog id="review-dlg"></dialog>

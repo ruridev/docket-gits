@@ -66,7 +66,7 @@ let laneDrag = null;
 // The roadmap moved into the plan screen. Redirect old roadmap bookmarks (by sprint, by period, etc.) there
 const OLD_ROADMAP = ['#sprint', '#period', '#milestone', '#repo'];
 if (OLD_ROADMAP.includes(location.hash)) location.replace('#plan');
-const PAGES = ['about', 'tips', 'settings'];
+const PAGES = ['about', 'tips', 'settings', 'pending'];
 const view = () => (!location.hash ? 'home' : location.hash === '#receive' ? 'receive' : location.hash === '#plan' ? 'plan' : PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'review');
 const REVIEW_ICON = { APPROVED: '✅', CHANGES_REQUESTED: '🔴', COMMENTED: '💬', DISMISSED: '⚪', PENDING: '⏳' };
 
@@ -254,6 +254,11 @@ function render() {
   document.querySelectorAll('nav.tabs a[data-view]').forEach((a) => {
     const v = a.dataset.view;
     if (v === 'plan') return a.classList.toggle('on', v === view());
+    if (v === 'pending') {
+      const n = (board.pending || []).length;
+      a.querySelector('.badges').innerHTML = n ? `<span class="badge" style="background:var(--warn)" title="${esc(tr('pend.head'))}">${n}</span>` : '';
+      return a.classList.toggle('on', v === view());
+    }
     if (board.lastFetchedAt && (v === view() || seenSig[v] === undefined)) seenSig[v] = tabSig(v);
     a.title = board.lastFetchedAt ? tr('lastFetched', { ago: ago(board.lastFetchedAt) }) : '';
     a.classList.toggle('on', v === view());
@@ -275,6 +280,7 @@ function render() {
   $('#home').hidden = !home;
   if (about && !$('#about').innerHTML) renderAbout(); // Changing the language reloads the page, so draw this only once
   if (home) renderHome();
+  if (view() === 'pending') renderPending();
   renderAuto(Object.keys(board.config.repos || {}));
   if (page || home || plan) return;
   const hidden = hiddenOf('repos', view());
@@ -658,6 +664,74 @@ document.addEventListener('change', (ev) => {
 });
 document.addEventListener('click', (ev) => {
   if (ev.target.closest('[data-auto-off]')) setAuto({ all: false });
+});
+
+// ---------- Pending list (docket-act) ----------
+// What AI runs asked to send to the Git hosting and docket-gits holds for the user: shown exactly as it will be sent.
+// Approving sends it as is; rejecting drops it. Below, the latest writes, approvals and refusals
+
+const pendingOk = new Set(); // Items whose failed check steps the user ticked
+let pendingShown = '';
+const actLabel = (a) => (['comment', 'line-comment', 'reply', 'push', 'merge'].includes(a) ? tr(`pend.act.${a}`) : a);
+function pendingItemHtml(i) {
+  const t = i.target || {};
+  const where = `<a href="${esc(safeUrl(t.url))}" target="docket-viewer">${esc(t.repo)}#${esc(t.number)}</a>`;
+  let what = '';
+  if (i.action === 'push') {
+    const p = i.push || {};
+    what = `<div>${tr('pend.pushTo', { n: (p.commits || []).length, branch: `<code>${esc(t.branch)}</code>` })}</div>
+      <ul>${(p.commits || []).map((c) => `<li><code>${esc(c.sha.slice(0, 7))}</code> ${esc(c.subject)}</li>`).join('')}</ul>
+      <div class="muted">${(p.files || []).map(esc).join(', ')}</div>
+      ${p.risky?.length ? `<div class="banner" style="margin:8px 0 0">${tr('pend.risky', { files: p.risky.map(esc).join(', ') })}</div>` : ''}`;
+  } else {
+    const loc = i.action === 'line-comment' ? `<div class="muted"><code>${esc(i.path)}:${esc(i.line)}</code></div>`
+      : i.action === 'reply' ? `<div class="muted"><a href="${esc(safeUrl(i.to))}" target="docket-viewer">${tr('pend.thread')}</a></div>` : '';
+    what = `${loc}<pre class="pending-body">${esc(i.body)}</pre>`;
+  }
+  return `<section class="finding pending-item" data-pending="${esc(i.id)}">
+    <div class="pending-head"><b>${where}</b> <span class="chip">${esc(actLabel(i.action))}</span> <span class="muted">${tr(t.mine ? 'pend.mine' : 'pend.others')} · ${esc(ago(i.at))}</span></div>
+    ${what}
+    ${i.checks ? checksHtml(i, pendingOk.has(i.id)) : ''}
+    ${i.status === 'failed' ? `<div class="banner" style="margin:8px 0 0">${tr('pend.failed', { msg: esc(i.error || '') })}</div>` : ''}
+    <div class="pending-actions"><button class="primary" data-pending-approve="${esc(i.id)}" ${checksFailedOf(i) && !pendingOk.has(i.id) ? 'disabled' : ''}>${tr('pend.approve')}</button><button data-pending-reject="${esc(i.id)}">${tr('pend.reject')}</button></div>
+  </section>`;
+}
+function renderPending() {
+  const items = board.pending || [];
+  const acts = [...(board.acts || [])].reverse();
+  const sig = JSON.stringify([items, acts, [...pendingOk], lang]);
+  if (sig === pendingShown) return;
+  pendingShown = sig;
+  $('#pending').innerHTML = `<h2>${tr('pend.head')}</h2>
+    <p class="muted">${tr('pend.help')}</p>
+    ${items.map(pendingItemHtml).join('') || `<p class="muted">${tr('pend.none')}</p>`}
+    <h2>${tr('pend.recent')}</h2>
+    ${acts.length ? `<table class="pending-acts"><tbody>${acts.map((a) => `<tr><td class="muted">${esc(new Date(a.at).toLocaleString(lang))}</td><td>${esc(a.repo)}#${esc(a.number)}</td><td>${esc(actLabel(a.action))}</td>
+      <td>${tr(`pend.out.${['sent', 'queued', 'refused', 'approved', 'rejected', 'failed'].includes(a.outcome) ? a.outcome : 'failed'}`)}</td>
+      <td>${a.url ? `<a href="${esc(safeUrl(a.url))}" target="docket-viewer">${esc(a.url.replace(/^https:\/\/[^/]+\//, ''))}</a>` : `<span class="muted">${esc(a.reason || '')}</span>`}</td></tr>`).join('')}</tbody></table>` : `<p class="muted">${tr('pend.none')}</p>`}`;
+}
+document.addEventListener('change', (ev) => {
+  const item = ev.target.closest?.('[data-pending]');
+  if (!item || !ev.target.matches('[data-checks-ok]')) return;
+  if (ev.target.checked) pendingOk.add(item.dataset.pending);
+  else pendingOk.delete(item.dataset.pending);
+  renderPending();
+});
+document.addEventListener('click', async (ev) => {
+  const t = ev.target.closest('[data-pending-approve], [data-pending-reject]');
+  if (!t) return;
+  const approve = t.matches('[data-pending-approve]');
+  const id = approve ? t.dataset.pendingApprove : t.dataset.pendingReject;
+  t.disabled = true;
+  try {
+    await api(`/api/pending/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { id, confirmChecks: pendingOk.has(id) } });
+    pendingOk.delete(id);
+    if (approve) toast(tr('pend.sent'), true);
+  } catch (err) {
+    toast(err.message);
+  }
+  pendingShown = '';
+  await load();
 });
 
 // ---------- Decision dialog ----------
@@ -1290,7 +1364,7 @@ async function openSettings() {
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
-    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky'],
+    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
     'agent-run': ['maxConcurrent', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1451,6 +1525,10 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.selfReviewMax')}</label><input data-cfg="selfReviewMax" type="number" min="1" max="20" value="${esc(cfg.selfReviewMax ?? 5)}"></div>
           <div class="form-row"><label><input type="checkbox" data-cfg="autoHoldRisky" ${cfg.autoHoldRisky !== false ? 'checked' : ''}> ${tr('s.autoHoldRisky')}</label></div>
           <p class="muted">${tr('s.autoHolds.help')}</p>
+          <h4>${tr('s.actMine')}</h4>
+          <div class="form-row"><label><input type="checkbox" data-cfg="actMineAuto" ${cfg.actMineAuto === true ? 'checked' : ''}> ${tr('s.actMineAuto')}</label></div>
+          <div class="form-row"><label>${tr('s.actMineMax')}</label><input data-cfg="actMineMax" type="number" min="0" max="100" value="${esc(cfg.actMineMax ?? 10)}"></div>
+          <p class="muted">${tr('s.actMine.help')}</p>
           ${resetBtn('agent-checks')}
         </div>
         <div class="settings-pane" data-pane-body="agent-roadmap">
@@ -1564,7 +1642,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
