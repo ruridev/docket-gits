@@ -6,7 +6,7 @@
 // Client and browser server must be the same Playwright version, and what the project has installed is only known
 // when it connects, so the gateway reads the version from the connection and starts a browser of that version.
 // The run drives that browser (it can open file:// URLs, and the Playwright server saves files and makes requests
-// for it), so the browser server runs in jail.js's sandbox like a run: it can't read credentials or docket data,
+// for it), so the browser server runs in jail.js's sandbox like a run: it can't read credentials or docket-gits' data,
 // writes only its temp folder, and reaches only loopback. Page traffic goes through a proxy here that only lets
 // through hosts resolving to loopback (the dev server the run started). On Linux the sandbox has a loopback of its
 // own and reaches only that proxy; its Playwright server is reached through a Unix socket. Without that sandbox

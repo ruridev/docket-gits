@@ -10,7 +10,7 @@ const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { HOME: DOCKET_HOME, ghEnvNow, REGISTRIES, deniedPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { HOME: DOCKET_HOME, ghEnvNow, REGISTRIES, deniedPaths, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
 const { startGitHubProxy, socketOf, tokenSource } = require('./github-proxy');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
@@ -1144,6 +1144,7 @@ function sanitizeConfig(body) {
   if ('ghUser' in out && !/^([\w-]{1,39})?$/.test(out.ghUser.trim())) delete out.ghUser;
   else if ('ghUser' in out) out.ghUser = out.ghUser.trim();
   if ('npmrc' in out && out.npmrc.trim() && !path.isAbsolute(out.npmrc.trim())) delete out.npmrc;
+  if ('runDenyRead' in out) out.runDenyRead = denyPaths(out.runDenyRead);
   if ('riskyPaths' in out) out.riskyPaths = out.riskyPaths.filter((p) => typeof p === 'string' && p.trim() && p.length <= 200 && !/[\n\r]/.test(p)).map((p) => p.trim()).slice(0, 100);
   if ('selfReviewMax' in out) out.selfReviewMax = selfReviewMax(out.selfReviewMax);
   // A pattern must name each split apart ({name}) and give a valid branch name
@@ -1235,10 +1236,11 @@ const logKeepMs = (days) => (Number(days) >= 1 ? Number(days) : DEFAULT_CONFIG.l
 // Start claude in its own process group writing output to files, so a server restart neither stops it nor loses its result
 // ws: the run's workspace from withWorkspace. Claude runs in ws.cwd; it reaches GitHub only through the gatekeeper
 // readOnly: review / self-review / fix plan, which edit no files. mode: 'compose' for the text of a post
-// One gateway for every run, started the first time a run needs it
+// One gateway for every run, started the first time a run needs it. It serves all workspaces, so it can't read
+// the folders any of them names (as they are when it starts)
 let browserGateway = null;
 function browserEndpoint() {
-  browserGateway = browserGateway || outsideWorkspace(() => startGateway({ home: DOCKET_HOME, denyRead: deniedPaths(DATA_DIR) })).catch((e) => {
+  browserGateway = browserGateway || outsideWorkspace(() => startGateway({ home: DOCKET_HOME, denyRead: [...deniedPaths(DATA_DIR), ...[...openWs.values()].flatMap((w) => denyPaths(w.config.runDenyRead))] })).catch((e) => {
     browserGateway = null;
     throw e;
   });

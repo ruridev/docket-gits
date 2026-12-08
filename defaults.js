@@ -16,6 +16,9 @@ const DEFAULT_CONFIG = {
   runDomains: REGISTRIES,
   // Env vars for AI runs, KEY=VALUE per line (a local test database's password, ...). The run's commands can read them
   runEnv: '',
+  // Folders runs, setup commands and the browser can't read, on top of the usual places of credentials
+  // (absolute or under ~, one per line; see denyPath in workspace.js)
+  runDenyRead: [],
   // A Chromium for the runs' Playwright tests, started outside the sandbox (browser.js). Off: browser tests can't run
   runBrowser: false,
   // Reviews and self-reviews run the tests themselves (off: they only read the code; the author ran them)

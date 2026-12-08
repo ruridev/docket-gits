@@ -2,7 +2,7 @@
 
 // An OS sandbox for what docket-gits itself starts on a pull request's behalf outside Claude Code's sandbox:
 // the repository's setup command and the browser for Playwright. Both handle files the pull request controls,
-// so they get the same fence as a run: no reading credentials or docket data, writing only where they must,
+// so they get the same fence as a run: no reading credentials or docket-gits' data, writing only where they must,
 // and the network only through docket-gits (a proxy port) or loopback.
 // macOS: sandbox-exec. Linux (and so Windows through WSL2): bubblewrap, with the allowed ports bridged in by
 // jail-bridge.js. Elsewhere available() is false and callers don't start what would run unfenced.

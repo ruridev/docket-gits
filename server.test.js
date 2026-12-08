@@ -734,6 +734,12 @@ test('sanitizeConfig: drops unknown keys and values of the wrong type', () => {
   assert.deepEqual(sanitizeConfig({ consentVersion: 1 }), {}); // consent cannot be changed from the settings screen
 });
 
+test('sanitizeConfig: folders runs can\'t read are kept normalized; anything else is dropped', () => {
+  assert.deepEqual(sanitizeConfig({ runDenyRead: ['~/keys/', 'relative', '~', '~/a/../b', '~/keys'] }), { runDenyRead: ['~/keys'] });
+  assert.deepEqual(sanitizeConfig({ runDenyRead: '~/keys' }), {});
+  assert.deepEqual(DEFAULT_CONFIG.runDenyRead, []);
+});
+
 test('readTail: reads only the tail and drops the cut-off first line', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-tail-')), 'a.out');
   fs.writeFileSync(file, 'line1\nline2\nline3\n');

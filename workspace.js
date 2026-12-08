@@ -39,16 +39,27 @@ const SECRET_PATHS = ['~/.ssh', '~/.config/gh', '~/Library/Keychains', '/Library
   '~/.yarnrc.yml', '~/.bundle/config', '~/.m2/settings.xml', '~/.gradle/gradle.properties', '~/.composer/auth.json',
   ...(process.env.CLAUDE_CONFIG_DIR ? [path.join(path.resolve(process.env.CLAUDE_CONFIG_DIR), '.credentials.json')] : [])];
 
-// The other docket apps' data (their sign-in secrets): with it a run could sign in to their APIs on local ports.
-// Their default places (docket-jobs outside its clone, both in a clone next to this one) and any set in the env
-const DOCKET_DATA_PATHS = ['~/Library/Application Support/docket-jobs', '~/.local/share/docket-jobs',
-  ...['docket', 'docket-jobs'].map((r) => path.join(path.dirname(__dirname), r, 'data')),
-  ...[process.env.DOCKET_PORTAL_DATA, process.env.DOCKET_JOBS_DATA_DIR].filter(Boolean).map((p) => path.resolve(p))];
+// A folder the user named for runs not to read (settings: runDenyRead): an absolute path or one under ~, without
+// .. parts, normalized; null when it isn't one. Not / or the home folder itself: runs work under them
+function denyPath(p) {
+  const s = typeof p === 'string' ? p.trim() : '';
+  if (!s || s.length > 300 || /[\0\r\n]/.test(s)) return null;
+  const parts = s.split(/[/\\]+/);
+  if (parts.includes('..')) return null;
+  if (parts[0] === '~') {
+    const rest = parts.slice(1).filter((x) => x && x !== '.');
+    return rest.length ? `~/${rest.join('/')}` : null;
+  }
+  if (!path.isAbsolute(s)) return null;
+  const abs = path.resolve(s);
+  return abs === path.parse(abs).root || abs === path.resolve(os.homedir()) ? null : abs;
+}
+const denyPaths = (list) => [...new Set((Array.isArray(list) ? list : []).map(denyPath).filter(Boolean))].slice(0, 100);
 
-// What runs, the setup command and the browser can't read: credentials and the data of the docket apps
-// and the clones, worktrees and caches of the other workspaces (see workspaces.js)
+// What runs, the setup command and the browser can't read: credentials, docket-gits' data, the folders the
+// workspace's settings name, the clones, worktrees and caches of the other workspaces (see workspaces.js)
 // and the npmrc files workspaces name for their setup commands (they hold registry tokens)
-const deniedPaths = (dataDir) => [...SECRET_PATHS, ...DOCKET_DATA_PATHS, dataDir, ...(current()?.otherHomes || []), ...(current()?.npmrcs || [])].filter(Boolean);
+const deniedPaths = (dataDir) => [...SECRET_PATHS, dataDir, ...denyPaths(current()?.config?.runDenyRead), ...(current()?.otherHomes || []), ...(current()?.npmrcs || [])].filter(Boolean);
 
 // Env vars a run keeps. Everything else (GITHUB_TOKEN, SSH_AUTH_SOCK, other tools' secrets) is dropped.
 // CLAUDECODE and the like are dropped too: claude refuses to start nested in another session
@@ -360,7 +371,7 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
 
 // The repository's setup command (config repos[repo].setup), run by the server in the worktree before the run.
 // The command is the user's, but what it installs and how is up to the pull request (lockfile, .npmrc, install
-// code), so it runs in jail.js's sandbox like a run: it can't read credentials or docket data, writes only the
+// code), so it runs in jail.js's sandbox like a run: it can't read credentials or docket-gits' data, writes only the
 // worktree, the package cache and its own temp folder, and reaches the network only through setup-proxy.js,
 // which lets it read registries (adding the user's registry tokens itself) and nothing else.
 // sandbox: { port, proxy (its URL with this command's secret), certFile, userconfig, denyRead } from the server; without it (no OS sandbox here) the command
@@ -430,4 +441,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { HOME, ghEnvNow, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { HOME, ghEnvNow, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

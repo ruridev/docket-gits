@@ -32,8 +32,8 @@ Please report security problems privately through [GitHub's private vulnerabilit
 
 ## What a run can still do
 
-- Read what your `gh` login can read on GitHub, and files your user can read outside the denied paths (other repositories in your working directory, shell history, other tools' settings).
-- Reach the local ports you allow. A local service without authentication would be reachable.
+- Read what your `gh` login can read on GitHub, and files your user can read outside the denied paths (other repositories in your working directory, shell history, other tools' settings, the data of other apps on this PC). Add folders where you keep secrets under **Folders AI runs can't read**.
+- Reach the local ports you allow. A local service without authentication would be reachable, and so would the API of any other app on this PC that listens on a local port, with whatever sign-in secret the run could read.
 - Read the values you put in **Env vars for AI runs**: they reach runs and the setup command, and so the pull request's code.
 - Leave files in the worktree. Files that are not in git stay for the next run, so a review run that read a hostile comment can leave something a later fix run uses.
 - Send what it read to a package registry you turned on for the repository, by publishing with a token of its own.
@@ -64,7 +64,7 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 
 ## Claude Code's sandbox
 
-- Bash commands run in [Claude Code's sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing). A run can't read credential stores (`~/.ssh`, `~/.config/gh`, the macOS keychain, `~/.aws`, `~/.netrc`, `~/.npmrc`, `~/.gitconfig` (runs get a copy with only your name and email), ...) or docket-gits' `data/`.
+- Bash commands run in [Claude Code's sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing). A run can't read credential stores (`~/.ssh`, `~/.config/gh`, the macOS keychain, `~/.aws`, `~/.netrc`, `~/.npmrc`, `~/.gitconfig` (runs get a copy with only your name and email), ...) or docket-gits' `data/`, nor the folders listed under **Folders AI runs can't read** (settings of the workspace; the setup command, Hermes and the browser for Playwright can't read them either).
 - It can write only to its worktree, to what a commit needs in docket-gits' clone, and to the package cache. It can't change that clone's git config or hooks, or any branch outside `docket/`.
 - Runs refuse to start if the sandbox is unavailable.
 - Claude's own tools follow the same rules: reading those paths and editing your working directory are denied, web fetch and search are off, and your MCP servers are not loaded.
@@ -125,5 +125,5 @@ A workspace can run its AI work with [Hermes Agent](https://github.com/NousResea
 - The server listens on `127.0.0.1` only, and rejects requests from other web pages. The API needs the signed-in session (see [Signing in](usage.md#signing-in)); a program running as your user can still read `data/`, so this is no defense against malware on your account. Don't run docket-gits on a PC you share with other people.
 - `data/` (settings, state, logs, results waiting to be published) is readable only by you (0700, files 0600).
 - Fix runs may edit files under `.claude/skills` of their worktree without asking only when **Let fix runs edit .claude/skills** is on in Claude settings (off by default), so an instruction hidden in a comment can't slip into a skill unnoticed; such edits are part of the commits you check before publishing.
-- Importing `docket-settings.json` never changes what AI runs may reach (skill edits, local ports, hosts, env vars, the browser) or local folders (working directories, plan folder). **Extra claude args** and **Read-only tools** were removed: saved values are ignored and dropped on the next save.
+- Importing `docket-settings.json` never changes what AI runs may reach (skill edits, local ports, hosts, env vars, folders they can't read, the browser) or local folders (working directories, plan folder). **Extra claude args** and **Read-only tools** were removed: saved values are ignored and dropped on the next save.
 

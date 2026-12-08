@@ -106,7 +106,6 @@ test('agentSettings / agentArgs: what a commit needs is writable; config, hooks 
   assert.deepEqual(s.filesystem.allowWrite, ['/wt', '/d/cache', `/tmp/pnpm-store-operation-locks-${uid}`, `/tmp/pnpm-dir-locks-${uid}`, tmp, '/c/.git/objects', '/c/.git/worktrees/x', '/c/.git/refs/heads/docket', '/c/.git/logs/refs/heads/docket']);
   for (const p of ['/c/.git/config', '/c/.git/hooks', '/c/.git/packed-refs', '/c/.git/worktrees/x/commondir', '/c/.git/worktrees/x/gitdir']) assert.ok(s.filesystem.denyWrite.includes(p), p);
   for (const p of ['~/.ssh', '~/.config/gh', '~/Library/Keychains', '~/.config/git/credentials', '~/.config/github-copilot', '/data']) assert.ok(s.filesystem.denyRead.includes(p), p);
-  for (const p of ['~/Library/Application Support/docket-jobs', path.join(path.dirname(__dirname), 'docket', 'data')]) assert.ok(s.filesystem.denyRead.includes(p), p);
   const args = agentArgs({ ws, workdir: '/w', dataDir: '/data', deny: ['Write'], network: { allowLocal: false, domains: [] } });
   const settings = JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.network;
   assert.equal(settings.allowLocalBinding, false);
@@ -344,4 +343,25 @@ test('agentEnv: gives the Bash tool a longer time limit by default, which runEnv
   assert.equal(env.BASH_DEFAULT_TIMEOUT_MS, '300000');
   assert.equal(env.BASH_MAX_TIMEOUT_MS, '600000');
   assert.equal(agentEnv({ PATH: '/bin' }, { home: '/d', extra: { BASH_DEFAULT_TIMEOUT_MS: '120000' } }).BASH_DEFAULT_TIMEOUT_MS, '120000');
+});
+
+test('denyPath: folders the user names for runs not to read are absolute or under ~, normalized, never / or the home folder', () => {
+  const { denyPath, denyPaths } = require('./workspace');
+  assert.equal(denyPath('~/a//b/'), '~/a/b');
+  assert.equal(denyPath(' ~/.secrets '), '~/.secrets');
+  assert.equal(denyPath(path.join(os.tmpdir(), 'x', '.')), path.join(os.tmpdir(), 'x'));
+  for (const bad of ['', '~', '~/', path.parse(os.tmpdir()).root, os.homedir(), 'relative/dir', '~/a/../b', `${os.tmpdir()}/../x`, 'a\nb', 7, null, 'x'.repeat(301)]) assert.equal(denyPath(bad), null, String(bad));
+  assert.deepEqual(denyPaths(['~/a', '~/a/', 'nope', '~/b']), ['~/a', '~/b']);
+  assert.deepEqual(denyPaths('~/a'), []);
+});
+
+test('deniedPaths: credentials and docket-gits\' data, plus what the workspace names; no other app by name', () => {
+  const { deniedPaths, SECRET_PATHS } = require('./workspace');
+  const { inWorkspace } = require('./context');
+  const outside = deniedPaths('/data');
+  assert.deepEqual(outside, [...SECRET_PATHS, '/data']);
+  assert.ok(!outside.some((p) => /docket(?!-gits)/.test(p.replace('/data', ''))), outside.join(' '));
+  const inside = inWorkspace({ config: { runDenyRead: ['~/.config/example', 'relative'] } }, () => deniedPaths('/data'));
+  assert.deepEqual(inside, [...SECRET_PATHS, '/data', '~/.config/example']);
+  for (const p of ['~/.ssh', '~/.config/gh', '~/.aws', '~/.config/gcloud', '~/.azure']) assert.ok(SECRET_PATHS.includes(p), p);
 });
