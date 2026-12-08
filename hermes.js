@@ -8,8 +8,10 @@
 //     gateway starts inside the sandbox and ends with it), removed afterwards. So the run's record is kept apart:
 //     its events (--format stream-json) are written as they come, by the server, to one jsonl file per run in the
 //     records folder (by default <the user's Hermes home>/runs/docket-gits), which the run can't read;
-//   - a skill the run calls (/<skill> ...) is found in the user's Hermes skills folder (<Hermes home>/skills) and only
-//     it is copied into that home, read-only; -s is refused one-shot. Nothing else of the user's Hermes home is read;
+//   - docket-gits' own skills (skills.js) are copied into that home, read-only, as docket-gits-<name>: Hermes can't
+//     read the Claude Code plugin they come in. A skill of the user's the run calls (/<skill> ...) is found in the
+//     user's Hermes skills folder (<Hermes home>/skills) and only it is copied too; -s is refused one-shot. Nothing
+//     else of the user's Hermes home is read;
 //   - the network is the model server's port and the run's docket-act socket (act.js), its only way to the Git hosting;
 //   - the user's own Hermes folder, credentials, docket-gits data and other workspaces can't be read; only the run's
 //     home is writable, plus the worktree (and what a commit needs in the clone) for runs that change code or test;
@@ -24,6 +26,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const jail = require('./jail');
+const { copyForHermes } = require('./skills');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv } = require('./workspace');
 
 const EFFORTS = ['', 'none', 'low', 'medium', 'high'];
@@ -243,8 +246,10 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   // Hermes refuses a home that other users can write
   for (const d of [run, ...Object.values(dirs), path.join(run, 'hermes', 'skills')]) fs.chmodSync(d, 0o700);
-  const skill = skillOf(prompt, skillsDir);
-  if (skill) copySkill(skill.dir, path.join(dirs.skills, skill.name));
+  const own = copyForHermes(path.join(run, 'hermes', 'skills', 'docket-gits'));
+  const called = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
+  const skill = own.includes(called) ? { name: called } : skillOf(prompt, skillsDir);
+  if (skill?.dir) copySkill(skill.dir, path.join(dirs.skills, skill.name));
   const query = path.join(run, 'query.md');
   // What Hermes is asked, as sent (also the record's prompt)
   const sent = `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`;

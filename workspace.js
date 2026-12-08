@@ -190,16 +190,19 @@ function workdirPlugin(workdir, home = homeNow()) {
 // deny: more rules for the run's mode. --strict-mcp-config: the user's MCP servers run outside the sandbox
 // --setting-sources user: the worktree is the pull request's code, and its .claude/ (settings, hooks, skills,
 // plugins) would run outside the sandbox or widen it, so only the user's own settings load
-function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow() }) {
+// skills: docket-gits' own skills for the run (skills.js runPlugin): dir, the plugin to load for this run only (null:
+// the user installed it), and skills, the folder composite skills read action skills from
+function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow(), skills = null }) {
   const plugin = workdir && workdirPlugin(workdir, home);
   for (const dir of [...PNPM_LOCKS, runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const settings = agentSettings({ ws, workdir, dataDir, envPath, act, ...network });
   // Skills load from the plugin, so their relative links (../_shared/x.md) resolve there, outside --add-dir.
   // The Read tool wants a rule for the link and for where it points (the working directory's skills, which runs
   // can read already); --add-dir doesn't count for the latter
-  if (plugin) settings.permissions = { allow: [plugin, fs.realpathSync(path.join(workdir, '.claude', 'skills'))].map((p) => `Read(${abs(p)}/**)`) };
+  const readable = [...(plugin ? [plugin, fs.realpathSync(path.join(workdir, '.claude', 'skills'))] : []), ...(skills?.skills ? [skills.skills] : [])];
+  if (readable.length) settings.permissions = { allow: readable.map((p) => `Read(${abs(p)}/**)`) };
   return ['--settings', JSON.stringify(settings), '--setting-sources', 'user',
-    ...(workdir ? ['--add-dir', workdir] : []), ...(plugin ? ['--plugin-dir', plugin] : []),
+    ...(workdir ? ['--add-dir', workdir] : []), ...(plugin ? ['--plugin-dir', plugin] : []), ...(skills?.dir ? ['--plugin-dir', skills.dir] : []),
     '--strict-mcp-config', '--disallowedTools', [...agentToolDeny({ workdir, dataDir }), ...deny].join(',')];
 }
 

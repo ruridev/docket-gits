@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { readTail, pruneLogs, logStats, logLines } = require('./logs');
 const { killRun, isAgentRun, isAlive } = require('./procs');
-const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
+const { DEFAULT_CONFIG, sharedPrompt } = require('./defaults');
 const { CONSENT_VERSION, logKeepMs, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours } = require('./server');
 const { fillTemplate, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, PROMPT_SKILL, buildFixPlanPrompt, triageFrom, triageTargets, buildFixApplyPrompt, buildSelfApplyPrompt, buildCommentApplyPrompt, extractTagJson } = require('./prompts');
 const { searchQueries, filterByAuthors, mergeBoard, mergeMine, pendingThreads, pendingComments, DONE_KEEP_MS, doneKeepMs, RE_REQUEST_GRACE_MS } = require('./board');
@@ -762,9 +762,12 @@ test('buildReviewPrompt: (prompt) expands the configured prompt template', () =>
   assert.match(prompt, /<docket-findings>/);
 });
 
-test('buildReviewPrompt: uses the default prompt when the configured one is empty', () => {
-  const prompt = buildReviewPrompt({ url: 'https://x/1', number: 1, repo: 'o/r' }, { skill: PROMPT_SKILL }, '  ');
-  assert.match(prompt, /^Please review PR https:\/\/x\/1\.[\s\S]*`docket-act diff`/);
+test("buildReviewPrompt: calls the role's skill when the configured prompt is empty", () => {
+  const pr = { url: 'https://x/1', number: 1, repo: 'o/r' };
+  assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }, '  '), /^\/docket-gits:review https:\/\/x\/1\n/);
+  assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }, '', '', false, '/my-review https://x/1'), /^\/my-review https:\/\/x\/1\n/);
+  // The findings format asks how to fix each one
+  assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }), /"fix":"How to fix it"/);
 });
 
 test('buildFixPlanPrompt: (prompt) expands the configured fix prompt template', () => {
@@ -772,7 +775,7 @@ test('buildFixPlanPrompt: (prompt) expands the configured fix prompt template', 
   const prompt = buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, '{pr-url} に対応');
   assert.match(prompt, /^https:\/\/x\/3 に対応\n/);
   assert.match(prompt, /<docket-fix-plan>/);
-  assert.match(buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, ''), /^Please address the review comments on PR https:\/\/x\/3\.[\s\S]*`docket-act comments`/);
+  assert.match(buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, ''), /^\/docket-gits:address-comments https:\/\/x\/3\n/);
 });
 
 test('apply prompts: follow the steps of the first instruction even without a skill', () => {
@@ -812,7 +815,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'skills.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -997,14 +1000,19 @@ test('searchLimits: defaults for cleared values, kept within 1-1000', () => {
   assert.deepEqual(searchLimits({ reviewLimit: -3, mineLimit: 1 }), { open: 1, merged: 1, mine: 1 });
 });
 
-test('sharedPrompt: empty or a default of any language uses the UI language default; edited prompts are used as is', () => {
-  assert.equal(sharedPrompt({ reviewPrompt: '', uiLang: 'ko' }, 'reviewPrompt'), DEFAULT_PROMPTS.ko.reviewPrompt);
-  // Japanese default saved in an older config.json
-  assert.equal(sharedPrompt({ fixPrompt: DEFAULT_PROMPTS.ja.fixPrompt, uiLang: 'en' }, 'fixPrompt'), DEFAULT_PROMPTS.en.fixPrompt);
-  // English when the language is unset or unknown
-  assert.equal(sharedPrompt({ reviewPrompt: '  ', uiLang: 'fr' }, 'reviewPrompt'), DEFAULT_PROMPTS.en.reviewPrompt);
-  assert.equal(sharedPrompt({ reviewPrompt: 'Review {pr-url}', uiLang: 'ko' }, 'reviewPrompt'), 'Review {pr-url}');
-  for (const l of ['ko', 'en']) for (const k of ['reviewPrompt', 'fixPrompt']) assert.match(DEFAULT_PROMPTS[l][k], /\{pr-url\}/);
+test("sharedPrompt: empty or a default an earlier version saved is no prompt (the role's skill); edited prompts are used as is", () => {
+  assert.equal(sharedPrompt({ reviewPrompt: '  ' }, 'reviewPrompt'), '');
+  // The English default review prompt of the version before the skills, saved in an older config.json
+  const earlier = [
+    'Please review PR {pr-url}.',
+    '',
+    '- Check the overview with `docket-act view` and the changes with `docket-act diff`. Read the surrounding code if needed.',
+    '- List what should be fixed in terms of correctness (bugs, edge cases, error handling), security, performance and readability. Avoid matters of taste.',
+    '- Give each one a severity of must (breaks if not fixed) / want (better fixed) / imo (opinion) / nit (minor).',
+    '- Attach the file and the line number in the diff to each finding, and write concretely why it is a problem and how to fix it.',
+  ].join('\n');
+  assert.equal(sharedPrompt({ reviewPrompt: earlier }, 'reviewPrompt'), '');
+  assert.equal(sharedPrompt({ reviewPrompt: 'Review {pr-url}' }, 'reviewPrompt'), 'Review {pr-url}');
 });
 
 test('withPlanLock: runs work on the same plan in order; a failure does not block the next', async () => {

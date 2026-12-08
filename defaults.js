@@ -1,6 +1,7 @@
 'use strict';
 
-// Default settings (config.json holds only what the user changed on top of these) and the default shared prompts
+// Default settings (config.json holds only what the user changed on top of these). What runs are told by default
+// is in the plugin's skills (skills.js)
 
 const crypto = require('node:crypto');
 const { REGISTRIES } = require('./workspace');
@@ -43,13 +44,19 @@ const DEFAULT_CONFIG = {
   authors: [],
   // { "owner/name": { skill: "be-review", args: "{pr-number}", cwd: "", selfSkill: "", selfArgs: "", fixSkill: "", fixArgs: "", setup: "" } }
   // setup: shell command the server runs in the worktree before each run, outside the sandbox (see runSetup in workspace.js)
-  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty uses the shared prompts)
+  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty: the role's skill, see roles)
   repos: {},
-  // Review and self-review instructions for repos that use the "configured prompt" (PROMPT_SKILL) instead of a skill, or have no skill set. Empty = default for the UI language (DEFAULT_PROMPTS)
+  // The skill each role's runs use where a repository sets none (skills.js ROLES): { review, selfReview, fix, selfFix },
+  // "docket-gits:<name>" for one of the plugin's, else a skill of the user's own. Missing: the plugin's default
+  roles: {},
+  // The user's own instructions instead of the role's skill, for review and self-review and for review comments, in
+  // repositories with no skill set or set to the prompt. Empty: the role's skill
   reviewPrompt: '',
-  // Instructions for handling review comments in repos that use the "configured prompt" or have no fix skill. Empty = default for the UI language
   fixPrompt: '',
-  // UI language (ja / ko / en). Sent when the page opens; picks the default shared prompts
+  // Outer limits of every AI run (a composite skill loops inside it): its turns and minutes. 0: no limit
+  runMaxTurns: 200,
+  runMaxMinutes: 120,
+  // UI language (ja / ko / en). Sent when the page opens
   uiLang: '',
   // URL of the GitHub Project shown on the roadmap screen (e.g. https://github.com/orgs/acme/projects/1)
   projects: [],
@@ -124,66 +131,15 @@ const DEFAULT_CONFIG = {
   lanes: {},
 };
 
-// Default shared prompts. If the setting is empty, the one for the UI language is used
-const DEFAULT_PROMPTS = {
-  ja: {
-    reviewPrompt: `PR {pr-url} をレビューしてください。
-
-- \`docket-act view\` で概要を、\`docket-act diff\` で差分を確認する。必要なら周辺のコードも読む。
-- 正しさ (バグ・境界値・エラー処理)・セキュリティ・性能・可読性の観点で、修正すべき点を挙げる。好みの問題は避ける。
-- 重要度は must (直さないと壊れる) / want (直した方がよい) / imo (意見) / nit (些細) のいずれかにする。
-- 各指摘は該当するファイルと diff 上の行番号を添え、なぜ問題か・どう直すかを具体的に書く。`,
-    fixPrompt: `PR {pr-url} に付いたレビュー指摘に対応してください。
-
-- カレントディレクトリが対象リポジトリの clone でなければ、何もせず理由を返す。
-- 未コミットの変更があれば、何もせず理由を返す (ユーザーの作業を消さないため)。
-- PR ブランチはカレントディレクトリにチェックアウト済み。
-- 未解決のレビュースレッドとPR コメントを \`docket-act comments\` で取得し、指摘ごとに修正・返信のどちらで対応するかを決める。
-- 修正は 1 指摘 1 コミットにし、既存のコミットメッセージの書き方に合わせる。push は \`docket-act push\` で行う (force しない)。
-- 返信には対応したコミット SHA を含める。スレッドへは \`docket-act reply --to <スレッドの URL> --body ...\`、PR コメントへは元のコメントを引用して \`docket-act comment --body ...\` で返信する。`,
-  },
-  ko: {
-    reviewPrompt: `PR {pr-url} 를 리뷰해 주세요.
-
-- \`docket-act view\` 로 개요를, \`docket-act diff\` 로 변경 내용을 확인한다. 필요하면 주변 코드도 읽는다.
-- 정확성 (버그·경계값·오류 처리)·보안·성능·가독성 관점에서 고쳐야 할 점을 든다. 취향 문제는 피한다.
-- 중요도는 must (고치지 않으면 깨짐) / want (고치는 편이 좋음) / imo (의견) / nit (사소함) 중 하나로 한다.
-- 각 지적에는 해당 파일과 diff 상의 줄 번호를 붙이고, 왜 문제인지·어떻게 고칠지를 구체적으로 쓴다.`,
-    fixPrompt: `PR {pr-url} 에 달린 리뷰 지적에 대응해 주세요.
-
-- 현재 디렉터리가 대상 저장소의 clone 이 아니면, 아무것도 하지 말고 이유를 돌려준다.
-- 커밋하지 않은 변경이 있으면, 아무것도 하지 말고 이유를 돌려준다 (사용자의 작업을 지우지 않기 위해).
-- PR 브랜치는 현재 디렉터리에 체크아웃되어 있다.
-- 해결되지 않은 리뷰 스레드와 PR 코멘트를 \`docket-act comments\` 로 가져와, 지적마다 수정·답글 중 어느 쪽으로 대응할지 정한다.
-- 수정은 지적 하나에 커밋 하나로 하고, 기존 커밋 메시지 작성 방식에 맞춘다. push 는 \`docket-act push\` 로 한다 (force 하지 않는다).
-- 답글에는 대응한 커밋 SHA 를 넣는다. 스레드에는 \`docket-act reply --to <스레드 URL> --body ...\`, PR 코멘트에는 원래 코멘트를 인용해 \`docket-act comment --body ...\` 로 답한다.`,
-  },
-  en: {
-    reviewPrompt: `Please review PR {pr-url}.
-
-- Check the overview with \`docket-act view\` and the changes with \`docket-act diff\`. Read the surrounding code if needed.
-- List what should be fixed in terms of correctness (bugs, edge cases, error handling), security, performance and readability. Avoid matters of taste.
-- Give each one a severity of must (breaks if not fixed) / want (better fixed) / imo (opinion) / nit (minor).
-- Attach the file and the line number in the diff to each finding, and write concretely why it is a problem and how to fix it.`,
-    fixPrompt: `Please address the review comments on PR {pr-url}.
-
-- If the current directory is not a clone of the target repository, do nothing and return the reason.
-- If there are uncommitted changes, do nothing and return the reason (so the user's work is not lost).
-- The PR branch is already checked out in the current directory.
-- Fetch the unresolved review threads and PR comments with \`docket-act comments\`, and decide for each one whether to fix it or reply.
-- Make one commit per comment, following the style of the existing commit messages. Push with \`docket-act push\` (never forced).
-- Include the SHA of the fixing commit in each reply. Reply to threads with \`docket-act reply --to <thread URL> --body ...\`, and to PR comments by quoting the original with \`docket-act comment --body ...\`.`,
-  },
-};
-// The defaults of earlier versions (sha256 of the text, first 16 hex), which told runs to use gh
-const EARLIER_DEFAULTS = new Set(['2b26042e399d8ae6', '97b7a1aacfaa5dc4', 'bf47ed1908cd2307', '63b49761b3452865', '1945959e0e32f622', 'eb1d1c9af4d1956c']);
+// The default prompts of earlier versions (sha256 of the text, first 16 hex): before the plugin's skills took their
+// place, a default was saved verbatim in config.json, so such a value is no instruction of the user's
+const EARLIER_DEFAULTS = new Set(['2b26042e399d8ae6', '97b7a1aacfaa5dc4', 'bf47ed1908cd2307', '63b49761b3452865', '1945959e0e32f622', 'eb1d1c9af4d1956c',
+  'de6d813cda0ee3d7', '3e5cbb7d7ef01c63', '867dc63746a5b6ea', '992a0ee690e601a1', 'f12d3f825f7c31df', 'e4271b6d1739fb86']);
 const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
-// Defaults used to be saved verbatim in config.json, so treat a value equal to any language's default, now or
-// earlier, as empty
+// The user's own prompt for key (reviewPrompt / fixPrompt), or '': the role's skill
 function sharedPrompt(cfg, key) {
   const value = (cfg[key] || '').trim();
-  const isDefault = !value || Object.values(DEFAULT_PROMPTS).some((p) => p[key] === value) || EARLIER_DEFAULTS.has(hashOf(value));
-  return isDefault ? (DEFAULT_PROMPTS[cfg.uiLang] || DEFAULT_PROMPTS.en)[key] : value;
+  return !value || EARLIER_DEFAULTS.has(hashOf(value)) ? '' : value;
 }
 
-module.exports = { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt };
+module.exports = { DEFAULT_CONFIG, sharedPrompt };

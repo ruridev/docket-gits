@@ -16,7 +16,8 @@ const { tokenSource, github } = require('./hosting');
 const act = require('./act');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
-const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
+const { DEFAULT_CONFIG, sharedPrompt } = require('./defaults');
+const skills = require('./skills');
 const { repoTool, actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
@@ -90,16 +91,19 @@ function modelOptions(cfg) {
 // repo: the run's repository. Registries are reached only by repositories turned on (repos[repo].network): an
 // allowed registry also takes uploads, so a run could publish what it read with a token of its own
 // channel: the run's docket-act (openAct), whose socket the sandbox lets through and whose command comes first on PATH
-function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null) {
+// plugin: where the run takes docket-gits' skills from (skills.js runPlugin). Every run but a post's text keeps to
+// the turns limit of the settings (runMaxTurns, 0: none)
+function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null, plugin = null) {
   const network = cfg.repos?.[repo]?.network === true;
-  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [],
+  const turns = Math.floor(Number(cfg.runMaxTurns)) > 0 ? ['--max-turns', String(Math.floor(Number(cfg.runMaxTurns)))] : [];
+  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin,
     network: { allowLocal: cfg.runLocalhost === true || cfg.runBrowser === true, domains: network && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] } });
   if (mode === 'compose') return ['--tools', '', '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
   // Every Bash command runs in the sandbox (it can't leave it), so allow them all: without this, claude still asks
   // about commands it can't check up front (shell variables, $(...)), and a run can't answer
   const bash = ['--allowedTools', 'Bash'];
-  if (mode === 'apply') return ['--permission-mode', 'acceptEdits', ...bash, '--json-schema', JSON.stringify(APPLY_SCHEMA), ...env];
-  return [...bash, ...env];
+  if (mode === 'apply') return ['--permission-mode', 'acceptEdits', ...bash, ...turns, '--json-schema', JSON.stringify(APPLY_SCHEMA), ...env];
+  return [...bash, ...turns, ...env];
 }
 
 // Worktrees of pull requests that left the board (closed, merged, no longer requested)
@@ -1277,6 +1281,9 @@ function sanitizeConfig(body) {
   if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
   else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
   if ('checks' in out) out.checks = cleanChecks(out.checks);
+  // A role's skill: one of the plugin's (docket-gits:<name>) or a skill name of the user's; empty: the default
+  if ('roles' in out) out.roles = Object.fromEntries(Object.entries(out.roles).filter(([k, v]) => k in skills.ROLES && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
+  for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
   if ('agent' in out && !['claude', 'hermes'].includes(out.agent)) delete out.agent;
   if ('hermesBaseUrl' in out && out.hermesBaseUrl.trim() && !hermes.localBase(out.hermesBaseUrl)) delete out.hermesBaseUrl;
   if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
@@ -1401,7 +1408,7 @@ async function startAgent(prompt, opts) {
   const run = { ...opts, act: channel };
   let res;
   try {
-    res = await (config.agent === 'hermes' ? startHermes(prompt, run) : startClaude(prompt, run));
+    res = await (config.agent === 'hermes' ? startHermes(prompt, run) : startClaude(prompt, { ...run, plugin: opts.mode === 'compose' ? null : await skills.runPlugin() }));
   } finally {
     await channel?.close();
   }
@@ -1421,6 +1428,7 @@ function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readO
     kind: mode, prompt: instruction, ws, tests: mode === 'read' && checks === true, act: channel,
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
     skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills'), dataDir: DATA_DIR, logBase: base,
+    ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
     onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, hermes: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
   }).then((res) => {
@@ -1433,7 +1441,7 @@ function startHermes(prompt, { key, ws, logName, lang = config.outputLang, readO
   });
 }
 
-function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null }) {
+function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null, plugin = null }) {
   return new Promise((resolve) => {
     // Throwing (e.g. log file can't be opened) would leave the caller's card stuck running, so return a failure
     // If it throws after starting (e.g. saving state fails), claude is running, so return the result on close
@@ -1444,7 +1452,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       const mode = forced || (readOnly ? 'read' : 'apply');
       // Runs in a worktree are told what it lacks and where the user's clone is (a post's text needs no folder)
       const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
-      const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel)];
+      const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel, plugin)];
       if (resume) args.push('--resume', resume);
       fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
       const base = path.join(logDir(), logName);
@@ -1457,11 +1465,20 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       child.on('error', (e) => resolve({ ok: false, error: e.message }));
       const seen = {};
       const reaper = setInterval(() => reapLeftovers(child.pid, `${base}.out`, seen), 10 * 1000);
+      // The time limit of the settings (runMaxMinutes, 0: none): past it the run is stopped like a cancel
+      const minutes = Math.floor(Number(config.runMaxMinutes));
+      let overtime = false;
+      const limit = minutes > 0 && setTimeout(() => {
+        overtime = true;
+        killRun(child.pid);
+      }, minutes * 60 * 1000);
       child.on('close', async (code) => {
         clearInterval(reaper);
+        clearTimeout(limit);
         // Finish before resolving: the next run in this worktree must not start while leftovers are being stopped
         await reapWorktree(ws.gitDir && ws.cwd);
         const result = readRun(logDir(), logName, code);
+        if (overtime) return resolve({ ...result, ok: false, sessionId: result.sessionId || resume, error: `The run was stopped after ${minutes} minutes, the limit in the settings.` });
         resolve({ ...result, sessionId: result.sessionId || resume });
       });
       // lastLog: kept so the log stays viewable after the run (tag re-output is extra, so keep the main run's log)
@@ -1529,7 +1546,9 @@ function finishReview(key, cwd, res, runId) {
   if (stale || state.prs[key]?.status !== 'reviewing') return;
   if (!res.ok) return updateEntry(key, { status: 'requested', error: res.error || E('reviewFailed') });
   const parsed = extractTagJson(res.result, 'docket-findings');
-  const findings = normalizeNos(parsed?.findings);
+  // The judgment's answer must keep its shape (skills.js CONTRACTS): one that doesn't is shown, never posted
+  const broken = parsed ? skills.checkAnswer('findings', parsed) : null;
+  const findings = broken ? null : normalizeNos(parsed?.findings);
   updateEntry(key, {
     status: 'reviewed',
     sessionId: res.sessionId,
@@ -1540,7 +1559,7 @@ function finishReview(key, cwd, res, runId) {
     unverified: normalizeUnverified(parsed?.unverified),
     checks: res.checks || null,
     // findings must be an array to post, so show the output as a parse failure otherwise
-    error: findings ? null : E('findingsParseFailed'),
+    error: broken ? E('contractBroken', { output: 'findings', what: broken }) : findings ? null : E('findingsParseFailed'),
     reviewedAt: Date.now(),
   });
 }
@@ -1581,7 +1600,7 @@ function enqueueReview(key, hint = '') {
   const cwd = repoCwd(entry.pr.repo);
   const runId = newRunId();
   const checks = config.reviewChecks === true;
-  const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks);
+  const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks, skills.roleHead(config, 'review', entry.pr));
   updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null });
   const cancelled = () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing';
   enqueue({ key, run: async () => {
@@ -1688,6 +1707,9 @@ function finishMine(key, cwd, res, runId) {
   if (stale || entry?.status !== 'running') return;
   if (!res.ok) return updateEntry(key, { status: 'idle', error: res.error || E('runFailed') });
   const parsed = extractTagJson(res.result, entry.mode === 'self' ? 'docket-findings' : 'docket-fix-plan');
+  const output = entry.mode === 'self' ? 'findings' : 'fix-plan';
+  const broken = parsed ? skills.checkAnswer(output, parsed) : null;
+  if (broken) return updateEntry(key, { status: 'idle', sessionId: res.sessionId, cwd, raw: res.result, error: E('contractBroken', { output, what: broken }) });
   // Include the reasons from the pre-judgment as input for rebut
   // If items isn't an array, map throws and the card stays stuck running
   const items = entry.mode === 'self' ? parsed?.findings : Array.isArray(parsed?.items) ? parsed.items.filter((i) => i && typeof i === 'object').map((i) => ({ ...i, ownReason: entry.triage?.find((t) => String(t.no) === String(i.no))?.reason || null })) : null;
@@ -1774,7 +1796,9 @@ function enqueueMine(key, mode, triage = null, hint = '') {
   const cwd = repoCwd(entry.pr.repo);
   // A fix plan only reads the comments and the code; a self-review runs checks only when reviews do
   const checks = mode === 'self' && config.reviewChecks === true;
-  const prompt = mode === 'self' ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks) : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'));
+  const prompt = mode === 'self'
+    ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks, skills.roleHead(config, 'selfReview', entry.pr))
+    : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'), skills.roleHead(config, 'fix', entry.pr));
   const runId = newRunId();
   updateEntry(key, { status: 'queued', mode, runId, triage, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
   enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
@@ -1991,7 +2015,8 @@ function boardPayload() {
     config: W().config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
-    defaultPrompts: DEFAULT_PROMPTS,
+    // The user's own prompts as runs use them ('': none; a default an earlier version saved counts as none)
+    ownPrompts: { reviewPrompt: sharedPrompt(config, 'reviewPrompt'), fixPrompt: sharedPrompt(config, 'fixPrompt') },
   };
 }
 
@@ -2172,6 +2197,17 @@ async function handleWorkspace(req, res, url) {
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
     return send(res, 200, { skills: listSkills(roots) });
   }
+  // docket-gits' own skills (the plugin), the default skill of each role, and whether Claude Code has the plugin
+  // (fresh: ask Claude Code again, after the user installed it)
+  if (req.method === 'GET' && url.pathname === '/api/skills/app') {
+    if (url.searchParams.get('fresh') === '1') skills.forgetPlugin();
+    const p = await skills.claudePlugin().catch(() => null);
+    return send(res, 200, {
+      skills: skills.appSkills().map(({ name, kind, output, description }) => ({ name, kind, output, description })),
+      roles: Object.fromEntries(Object.entries(skills.ROLES).map(([role, r]) => [role, skills.pluginRef(r.skill)])),
+      plugin: !p ? 'none' : !p.enabled ? 'off' : p.same ? 'on' : 'old',
+    });
+  }
 
   if (url.pathname.startsWith('/api/plan')) return handlePlan(req, res, url);
 
@@ -2185,6 +2221,18 @@ async function handleWorkspace(req, res, url) {
   }
 
   const body = await readBody(req);
+  // Copy to customise: one of the plugin's judgment or composite skills, under a new name, into the skills folder of the
+  // workspace's AI (Claude Code's, or the Hermes home's). Only on the user's request; nothing there is written over
+  if (req.method === 'POST' && url.pathname === '/api/skills/copy') {
+    const dest = config.agent === 'hermes' ? path.join(hermes.hermesHome(config.hermesHome), 'skills') : skills.claudeSkillsDir();
+    try {
+      skills.copyToCustomise(String(body.name || ''), String(body.as || ''), dest);
+      return send(res, 200, { name: String(body.as), dir: dest });
+    } catch (e) {
+      if (!e.code) console.error(`skill copy: ${e.code || e.message}`);
+      return send(res, e.code ? 400 : 500, { error: E(`skillCopy.${e.code || 'failed'}`) });
+    }
+  }
   if (req.method === 'POST' && url.pathname === '/api/consent') {
     setConfig({ consentVersion: CONSENT_VERSION });
     return send(res, 200, { ok: true });

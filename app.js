@@ -1023,8 +1023,8 @@ function openResult(key) {
 // Same value as PROMPT_SKILL in server.js. Use the review prompt from settings instead of a skill
 const PROMPT_SKILL = '(prompt)';
 const skillLabel = (s) => (s === PROMPT_SKILL ? tr('opt.prompt') : s);
-// If still the default (in any language), show it as empty and put the current-language default in the placeholder
-const ownPrompt = (cfg, key) => (Object.values(board.defaultPrompts).some((p) => p[key] === cfg[key]?.trim()) ? '' : cfg[key] ?? '');
+// The user's own prompt (a default an earlier version saved is none: the server says which, ownPrompts)
+const ownPrompt = (cfg, key) => (cfg[key]?.trim() === board.config?.[key]?.trim() ? board.ownPrompts?.[key] ?? '' : cfg[key] ?? '');
 const disagreeIcon = () => board.config?.disagreeIcon?.trim() || '🙅💭';
 function findingHtml(f, d, placeholders = { agree: tr('ph.agree'), disagree: tr('ph.disagree', { icon: disagreeIcon() }) }, skippable = false) {
   const loc = f.path ? `${f.path}${f.line ? `:${f.line}` : ''}` : '';
@@ -1033,6 +1033,7 @@ function findingHtml(f, d, placeholders = { agree: tr('ph.agree'), disagree: tr(
     <div class="head"><strong>#${esc(f.no)}</strong>${f.severity ? `<span class="chip">${esc(f.severity)}</span>` : ''}<span class="grow">${esc(f.title)}</span></div>
     ${loc || f.url ? `<div class="muted">${esc(loc)} ${f.url ? `<a href="${esc(safeUrl(f.url))}" target="docket-viewer">${tr('origComment')}</a>` : ''}</div>` : ''}
     <pre>${esc(f.body)}</pre>
+    ${f.fix ? `<div class="muted">${tr('howToFix')}</div><pre>${esc(f.fix)}</pre>` : ''}
     <div class="verdict">
       <button class="agree ${d.verdict === 'agree' ? 'on' : ''}" data-verdict="agree" data-no="${esc(f.no)}">${tr('agree')}</button>
       <button class="disagree ${d.verdict === 'disagree' ? 'on' : ''}" data-verdict="disagree" data-no="${esc(f.no)}">${tr('disagree')}</button>
@@ -1280,6 +1281,8 @@ async function openSettings() {
     return (await api(`/api/skills?${new URLSearchParams(params)}`)).skills;
   };
   let skills = await fetchSkills();
+  // docket-gits' own skills (its Claude Code plugin), each role's default, and whether Claude Code has the plugin
+  let appSk = await api('/api/skills/app');
   let logs = await api('/api/logs');
   // A line removed from the textarea and then restored uses its settings from before removal
   const known = { ...cfg.repos };
@@ -1360,15 +1363,38 @@ async function openSettings() {
             <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td></tr>`).join('')}</tbody>
           </table>`;
   };
+  // The skill of each role: its default (the plugin's), the plugin's other judgment and composite skills, the user's own
+  const ROLES = ['review', 'selfReview', 'fix', 'selfFix'];
+  const roleOptions = (role) => {
+    const def = appSk.roles[role];
+    const cur = cfg.roles?.[role] || '';
+    const mine = appSk.skills.filter((s) => s.kind !== 'action').map((s) => `docket-gits:${s.name}`).filter((r) => r !== def);
+    const list = [...new Set([...(cur && cur !== def ? [cur] : []), ...mine, ...skills])];
+    return `<option value="">${esc(tr('sk.default', { name: def }))}</option>` + list.map((s) => `<option ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  };
+  const skillsPane = () => `
+          <p class="muted">${tr('sk.help')}</p>
+          <h4>${tr('sk.roles')}</h4>
+          <table class="repos"><tbody>${ROLES.map((r) => `<tr><td>${tr(`sk.role.${r}`)}</td><td><select data-role="${r}">${roleOptions(r)}</select></td></tr>`).join('')}</tbody></table>
+          <h4>${tr('sk.app')}</h4>
+          <p class="muted">${tr(`sk.plugin.${appSk.plugin}`)} <button data-sk-plugin>${tr('sk.plugin.check')}</button></p>
+          <p class="muted">${tr('sk.plugin.how')}</p>
+          <pre>/plugin marketplace add ruridev/docket-gits
+/plugin install docket-gits@docket-gits</pre>
+          <p class="muted">${tr('sk.copy.help', { dir: cfg.agent === 'hermes' ? tr('sk.dir.hermes') : tr('sk.dir.claude') })}</p>
+          <table class="repos">
+            <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.kind')}</th><th>${tr('sk.copy')}</th></tr></thead>
+            <tbody>${appSk.skills.map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${tr(`sk.kind.${s.kind}`)}</td><td>${s.kind === 'action' ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}</tbody>
+          </table>`;
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
-    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
-    'agent-run': ['maxConcurrent', 'logKeepDays'],
+    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
+    'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
-    'agent-prompts': ['reviewPrompt', 'fixPrompt'],
+    'agent-prompts': ['roles', 'reviewPrompt', 'fixPrompt'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
     'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks'],
     refresh: ['refreshSeconds', 'pollMinutes', 'pollStartHour', 'pollEndHour'],
@@ -1478,6 +1504,9 @@ async function openSettings() {
         <div class="settings-pane" data-pane-body="agent-run">
           <h3>${tr('agent.run')}</h3>
           <div class="form-row"><label>${tr('s.concurrent')}${allWs}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
+          <div class="form-row"><label>${tr('s.runMaxTurns')}</label><input data-cfg="runMaxTurns" type="number" min="0" value="${esc(cfg.runMaxTurns ?? 200)}"></div>
+          <div class="form-row"><label>${tr('s.runMaxMinutes')}</label><input data-cfg="runMaxMinutes" type="number" min="0" value="${esc(cfg.runMaxMinutes ?? 120)}"></div>
+          <p class="muted">${tr('s.runLimits.help')}</p>
           <h4>${tr('sec.logs')}</h4>
           <div class="form-row"><label title="${esc(tr('s.logKeep.title'))}">${tr('s.logKeep')}</label><input data-cfg="logKeepDays" type="number" min="0" placeholder="${esc(tr('s.logKeep.never'))}" value="${cfg.logKeepDays >= 1 ? esc(cfg.logKeepDays) : ''}"></div>
           <div class="form-row"><label>${tr('logs.stats', { count: logs.count, size: fmtBytes(logs.bytes) })}</label><span>
@@ -1505,12 +1534,13 @@ async function openSettings() {
         </div>
         <div class="settings-pane" data-pane-body="agent-prompts">
           <h3>${tr('agent.prompts')}</h3>
+          <div data-skills-pane>${skillsPane()}</div>
           <h4>${tr('s.reviewPrompt')}</h4>
           <p class="muted">${tr('s.reviewPrompt.help')}</p>
-          <textarea data-cfg="reviewPrompt" rows="8" style="width:100%" placeholder="${esc(board.defaultPrompts[lang].reviewPrompt)}">${esc(ownPrompt(cfg, 'reviewPrompt'))}</textarea>
+          <textarea data-cfg="reviewPrompt" rows="8" style="width:100%" placeholder="${esc(tr('sk.promptPh'))}">${esc(ownPrompt(cfg, 'reviewPrompt'))}</textarea>
           <h4>${tr('s.fixPrompt')}</h4>
           <p class="muted">${tr('s.fixPrompt.help')}</p>
-          <textarea data-cfg="fixPrompt" rows="10" style="width:100%" placeholder="${esc(board.defaultPrompts[lang].fixPrompt)}">${esc(ownPrompt(cfg, 'fixPrompt'))}</textarea>
+          <textarea data-cfg="fixPrompt" rows="10" style="width:100%" placeholder="${esc(tr('sk.promptPh'))}">${esc(ownPrompt(cfg, 'fixPrompt'))}</textarea>
           ${resetBtn('agent-prompts')}
         </div>
         <div class="settings-pane" data-pane-body="agent-checks">
@@ -1621,6 +1651,7 @@ async function openSettings() {
       old.hidden = !(cfg.logKeepDays >= 1);
       old.textContent = tr('logs.clearOld', { n: esc(t.value) });
     }
+    if (t.dataset.role) cfg.roles = { ...(cfg.roles || {}), [t.dataset.role]: t.value };
     if (t.dataset.repo) cfg.repos[t.dataset.repo][t.dataset.field] = t.type === 'checkbox' ? t.checked : t.value;
     if (t.dataset.repo) for (const el of dlg.querySelectorAll('[data-preview]')) {
       const [r, field] = el.dataset.preview.split('|');
@@ -1684,6 +1715,23 @@ async function openSettings() {
     const t = ev.target;
     // A redraw would reformat the textarea being edited, so only toggle visibility
     if (t.dataset.themePick !== undefined) return setTheme(t.dataset.themePick);
+    // Copy to customise: a default skill under a new name into the user's skills folder, then pick it for a role
+    if (t.matches('[data-sk-copy]')) {
+      const as = dlg.querySelector(`[data-sk-as="${CSS.escape(t.dataset.skCopy)}"]`)?.value.trim() || '';
+      try {
+        const res = await api('/api/skills/copy', { method: 'POST', body: { name: t.dataset.skCopy, as } });
+        skills = await fetchSkills();
+        dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+        return toast(tr('sk.copied', { name: res.name, dir: res.dir }), true);
+      } catch (err) {
+        return toast(err.message);
+      }
+    }
+    if (t.matches('[data-sk-plugin]')) {
+      appSk = await api('/api/skills/app?fresh=1');
+      dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+      return;
+    }
     if (t.dataset.signOut !== undefined) {
       await api('/api/auth/logout', { method: 'POST' });
       return location.reload();
