@@ -55,13 +55,16 @@ function recordsDir(hermes = {}, env = process.env, home = os.homedir()) {
   return set ? expandHome(set, home) : path.join(hermesHome(hermes.home, env, home), 'runs', 'docket-gits');
 }
 
-// Opens a new record of a run (a jsonl file in dir) and writes its first line, what docket-gits ran: { type:
-// 'docket-gits', ...meta }. The rest are Hermes' events as they come. Returns { file, write(chunk), close() }
-function openRecord(dir, meta = {}, now = new Date()) {
+// Opens a new record of a run (a jsonl file in dir) and writes its first line, what was run, in the shape every docket
+// app writes, so a reader needs to know no app: { type: 'docket-run', v: 1, app, agent, skills, model, prompt (as
+// sent), startedAt, meta (this app's own: kind, repository, pull request, log) }. The rest are Hermes' events as they
+// come. Returns { file, write(chunk), close() }
+function openRecord(dir, { skills = [], model = '', prompt = '', meta = {} } = {}, now = new Date()) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${now.toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.jsonl`);
   const fd = fs.openSync(file, 'a', 0o600);
-  fs.writeSync(fd, `${JSON.stringify({ type: 'docket-gits', ...meta, timestamp: now.getTime() })}\n`);
+  const head = { type: 'docket-run', v: 1, app: 'docket-gits', agent: 'hermes', skills, model, prompt, startedAt: now.toISOString(), meta };
+  fs.writeSync(fd, `${JSON.stringify(head)}\n`);
   return { file, write: (chunk) => fs.writeSync(fd, chunk), close: () => fs.closeSync(fd) };
 }
 
@@ -243,7 +246,9 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   const skill = skillOf(prompt, skillsDir);
   if (skill) copySkill(skill.dir, path.join(dirs.skills, skill.name));
   const query = path.join(run, 'query.md');
-  fs.writeFileSync(query, `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`, { mode: 0o600 });
+  // What Hermes is asked, as sent (also the record's prompt)
+  const sent = `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`;
+  fs.writeFileSync(query, sent, { mode: 0o600 });
   const args = ['chat', '--query-file', query, '--quiet', '--format', 'stream-json', '--source', 'tool', '--ignore-user-config', '--ignore-rules',
     '--provider', 'custom', '--base-url', `${base}/v1`, '-m', String(hermes.model), '-t', spec.tools, '--max-turns', String(spec.turns),
     ...(hermes.effort && EFFORTS.includes(hermes.effort) ? ['--reasoning', hermes.effort] : []),
@@ -271,7 +276,7 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
     // A record that can't be written doesn't stop the run; the log says so
     let record = null;
     try {
-      record = openRecord(recordsDir(hermes), { kind, skill: skill?.name || null, model: String(hermes.model), ...meta });
+      record = openRecord(recordsDir(hermes), { skills: skill ? [skill.name] : [], model: String(hermes.model), prompt: sent, meta: { kind, ...meta } });
     } catch (e) {
       if (errFile) fs.writeSync(errFile, `docket-gits: the run record could not be written (${e.code || e.message})\n`);
     }

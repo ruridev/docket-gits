@@ -100,8 +100,8 @@ test('openRecord: one jsonl file per run, what was run first, then the events as
   const dir = path.join(fs.realpathSync(os.tmpdir()), `docket-hermes-records-${process.pid}`, 'runs', 'docket-gits');
   t.after(() => fs.rmSync(path.dirname(path.dirname(dir)), { recursive: true, force: true }));
   const now = new Date('2026-01-02T03:04:05.678Z');
-  const a = openRecord(dir, { kind: 'read', repo: 'acme/api', number: 7 }, now);
-  const b = openRecord(dir, { kind: 'compose' }, now);
+  const a = openRecord(dir, { skills: ['sec'], model: 'qwen', prompt: '/sec look\n', meta: { kind: 'read', repo: 'acme/api', number: 7, log: 'x-review-1' } }, now);
+  const b = openRecord(dir, { meta: { kind: 'compose' } }, now);
   assert.notEqual(a.file, b.file);
   assert.match(path.basename(a.file), /^2026-01-02T03-04-05-678Z-[0-9a-f]{6}\.jsonl$/);
   a.write('{"type":"system","subtype":"init"}\n{"type":"te');
@@ -109,7 +109,9 @@ test('openRecord: one jsonl file per run, what was run first, then the events as
   a.close();
   b.close();
   const lines = fs.readFileSync(a.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(lines[0], { type: 'docket-gits', kind: 'read', repo: 'acme/api', number: 7, timestamp: now.getTime() });
+  // The first line has the shape every docket app writes; this app's own fields are in meta
+  assert.deepEqual(lines[0], { type: 'docket-run', v: 1, app: 'docket-gits', agent: 'hermes', skills: ['sec'], model: 'qwen', prompt: '/sec look\n',
+    startedAt: '2026-01-02T03:04:05.678Z', meta: { kind: 'read', repo: 'acme/api', number: 7, log: 'x-review-1' } });
   assert.deepEqual(lines.slice(1).map((e) => e.type), ['system', 'text']);
   if (process.platform !== 'win32') {
     assert.equal(fs.statSync(a.file).mode & 0o777, 0o600);
@@ -193,9 +195,10 @@ console.log(JSON.stringify({ type: 'result', exit_code: 0, text: 'thinking... ' 
   assert.equal(seen.recordReadable, false);
   const [record] = fs.readdirSync(records);
   const events = fs.readFileSync(path.join(records, record), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.deepEqual(events.map((e) => e.type), ['docket-gits', 'system', 'text', 'result']);
-  assert.equal(events[0].skill, 'sec');
-  assert.equal(events[0].repo, 'acme/api');
+  assert.deepEqual(events.map((e) => e.type), ['docket-run', 'system', 'text', 'result']);
+  assert.deepEqual(events[0].skills, ['sec']);
+  assert.ok(events[0].prompt.startsWith(seen.query) && events[0].prompt.includes('JSON schema'), events[0].prompt);
+  assert.equal(events[0].meta.repo, 'acme/api');
   assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-hermes-')).length, before);
 });
 
