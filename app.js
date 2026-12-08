@@ -1389,7 +1389,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    workspace: ['ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
@@ -1476,18 +1476,27 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
           <h4>${tr('s.agent')}</h4>
           <p class="muted">${tr('s.agent.help')}</p>
-          <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${['claude', 'hermes'].map((a) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${a === 'claude' ? 'Claude Code' : 'Hermes Agent'}</option>`).join('')}</select></div>
+          <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${[['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['hermes', 'Hermes Agent']].map(([a, name]) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${name}</option>`).join('')}</select></div>
           <div data-hermes ${cfg.agent === 'hermes' ? '' : 'hidden'}>
             <p class="muted">${tr('s.hermes.help')}</p>
             <div class="form-row"><label>${tr('s.hermesBin')}</label><input data-cfg="hermesBin" spellcheck="false" placeholder="hermes" value="${esc(cfg.hermesBin || '')}"></div>
             <div class="form-row"><label>${tr('s.hermesBaseUrl')}</label><input data-cfg="hermesBaseUrl" spellcheck="false" placeholder="http://127.0.0.1:8080" value="${esc(cfg.hermesBaseUrl || '')}"></div>
-            <div class="form-row"><label>${tr('s.hermesModel')}</label><span class="hermes-model"><input data-cfg="hermesModel" list="hermes-models" spellcheck="false" value="${esc(cfg.hermesModel || '')}"><datalist id="hermes-models"></datalist><button data-hermes-models>${tr('s.hermesModels')}</button></span></div>
-            <p class="muted" data-hermes-status></p>
+            <div class="form-row"><label>${tr('s.hermesModel')}</label><span class="hermes-model"><input data-cfg="hermesModel" list="hermes-models" spellcheck="false" value="${esc(cfg.hermesModel || '')}"><datalist id="hermes-models"></datalist><button data-models="hermes">${tr('s.hermesModels')}</button></span></div>
+            <p class="muted" data-models-status="hermes"></p>
             <div class="form-row"><label>${tr('s.hermesHome')}</label><input data-cfg="hermesHome" spellcheck="false" value="${esc(cfg.hermesHome || '')}"></div>
             <p class="muted">${tr('s.hermesHome.help')}</p>
             <div class="form-row"><label>${tr('s.hermesRuns')}</label><input data-cfg="hermesRuns" spellcheck="false" value="${esc(cfg.hermesRuns || '')}"></div>
             <p class="muted">${tr('s.hermesRuns.help')}</p>
             <div class="form-row"><label>${tr('s.hermesEffort')}</label><select data-cfg="hermesEffort">${['', 'none', 'low', 'medium', 'high'].map((v) => `<option value="${v}" ${(cfg.hermesEffort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
+          </div>
+          <div data-opencode ${cfg.agent === 'opencode' ? '' : 'hidden'}>
+            <p class="muted">${tr('s.opencode.help')}</p>
+            <div class="form-row"><label>${tr('s.opencodeBin')}</label><input data-cfg="opencodeBin" spellcheck="false" placeholder="opencode" value="${esc(cfg.opencodeBin || '')}"></div>
+            <div class="form-row"><label>${tr('s.hermesBaseUrl')}</label><input data-cfg="opencodeBaseUrl" spellcheck="false" placeholder="http://127.0.0.1:8080" value="${esc(cfg.opencodeBaseUrl || '')}"></div>
+            <div class="form-row"><label>${tr('s.hermesModel')}</label><span class="hermes-model"><input data-cfg="opencodeModel" list="opencode-models" spellcheck="false" value="${esc(cfg.opencodeModel || '')}"><datalist id="opencode-models"></datalist><button data-models="opencode">${tr('s.hermesModels')}</button></span></div>
+            <p class="muted" data-models-status="opencode"></p>
+            <div class="form-row"><label>${tr('s.opencodeRuns')}</label><input data-cfg="opencodeRuns" spellcheck="false" value="${esc(cfg.opencodeRuns || '')}"></div>
+            <p class="muted">${tr('s.opencodeRuns.help')}</p>
           </div>
           <h4>${tr('s.commit')}</h4>
           <p class="muted">${tr('s.commit.help')}</p>
@@ -1614,7 +1623,10 @@ async function openSettings() {
     const t = ev.target;
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
-    if (t.matches('[data-agent-pick]')) dlg.querySelector('[data-hermes]').hidden = t.value !== 'hermes';
+    if (t.matches('[data-agent-pick]')) {
+      dlg.querySelector('[data-hermes]').hidden = t.value !== 'hermes';
+      dlg.querySelector('[data-opencode]').hidden = t.value !== 'opencode';
+    }
     if (t.dataset.chk) {
       const c = cfg.checks[Number(t.dataset.chkI)];
       c[t.dataset.chk] = t.type === 'checkbox' ? t.checked : t.value;
@@ -1673,7 +1685,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
@@ -1737,11 +1749,13 @@ async function openSettings() {
       return location.reload();
     }
     // The models the server lists, to pick from; a model that isn't loaded is marked (docket-gits never loads one)
-    if (t.matches('[data-hermes-models]')) {
-      const status = dlg.querySelector('[data-hermes-status]');
+    // (for Hermes or OpenCode: data-models names whose settings)
+    if (t.matches('[data-models]')) {
+      const agent = t.dataset.models === 'opencode' ? 'opencode' : 'hermes';
+      const status = dlg.querySelector(`[data-models-status="${agent}"]`);
       try {
-        const { models } = await api(`/api/hermes/models?${new URLSearchParams({ url: cfg.hermesBaseUrl || '' })}`);
-        dlg.querySelector('#hermes-models').innerHTML = models.map((m) => `<option value="${esc(m.id)}">${m.loaded ? '' : esc(tr('s.hermesNotLoaded'))}</option>`).join('');
+        const { models } = await api(`/api/hermes/models?${new URLSearchParams({ url: cfg[`${agent}BaseUrl`] || '' })}`);
+        dlg.querySelector(`#${agent}-models`).innerHTML = models.map((m) => `<option value="${esc(m.id)}">${m.loaded ? '' : esc(tr('s.hermesNotLoaded'))}</option>`).join('');
         status.textContent = tr('s.hermesFound', { n: models.length, loaded: models.filter((m) => m.loaded).map((m) => m.id).join(', ') || '—' });
       } catch (err) {
         status.textContent = err.message;
