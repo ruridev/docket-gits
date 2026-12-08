@@ -182,6 +182,12 @@ test('the Linux sandbox: a server inside is reached through the inward Unix sock
   assert.equal(code, 0);
 });
 
+test('wrap: on Linux ~ is the home of the process that wraps, not the HOME the command gets', { skip: process.platform === 'darwin' && 'macOS writes the profile here' }, () => {
+  const [, args] = jail.wrap('/bin/true', [], { denyRead: ['~/.ssh'], ports: [] });
+  assert.equal(JSON.parse(args[2]).fence.home, os.homedir());
+  assert.equal(JSON.parse(jail.wrap('/bin/true', [], { home: '/srv/u' })[1][2]).fence.home, '/srv/u');
+});
+
 test('wrap: on Linux the ports must be named', { skip: process.platform !== 'linux' && 'Linux only' }, () => {
   assert.throws(() => jail.wrap('/bin/true', [], { ports: '*' }), /name the ports/);
 });
