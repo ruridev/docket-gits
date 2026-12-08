@@ -48,6 +48,21 @@
   .home .row .bar i { display: block; height: 100%; }
   .home .row b { text-align: right; }
   header .grow { flex: 1; }
+  /* Workspace switcher: centered in the header, as in the other docket apps */
+  .hdr-mid { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; }
+  .ws { position: relative; min-width: 0; }
+  .ws > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
+  .ws > summary span { overflow: hidden; text-overflow: ellipsis; }
+  .ws > summary::-webkit-details-marker { display: none; }
+  .ws > summary::after { content: ""; flex: none; width: 10px; height: 6px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23656d76' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat; }
+  .ws > summary:hover, .ws[open] > summary { background: var(--lane); }
+  .ws nav { position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 4px); min-width: 180px; padding: 4px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px rgb(0 0 0 / .15); z-index: 30; }
+  .ws nav a { padding: 6px 10px; border-radius: 4px; color: var(--text); text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .ws nav a:hover { background: var(--lane); }
+  .ws nav a.on { font-weight: 600; }
+  .ws nav hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+  #ws-dlg { width: min(560px, calc(100vw - 32px)); }
+  .all-ws { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; margin-left: 6px; white-space: nowrap; font-weight: 400; }
   nav.tabs { display: flex; gap: 4px; }
   nav.tabs a { padding: 4px 12px; border-bottom: 2px solid transparent; color: var(--text); white-space: nowrap; }
   nav.tabs a.on { border-bottom-color: var(--accent); }

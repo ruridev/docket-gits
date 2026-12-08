@@ -46,12 +46,15 @@ const APPLY_SCHEMA = {
 
 const headBranch = (pr) => `docket/pr-${pr.number}`;
 
-// What the run is told about handing its work back
-function applyHandback(pr) {
+// What the run is told about handing its work back. trailers: lines the workspace wants at the end of each commit message
+function applyHandback(pr, trailers = '') {
   const local = headBranch(pr);
+  const lines = String(trailers).split('\n').map((l) => l.trim()).filter(Boolean);
   return `## How this run ends
 You can't push, reply, post, open pull requests or create issues: gh here can only read, and those commands fail. docket-gits does them after the user checks your work. Skip those steps of the skill or the instructions above, and hand the work back instead:
-- The current directory is a worktree of the pull request, on branch ${local} at its head. Commit there as usual (one commit per comment or finding). Never rewrite or drop commits that are already on the pull request.
+- The current directory is a worktree of the pull request, on branch ${local} at its head. Commit there as usual (one commit per comment or finding). Never rewrite or drop commits that are already on the pull request.${lines.length ? `
+- End every commit message with exactly these lines, after a blank line, and add no other trailer lines:
+${lines.map((l) => `  ${l}`).join('\n')}` : ''}
 - For a split, create the new branch from its base (\`git switch -c ${local}-<short-name> origin/<base>\`), commit there, and switch back to ${local} afterwards.
 - branches: one entry per branch with new commits. The pull request branch: key "head", name "${pr.head || ''}", local "${local}", base null, pull null. A split: key, name (the branch to create on GitHub), local (${local}-<short-name>), base, and pull with the title and body of the Draft pull request.
 - issues: follow-up issues to create (key, title, body, parent: the number of the issue to link it under, or null, and repo: the owner/name repository to create it in, where the parent is, or null for ${pr.repo}). The repository must belong to ${pr.repo.split('/')[0]}.

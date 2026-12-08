@@ -106,16 +106,18 @@ Description
 
 ## Configuration
 
-All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`.
+All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`. They belong to the workspace you are in, except those marked **All workspaces**.
 
-- **Execution & logs**: how many runs at once (2), how long to keep logs (30 days).
-- **Work targets**: working directory, repositories (each can have its own working directory), pull request authors to show, how long merged and done pull requests stay on the board.
+- **This workspace**: its name, its GitHub login, who AI runs commit as, and the npmrc for setup commands (see [Workspaces](#workspaces)).
+- **Execution & logs**: how many runs at once for the whole PC (2), how long to keep logs (30 days).
+- **Work targets**: working directory, repositories (each can have its own working directory), whether review requests show only from those repositories (on in new workspaces, so two workspaces on one GitHub account never mix), pull request authors to show, how long merged and done pull requests stay on the board.
 - **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
 - **Claude settings**: model, effort, and the skills per repository for review, self-review and addressing comments. Reviews and self-reviews only read the code by default (the author has run the tests); **Run the tests in reviews too** has them run the checks as well.
 - **Roadmap**: GitHub Projects, iterations and periods to list, plan folder.
 - **Refresh**: how often the screen and GitHub are refreshed, and during which hours.
 - **Language**: display language (English / 日本語 / 한국어), the language the AI writes in, a language per pull request author, and the agree / disagree marks.
-- **Theme** and **Terms** (lane names).
+- **Theme**.
+- **Board lanes**: add, remove, rename and reorder the lanes of both boards, and choose the lane for each state of a card. Every state is in exactly one lane, so no card is left off the board. **Edit lanes** on the board changes the order and names too.
 
 Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}` and `{full-repo-name}`, for example `{pr-number} --repo {repo-name}`.
 
@@ -126,12 +128,22 @@ Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}`
 - Steps of a skill that write outside the worktree (for example `git fetch` or `git worktree add` in a clone under your working directory) fail. The worktree is already at the pull request head, with the base branch fetched (`origin/<base>`), so skills can work in the current directory.
 - Steps that publish (posting, pushing, replying, opening pull requests, creating issues) fail too, since `gh` in a run can only read. docket-gits tells fix runs to hand those back instead, and publishes them after you check them.
 
-### Several GitHub accounts
+## Workspaces
 
-docket-gits uses whichever account is active in `gh`: it fetches, posts and pushes as that account (pushes go over HTTPS with `gh`'s credentials), and AI runs read GitHub as that account through docket-gits. To switch, make sure nothing is running, run `gh auth switch`, then press **Refresh**.
+A workspace is a world of its own on one PC, for example one for work and one for personal projects. The switcher in the middle of the header shows the workspace you are in; open it to go to another or to create one. Nothing of one workspace shows on another, and there is no view of all of them.
 
-`data/` is not split per account. To keep accounts apart, run a second instance:
+- **Its own**: repositories and working directory, GitHub login, commit author, Claude and run settings, prompts, roadmap, polling, lanes, filters and board layout, and its data: the board, logs, results waiting to be published (`data/workspaces/<id>/`), and the clones, worktrees and package cache of its runs (`~/.docket-gits/workspaces/<id>/`).
+- **Shared by all**: the sign-in, the theme, the display language, the screen refresh interval, and how many AI runs the PC runs at once.
+- **Keep running**: switching only changes what the page shows. Runs, polling and auto mode of the other workspaces go on (polling and auto mode only while some page shows that workspace).
+- **New workspaces** start empty or with a copy of another workspace's settings (not its board or data). After that the two are independent.
+- **The first start** after updating moves your settings and data into a workspace named **Default**, and pins it to the `gh` account you are signed in with. Nothing is lost; its clones and worktrees stay where they were.
 
-```bash
-DOCKET_DATA=~/docket-data-other PORT=4650 node server.js
-```
+### GitHub login per workspace
+
+Under **Settings → This workspace**, give each workspace the login it uses for GitHub: fetching, posting and pushing, and the reads of its AI runs through docket-gits.
+
+- **Token environment variable**: the name of an environment variable of the server that holds a token, for example `WORK_GH_TOKEN`. Only the name is saved.
+- **gh account**: an account signed in with `gh auth login` (`gh auth status` lists them). docket-gits asks `gh auth token --user <account>`, so `gh auth switch` doesn't change which account a workspace uses.
+- Both empty: the account active in `gh`.
+
+When a workspace's login can't be had, its GitHub calls fail; docket-gits never falls back to another workspace's login.

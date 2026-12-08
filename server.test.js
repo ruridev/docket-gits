@@ -806,7 +806,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'github-proxy.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1119,7 +1119,7 @@ test('HTTP: API needs the custom header and the session; data is private; CSP al
     }
     assert.equal((await call('/api/mine/run', { key: 'mine:__proto__' })).status, 404);
     // Writes go through writeJson with 0600
-    assert.equal(fs.statSync(path.join(data, 'config.json')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(data, 'workspaces', 'default', 'config.json')).mode & 0o777, 0o600);
     const page = await fetch(`http://localhost:${port}/`);
     assert.equal(page.status, 200);
     const csp = page.headers.get('content-security-policy');
@@ -1567,7 +1567,7 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   assert.equal((await api('/api/setup/rerun', { key: 'acme/api#1' })).status, 409);
   const board = (await api('/api/board')).data;
   assert.equal(board.config.repos['acme/api'].setup, 'echo ready');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).repos['acme/api'].setup, 'echo ready');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'workspaces', 'default', 'config.json'), 'utf8')).repos['acme/api'].setup, 'echo ready');
 });
 
 test('normalizeUnverified: keeps checks with text, trims and caps them; anything else gives an empty list', () => {
@@ -1636,7 +1636,8 @@ test('setupSandbox: the setup command gets ~/.npmrc without its tokens and a pro
   fs.writeFileSync(npmrc, '@acme:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=user-token\n');
   const script = `
 const http = require('node:http');
-require('./server').setupSandbox().then(async (s) => {
+// The setup command's proxy belongs to a workspace (its npmrc), so ask from inside one
+require('./context').inWorkspace({ id: 'default', home: process.env.DOCKET_HOME, config: {} }, () => require('./server').setupSandbox()).then(async (s) => {
   const lease = s.lease();
   const connect = (auth) => new Promise((r) => http.request({ host: '127.0.0.1', port: s.port, method: 'CONNECT', path: 'evil.example.com:443', headers: auth ? { 'proxy-authorization': 'Basic ' + Buffer.from('docket:' + new URL(lease.url).password).toString('base64') } : {} }).on('connect', (res) => r(res.statusCode)).end());
   const out = { config: require('fs').readFileSync(s.userconfig, 'utf8'), cert: s.certFile, deny: s.denyRead, noSecret: await connect(false), withSecret: await connect(true) };
@@ -1684,4 +1685,74 @@ test('liveOf: tells whether the issue is in the roadmap Project', () => {
   assert.equal(liveOf(issue(['P1']), { id: 'P1' }).inProject, true);
   assert.equal(liveOf(issue(['P2']), { id: 'P1' }).inProject, false);
   assert.equal(liveOf(issue([]), { id: 'P1' }).inProject, false);
+});
+
+test('HTTP workspaces: an old data folder becomes the default workspace; each workspace has its own settings and board', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ workdir: '/work', repos: { 'acme/api': {} }, maxConcurrent: 3, consentVersion: 2 }));
+  fs.writeFileSync(path.join(data, 'state.json'), JSON.stringify({ prs: { 'acme/api#1': { status: 'reviewed', pr: { repo: 'acme/api', number: 1 } } }, mine: {} }));
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = await signUp(port, data);
+    const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+    const old = (await call('/api/board')).body;
+    assert.deepEqual(old.workspace, { id: 'default', name: 'Default' });
+    assert.equal(old.config.workdir, '/work');
+    assert.deepEqual(old.prs.map((e) => e.key), ['acme/api#1']);
+
+    const created = await call('/api/workspaces', { method: 'POST', body: { name: 'Personal' } });
+    assert.equal(created.status, 200);
+    const id = created.body.workspace.id;
+    assert.deepEqual(created.body.workspaces.map((w) => w.name), ['Default', 'Personal']);
+    assert.equal((await call('/api/workspaces', { method: 'POST', body: { name: '' } })).status, 400);
+
+    // The new workspace starts empty, and its settings stay its own
+    const fresh = (await call('/api/board', { ws: id })).body;
+    assert.deepEqual(fresh.workspace, { id, name: 'Personal' });
+    assert.deepEqual(fresh.prs, []);
+    assert.equal(fresh.config.workdir, '');
+    assert.equal(fresh.config.reviewReposOnly, true);
+    assert.equal(old.config.reviewReposOnly, false);
+    await call('/api/config', { ws: id, method: 'PUT', body: { workdir: '/home/me', ghUser: 'me-on-github', ghTokenEnv: 'bad name', maxConcurrent: 4 } });
+    const after = (await call('/api/board', { ws: id })).body.config;
+    assert.equal(after.workdir, '/home/me');
+    assert.equal(after.ghUser, 'me-on-github');
+    assert.equal(after.ghTokenEnv, '');
+    const def = (await call('/api/board', { ws: 'default' })).body;
+    assert.equal(def.config.workdir, '/work');
+    assert.equal(def.config.ghUser, '');
+    // How many AI runs the PC runs at once is one setting for all workspaces
+    assert.equal(def.config.maxConcurrent, 4);
+    assert.equal(fresh.config.consentVersion, 2);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'app.json'), 'utf8')), { maxConcurrent: 4, consentVersion: 2 });
+
+    // Lanes are saved per workspace, and only when no card would be left off the board
+    const lanes = { review: [{ id: 'all', name: 'All', states: ['requested', 'queued', 'reviewing', 'reviewed', 'posting', 'commented'] }] };
+    await call('/api/config', { ws: id, method: 'PUT', body: { lanes } });
+    assert.deepEqual((await call('/api/board', { ws: id })).body.config.lanes, lanes);
+    await call('/api/config', { ws: id, method: 'PUT', body: { lanes: { review: [{ id: 'x', name: '', states: [] }] } } });
+    assert.deepEqual((await call('/api/board', { ws: id })).body.config.lanes, lanes);
+    assert.deepEqual((await call('/api/board', { ws: 'default' })).body.config.lanes, {});
+    // Cards move only to the lanes of the workspace they are in
+    assert.equal((await call('/api/move', { ws: 'default', method: 'POST', body: { key: 'acme/api#1', lane: 'all' } })).status, 400);
+    assert.equal((await call('/api/move', { ws: id, method: 'POST', body: { key: 'acme/api#1', lane: 'all' } })).status, 404);
+
+    const renamed = await call('/api/workspaces', { method: 'PUT', body: { id, name: 'Me' } });
+    assert.deepEqual(renamed.body.workspaces.map((w) => w.name), ['Default', 'Me']);
+    // An unknown workspace id gets the first one, never an error page or a mix
+    assert.equal((await call('/api/board', { ws: 'nope' })).body.workspace.id, 'default');
+    // Data is kept per workspace on disk
+    assert.ok(fs.existsSync(path.join(data, 'workspaces', 'default', 'state.json')));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'workspaces', id, 'config.json'), 'utf8')).workdir, '/home/me');
+  } finally {
+    child.kill();
+  }
 });

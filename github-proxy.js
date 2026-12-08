@@ -16,8 +16,10 @@ const SOCKET_DIR = path.join(os.tmpdir(), `docket-gits-${process.getuid?.() ?? '
 // One per server (port), so a second instance (another account) has its own
 // Windows: Node can't listen on a Unix socket file there, only on a named pipe (\\.\pipe\...), which has no folder or file mode
 const PIPE_PREFIX = '\\\\.\\pipe\\';
-const SOCKET = process.platform === 'win32' ? `${PIPE_PREFIX}${path.basename(SOCKET_DIR)}-github-${process.env.PORT || 4649}`
-  : path.join(SOCKET_DIR, `github-${process.env.PORT || 4649}.sock`);
+// and one per workspace (id), each adding only its own workspace's token
+const socketOf = (id = '') => (process.platform === 'win32' ? `${PIPE_PREFIX}${path.basename(SOCKET_DIR)}-github-${process.env.PORT || 4649}${id && `-${id}`}`
+  : path.join(SOCKET_DIR, `github-${process.env.PORT || 4649}${id && `-${id}`}.sock`));
+const SOCKET = socketOf();
 const MAX_BODY = 1024 * 1024;
 
 // Whether a request only reads: GET / HEAD, or a GraphQL query. Anything unclear is refused.
@@ -47,14 +49,23 @@ function isRead(method, url, body) {
   return !/\b(mutation|subscription)\b/.test(doc.query);
 }
 
-// The user's gh token, asked from gh outside the sandbox and kept for a few minutes
-function tokenSource(ttlMs = 5 * 60e3) {
+// The token of a workspace's GitHub login, asked outside the sandbox and kept for a few minutes. Only where to find
+// it is saved: env, the name of an environment variable holding it; else user, a gh account (empty: gh's active one).
+// Tokens already in the server's environment are kept from gh, so it answers for the account asked
+function tokenSource({ user = '', env = '' } = {}, ttlMs = 5 * 60e3) {
+  if (env) {
+    return () => {
+      const value = (process.env[env] || '').trim();
+      return value ? Promise.resolve(value) : Promise.reject(new Error(`the environment variable ${env} is empty`));
+    };
+  }
   let cached = null;
   let at = 0;
+  const ghEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GH|GITHUB)_(ENTERPRISE_)?TOKEN$/.test(k)));
   return () => new Promise((resolve, reject) => {
     if (cached && Date.now() - at < ttlMs) return resolve(cached);
-    execFile('gh', ['auth', 'token'], (err, stdout) => {
-      if (err || !stdout.trim()) return reject(new Error('gh is not logged in'));
+    execFile('gh', ['auth', 'token', '--hostname', 'github.com', ...(user ? ['--user', user] : [])], { env: ghEnv }, (err, stdout) => {
+      if (err || !stdout.trim()) return reject(new Error(user ? `gh is not logged in as ${user}` : 'gh is not logged in'));
       cached = stdout.trim();
       at = Date.now();
       resolve(cached);
@@ -119,4 +130,4 @@ function startGitHubProxy({ socket = SOCKET, getToken = tokenSource(), upstream 
 // The gh config of a run: every request goes to the socket
 const ghConfig = (socket = SOCKET) => `http_unix_socket: ${socket}\n`;
 
-module.exports = { SOCKET, isRead, startGitHubProxy, tokenSource, ghConfig };
+module.exports = { SOCKET, socketOf, isRead, startGitHubProxy, tokenSource, ghConfig };

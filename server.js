@@ -10,25 +10,29 @@ const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { HOME: DOCKET_HOME, REGISTRIES, deniedPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { HOME: DOCKET_HOME, ghEnvNow, REGISTRIES, deniedPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead } = require('./publish');
-const { startGitHubProxy } = require('./github-proxy');
+const { startGitHubProxy, socketOf, tokenSource } = require('./github-proxy');
+const { current, inWorkspace, outsideWorkspace } = require('./context');
+const workspaces = require('./workspaces');
 const { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt } = require('./defaults');
 const { repoTool, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep } = require('./auto');
+const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 
 const PORT = Number(process.env.PORT || 4649);
 const DATA_DIR = path.resolve(process.env.DOCKET_DATA || path.join(__dirname, 'data'));
-const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
-const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const LOG_DIR = path.join(DATA_DIR, 'logs');
+// Everything else under DATA_DIR belongs to a workspace (see workspaces.js): the one being served is W()
+const W = () => current() || (() => { throw new Error('no workspace'); })();
+const wsFile = (name) => path.join(W().dir, name);
+const logDir = () => wsFile('logs');
 // GitHub Project fields, items and repository options read for the plan screen (the file name is older than the plan screen)
-const PROJECT_CACHE_FILE = path.join(DATA_DIR, 'sprint-cache.json');
+const projectCacheFile = () => wsFile('sprint-cache.json');
 // What fix runs handed back (patches, replies...), waiting for the user to publish them
-const RESULTS_DIR = path.join(DATA_DIR, 'results');
+const resultsDir = () => wsFile('results');
 const auth = createAuth({ file: path.join(DATA_DIR, 'auth.json'), cookie: 'docket_gits_session', header: 'x-docket' });
 // The docket portal embeds this app in an iframe. X-Frame-Options can't allow-list, so use CSP only
 const FRAME_ANCESTORS = process.env.DOCKET_FRAME_ANCESTORS || "'self' http://localhost:4600 http://127.0.0.1:4600";
@@ -42,8 +46,6 @@ const RUN_PATHS = ['/api/review', '/api/post', '/api/mine/run', '/api/mine/apply
 // Errors shown in the UI are returned as language-neutral codes and translated in the browser
 const E = (code, params) => ({ code, ...(params && { params }) });
 
-// group:id -> { updatedAt, at, node } (see staleIds). In memory only: after a restart the first fetch reads everything again
-const detailCache = new Map();
 
 // ---------- Pure functions (tested) ----------
 
@@ -107,7 +109,7 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
   const unsafe = cwdError(workdir);
   if (unsafe) return { ok: false, error: unsafe };
   if (!clone) {
-    const cwd = path.join(DOCKET_HOME, 'empty');
+    const cwd = path.join(W().home, 'empty');
     fs.mkdirSync(cwd, { recursive: true });
     return fn({ cwd, workdir });
   }
@@ -134,21 +136,22 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
 // The setup command's sandbox (runSetup in workspace.js). The proxy starts once; before each setup it is told which
 // hosts it may reach and which of the user's ~/.npmrc tokens to add, and the command gets ~/.npmrc without them.
 // null where there is no OS sandbox
-let setupProxy = null;
+// One proxy per workspace, holding only the tokens of that workspace's npmrc (settings; empty: the user's ~/.npmrc)
 async function setupSandbox(repo = '') {
   if (!jail.available()) return null;
-  setupProxy = setupProxy || startSetupProxy({ keyDir: path.join(DATA_DIR, 'setup-ca'), certFile: path.join(DOCKET_HOME, 'setup', 'ca.pem'),
-    log: (m) => console.log(`setup proxy: ${m}`) }).catch((e) => {
-    setupProxy = null;
+  const w = W();
+  w.setupProxy = w.setupProxy || startSetupProxy({ keyDir: path.join(DATA_DIR, 'setup-ca'), certFile: path.join(w.home, 'setup', 'ca.pem'),
+    log: (m) => console.log(`setup proxy (${w.id}): ${m}`) }).catch((e) => {
+    w.setupProxy = null;
     throw e;
   });
-  const proxy = await setupProxy;
+  const proxy = await w.setupProxy;
   let text = '';
   try {
-    text = fs.readFileSync(process.env.npm_config_userconfig || process.env.NPM_CONFIG_USERCONFIG || path.join(os.homedir(), '.npmrc'), 'utf8');
+    text = fs.readFileSync(config.npmrc || process.env.npm_config_userconfig || process.env.NPM_CONFIG_USERCONFIG || path.join(os.homedir(), '.npmrc'), 'utf8');
   } catch { /* no ~/.npmrc */ }
   const npmrc = parseNpmrc(text);
-  const userconfig = path.join(DOCKET_HOME, 'setup', 'npmrc');
+  const userconfig = path.join(w.home, 'setup', 'npmrc');
   fs.mkdirSync(path.dirname(userconfig), { recursive: true });
   fs.writeFileSync(userconfig, npmrc.config);
   const cfg = config || DEFAULT_CONFIG;
@@ -282,11 +285,44 @@ function writeJson(file, data) {
   fs.renameSync(`${file}.tmp`, file);
 }
 
-let config;
-let state;
+// The settings and board of the workspace being served. Outside a workspace (tests) the settings are the defaults
+function live(target) {
+  return new Proxy({}, {
+    get: (_, k) => target()[k],
+    set: (_, k, v) => ((target()[k] = v), true),
+    has: (_, k) => k in target(),
+    deleteProperty: (_, k) => delete target()[k],
+    ownKeys: () => Reflect.ownKeys(target()),
+    getOwnPropertyDescriptor: (_, k) => Object.getOwnPropertyDescriptor(target(), k),
+  });
+}
+const config = live(() => current()?.config || DEFAULT_CONFIG);
+const state = live(() => W().state);
+
+// PC-wide settings (workspaces.APP_KEYS), the same in every workspace
+let app = {};
+const openWs = new Map();
+const mergedConfig = (saved) => ({ ...DEFAULT_CONFIG, ...saved, ...workspaces.APP_KEYS.reduce((a, k) => (k in app ? { ...a, [k]: app[k] } : a), {}) });
+
+// Saves changed settings: the PC-wide ones for every workspace, the rest for the one being served
+function setConfig(patch) {
+  const w = W();
+  const appPatch = Object.fromEntries(Object.entries(patch).filter(([k]) => workspaces.APP_KEYS.includes(k)));
+  const own = Object.fromEntries(Object.entries(patch).filter(([k]) => !workspaces.APP_KEYS.includes(k)));
+  if (Object.keys(appPatch).length) {
+    app = { ...app, ...appPatch };
+    writeJson(workspaces.appFile(DATA_DIR), app);
+  }
+  if (Object.keys(own).length) {
+    w.saved = { ...w.saved, ...own };
+    writeJson(wsFile('config.json'), w.saved);
+    if ('ghUser' in own || 'ghTokenEnv' in own) w.token = tokenSource({ user: w.saved.ghUser, env: w.saved.ghTokenEnv });
+  }
+  for (const o of openWs.values()) o.config = mergedConfig(o.saved);
+}
 
 function saveState() {
-  writeJson(STATE_FILE, state);
+  writeJson(wsFile('state.json'), W().state);
 }
 
 // Reviewer side lives in state.prs, author side (keys starting with mine:) in state.mine
@@ -304,9 +340,10 @@ function updateEntry(key, patch) {
 
 // ---------- GitHub ----------
 
-function gh(args) {
+async function gh(args) {
+  const env = await ghEnvNow();
   return new Promise((resolve, reject) => {
-    execFile('gh', args, { maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile('gh', args, { env, maxBuffer: 50 * 1024 * 1024 }, (err, stdout, stderr) => {
       // gh fails if any part of the GraphQL query errors, so pass stdout too to use the data we got
       if (err) reject(Object.assign(new Error(stderr || err.message), { stdout }));
       else resolve(stdout);
@@ -340,9 +377,9 @@ async function fetchAuthorComment(pr) {
 
 // Share the in-flight fetch so periodic fetches and the Refresh button don't hit GitHub twice
 // (separate runs could overwrite state.prs with an older result that finished later)
-let refreshing = null;
 function refreshFromGitHub() {
-  return (refreshing ||= fetchFromGitHub().finally(() => (refreshing = null)));
+  const w = W();
+  return (w.refreshing ||= fetchFromGitHub().finally(() => (w.refreshing = null)));
 }
 
 // NOTE: fetch one page only, no paging. Show a notice in the UI if over the limit (page with after if that happens)
@@ -356,6 +393,8 @@ function isTruncated(data, limits) {
 }
 
 async function fetchFromGitHub() {
+  // group:id -> { updatedAt, at, node } (see staleIds). In memory only: after a restart the first fetch reads everything again
+  const { detailCache } = W();
   const q = searchQueries(config.mergedDays, Date.now());
   const limits = searchLimits(config);
   const first = (g) => Math.min(SEARCH_PAGE, limits[g]);
@@ -397,9 +436,13 @@ async function fetchFromGitHub() {
   state.viewer = data.viewer;
   const nodes = [...data.open.nodes, ...(data.merged?.nodes || [])].filter((n) => n?.number);
   const before = { ...state.prs, ...state.mine };
-  state.prs = mergeBoard(state.prs, filterByAuthors(nodes, config.authors), Date.now(), (data.reviewed?.nodes || []).filter((n) => n?.number), data.viewer.login, doneKeepMs(config.doneKeepDays));
-  // Only handle PRs from repos in the config, to keep personal repos etc. out (all PRs if none configured)
-  const registered = (n) => Object.keys(config.repos).length === 0 || config.repos[n.repository.nameWithOwner];
+  // Only handle PRs from repos in the config, to keep personal repos etc. out (all PRs if none configured).
+  // With reviewReposOnly, review requests too, and nothing until repos are configured: two workspaces on one GitHub
+  // account then never show each other's
+  const only = config.reviewReposOnly === true;
+  const registered = (n) => (!only && Object.keys(config.repos).length === 0) || Object.hasOwn(config.repos, n.repository?.nameWithOwner || '');
+  const scoped = (list) => (only ? list.filter(registered) : list);
+  state.prs = mergeBoard(state.prs, filterByAuthors(scoped(nodes), config.authors), Date.now(), scoped((data.reviewed?.nodes || []).filter((n) => n?.number)), data.viewer.login, doneKeepMs(config.doneKeepDays));
   state.mine = mergeMine(state.mine, data.mine.nodes.filter((n) => n?.number && registered(n)), data.viewer.login);
   dropWorktrees(before, { ...state.prs, ...state.mine });
   state.lastFetchedAt = Date.now();
@@ -478,17 +521,17 @@ function normIssue(n, projectId) {
   };
 }
 
-// Also save to a file so a server restart doesn't refetch
-const projectCache = new Map(Object.entries(readJson(PROJECT_CACHE_FILE, {})));
 // This is for an overall schedule view, so no auto-refetch. The UI's "Refresh now" sends refresh=1 to get the latest
 const PROJECT_CACHE_MS = 24 * 60 * 60 * 1000;
 // Drop caches whose key starts with prefix (after writing to GitHub, so stale values aren't shown)
 function dropCached(prefix) {
+  const { projectCache } = W();
   for (const k of projectCache.keys()) if (k.startsWith(prefix)) projectCache.delete(k);
-  writeJson(PROJECT_CACHE_FILE, Object.fromEntries(projectCache));
+  writeJson(projectCacheFile(), Object.fromEntries(projectCache));
 }
 
 async function cached(key, refresh, fn) {
+  const { projectCache } = W();
   const hit = projectCache.get(key);
   if (!refresh && hit && Date.now() - hit.at < PROJECT_CACHE_MS) return hit.data;
   const data = await fn();
@@ -496,7 +539,7 @@ async function cached(key, refresh, fn) {
   if (data?.partial) return data;
   projectCache.set(key, { at: Date.now(), data });
   for (const [k, v] of projectCache) if (Date.now() - v.at >= PROJECT_CACHE_MS) projectCache.delete(k);
-  writeJson(PROJECT_CACHE_FILE, Object.fromEntries(projectCache));
+  writeJson(projectCacheFile(), Object.fromEntries(projectCache));
   return data;
 }
 
@@ -567,10 +610,10 @@ const inGit = (dir) => fs.existsSync(dir) && planGit(dir, ['rev-parse', '--is-in
 // Contents at the last commit (null if not committed)
 const committedText = (file) => planGit(path.dirname(file), ['show', `HEAD:./${path.basename(file)}`]);
 
-const PLAN_SYNC_FILE = path.join(DATA_DIR, 'plan-sync.json');
 // Contents last applied to GitHub (file -> issue key -> syncSnapshot). Used to spot issues changed after applying
 // "^key" holds the parent key on GitHub (an issue moved from under another issue differs from the plan's parent until applied)
-const planSync = readJson(PLAN_SYNC_FILE, {});
+const planSync = live(() => W().planSync);
+const savePlanSync = () => writeJson(wsFile('plan-sync.json'), W().planSync);
 // Key in plan-sync.json. Issues in the plan's repo use just the number (legacy format)
 const syncKey = (plan, n) => (n.repo && n.repo !== plan.repo ? `${n.repo}#${n.issue}` : String(n.issue));
 // Key that identifies an issue across plans
@@ -721,7 +764,7 @@ function adoptTree(url, file, plan, { root, parent }) {
     n.children.forEach((c) => walk(c, key));
   };
   walk(root, parent ? syncKey(plan, parent) : '');
-  writeJson(PLAN_SYNC_FILE, planSync);
+  savePlanSync();
   return root;
 }
 
@@ -841,7 +884,7 @@ async function pullPlanNow(url, file, meta, issues) {
   };
   await walk(plan.nodes, 1);
   if (updated || added) writePlan(url, file, plan);
-  writeJson(PLAN_SYNC_FILE, planSync);
+  savePlanSync();
   return { updated, added, conflicts: conflicted };
 }
 
@@ -872,8 +915,7 @@ async function saveFieldChoice(url, body) {
     choice[k] = name;
   }
   const before = fieldChoice(url) || {};
-  config = { ...config, projectFields: { ...config.projectFields, [url]: choice } };
-  writeJson(CONFIG_FILE, config);
+  setConfig({ projectFields: { ...config.projectFields, [url]: choice } });
   unsyncFields(url, ['sprint', 'start', 'end'].filter((k) => (before[k] || null) !== choice[k]));
   for (const prefix of [`meta:v3:${url}:`, `plan-live:v2:${url}:`]) dropCached(prefix);
 }
@@ -886,7 +928,7 @@ function unsyncFields(url, keys) {
     const synced = planSync[planFile(url, file)];
     if (synced) clearSynced(synced, keys);
   }
-  writeJson(PLAN_SYNC_FILE, planSync);
+  savePlanSync();
 }
 
 // In one plan's sync record: null those fields in each snapshot (plain keys) and drop them from conflicts ("!" keys)
@@ -969,9 +1011,10 @@ async function repoOptions(repo, refresh = false) {
 }
 
 // Pass a JSON body to gh api via stdin (sends values -f can't express, e.g. an empty array to clear assignees)
-function ghRest(method, endpoint, body) {
+async function ghRest(method, endpoint, body) {
+  const env = await ghEnvNow();
   return new Promise((resolve, reject) => {
-    const child = execFile('gh', ['api', '-X', method, endpoint, '--input', '-'], { maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile('gh', ['api', '-X', method, endpoint, '--input', '-'], { env, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr || err.message));
       else resolve(stdout ? JSON.parse(stdout) : null);
     });
@@ -1016,7 +1059,7 @@ async function applyPlan(url, file, { addToProject = true, commit = false } = {}
   let updated = 0;
   const save = () => {
     writePlan(url, file, plan);
-    writeJson(PLAN_SYNC_FILE, planSync);
+    savePlanSync();
   };
   for (const { node, parent } of applyTargets(doc)) {
     const nodeRepo = node.repo || repo;
@@ -1092,7 +1135,19 @@ async function applyPlan(url, file, { addToProject = true, commit = false } = {}
 function sanitizeConfig(body) {
   const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
   // Consent is recorded only via /api/consent
-  return Object.fromEntries(Object.entries(body || {}).filter(([k, v]) => k in DEFAULT_CONFIG && k !== 'consentVersion' && k !== 'projectFields' && kind(v) === kind(DEFAULT_CONFIG[k]) && !(typeof v === 'number' && !Number.isFinite(v))));
+  const out = Object.fromEntries(Object.entries(body || {}).filter(([k, v]) => k in DEFAULT_CONFIG && k !== 'consentVersion' && k !== 'projectFields' && kind(v) === kind(DEFAULT_CONFIG[k]) && !(typeof v === 'number' && !Number.isFinite(v))));
+  // Where the workspace's GitHub token is found: a variable name or an account name, never anything else
+  if ('ghTokenEnv' in out && !/^([A-Za-z_]\w{0,99})?$/.test(out.ghTokenEnv.trim())) delete out.ghTokenEnv;
+  else if ('ghTokenEnv' in out) out.ghTokenEnv = out.ghTokenEnv.trim();
+  if ('ghUser' in out && !/^([\w-]{1,39})?$/.test(out.ghUser.trim())) delete out.ghUser;
+  else if ('ghUser' in out) out.ghUser = out.ghUser.trim();
+  if ('npmrc' in out && out.npmrc.trim() && !path.isAbsolute(out.npmrc.trim())) delete out.npmrc;
+  if ('lanes' in out) {
+    const lanes = cleanLanes(out.lanes);
+    if (lanes) out.lanes = lanes;
+    else delete out.lanes;
+  }
+  return out;
 }
 
 // Reset values under 1 minute to the default so 0 or empty doesn't keep hitting GitHub
@@ -1114,15 +1169,15 @@ function inPollHours(date, start, end) {
   return s < e ? h >= s && h < e : h >= s || h < e;
 }
 
-let pollTimer = null;
 // Nothing on the server acts on new pull requests by itself, so polling only matters while someone has the page
-// open (it asks for /api/board every few seconds). A page opened after a skipped poll fetches right away
-let lastViewAt = 0;
+// open (it asks for /api/board every few seconds). A page opened after a skipped poll fetches right away.
+// Per workspace: one whose board nobody has open is not polled
 const VIEW_IDLE_MS = 2 * 60 * 1000;
-const viewing = (now) => now - lastViewAt < VIEW_IDLE_MS;
+const viewing = (now) => now - (W().lastViewAt || 0) < VIEW_IDLE_MS;
 function schedulePoll() {
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => {
+  const w = W();
+  clearInterval(w.pollTimer);
+  w.pollTimer = setInterval(() => {
     if (!inPollHours(new Date(), config.pollStartHour, config.pollEndHour) || !viewing(Date.now())) return;
     refreshFromGitHub().catch((e) => { state.fetchError = e.message; });
   }, pollIntervalMs(config.pollMinutes));
@@ -1130,11 +1185,14 @@ function schedulePoll() {
 
 // ---------- claude runs ----------
 
+// One queue for the PC, so maxConcurrent counts the runs of every workspace. Each job runs in its own workspace
 const queue = [];
 let running = 0;
+const enqueue = (job) => queue.push({ ...job, ws: W() });
 // Each pull request runs in its own worktree, but runs that test share the repository's local services (a test
 // database), so those run one per repo at a time. Jobs without tests carry no repo and run in parallel
 const busyRepos = new Set();
+const busyKey = (repo, w = W()) => repo && `${w.id}:${repo}`;
 
 // Read a claude result written to stdout/stderr files. Merge them into .log and delete the originals
 function readRun(dir, logName, code) {
@@ -1167,7 +1225,7 @@ const logKeepMs = (days) => (Number(days) >= 1 ? Number(days) : DEFAULT_CONFIG.l
 // One gateway for every run, started the first time a run needs it
 let browserGateway = null;
 function browserEndpoint() {
-  browserGateway = browserGateway || startGateway({ home: DOCKET_HOME, denyRead: deniedPaths(DATA_DIR) }).catch((e) => {
+  browserGateway = browserGateway || outsideWorkspace(() => startGateway({ home: DOCKET_HOME, denyRead: deniedPaths(DATA_DIR) })).catch((e) => {
     browserGateway = null;
     throw e;
   });
@@ -1194,8 +1252,8 @@ function startAgent(prompt, { key, ws, resume, logName, lang = config.outputLang
       const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks })}` : prompt, lang);
       const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo)];
       if (resume) args.push('--resume', resume);
-      fs.mkdirSync(LOG_DIR, { recursive: true, mode: 0o700 });
-      const base = path.join(LOG_DIR, logName);
+      fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
+      const base = path.join(logDir(), logName);
       const out = fs.openSync(`${base}.out`, 'w', 0o600);
       const err = fs.openSync(`${base}.err`, 'w', 0o600);
       child = spawn('claude', args, { cwd: ws.cwd, env: { ...agentEnv(process.env, { extra: runEnv(config.runEnv) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
@@ -1208,7 +1266,7 @@ function startAgent(prompt, { key, ws, resume, logName, lang = config.outputLang
         clearInterval(reaper);
         // Finish before resolving: the next run in this worktree must not start while leftovers are being stopped
         await reapWorktree(ws.gitDir && ws.cwd);
-        const result = readRun(LOG_DIR, logName, code);
+        const result = readRun(logDir(), logName, code);
         resolve({ ...result, sessionId: result.sessionId || resume });
       });
       // lastLog: kept so the log stays viewable after the run (tag re-output is extra, so keep the main run's log)
@@ -1247,22 +1305,23 @@ function logName(key, kind) {
 }
 
 function pump() {
-  for (let i = 0; i < queue.length && running < concurrencyLimit(config.maxConcurrent); ) {
+  for (let i = 0; i < queue.length && running < concurrencyLimit(app.maxConcurrent); ) {
     const job = queue[i];
-    if (job.repo && busyRepos.has(job.repo)) {
+    const busy = busyKey(job.repo, job.ws);
+    if (busy && busyRepos.has(busy)) {
       i++;
       continue;
     }
     queue.splice(i, 1);
     running++;
-    if (job.repo) busyRepos.add(job.repo);
+    if (busy) busyRepos.add(busy);
     // Even if saving the result throws, don't crash the server with an unhandled rejection
-    job.run().catch((e) => console.error(e)).finally(() => {
+    inWorkspace(job.ws, () => job.run().catch((e) => console.error(e)).finally(() => {
       running--;
-      busyRepos.delete(job.repo);
+      busyRepos.delete(busy);
       runAuto();
       pump();
-    });
+    }));
   }
 }
 
@@ -1306,7 +1365,7 @@ function enqueueReview(key, hint = '') {
   const checks = config.reviewChecks === true;
   const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks);
   updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
-  queue.push({ key, run: async () => {
+  enqueue({ key, run: async () => {
     updateEntry(key, { status: 'reviewing', startedAt: Date.now() });
     finishReview(key, cwd, await withWorkspace(entry.pr, cwd, (ws) => runForTag('docket-findings', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, 'review'), cancelled: () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing' }), true, checks), runId);
   } });
@@ -1320,7 +1379,7 @@ function enqueueSetupSuggestion(key) {
   const mapping = repoTool(config.repos[entry.pr.repo]);
   const current = mapping.setup || '';
   updateEntry(key, { setupSuggestion: { status: 'queued', current } });
-  queue.push({ key, run: async () => {
+  enqueue({ key, run: async () => {
     updateEntry(key, { setupSuggestion: { status: 'running', current } });
     const res = await withWorkspace(entry.pr, repoCwd(entry.pr.repo), (ws) => runForTag('docket-setup', buildSetupPrompt(entry.pr, current, entry.unverified || []), { key: null, ws, pr: entry.pr, readOnly: true, logName: logName(key, 'setup') }));
     updateEntry(key, { usage: addUsage(mapOf(key)[key]?.usage, res.usage), setupSuggestion: setupSuggestionOf(res, current) });
@@ -1343,15 +1402,16 @@ function setupSuggestionOf(res, current) {
 // Wait for claude started by the previous server process to exit and collect its result
 function recoverRun(run, finish, repo) {
   running++;
-  if (repo) busyRepos.add(repo);
+  const busy = busyKey(repo);
+  if (busy) busyRepos.add(busy);
   waitForExit(run.pid)
     // Exit code is unavailable, but the result event comes last, so a parseable result counts as success
-    .then(() => readRun(LOG_DIR, run.logName, 0))
+    .then(() => readRun(logDir(), run.logName, 0))
     .then(finish)
     .catch((e) => console.error(e))
     .finally(() => {
       running--;
-      busyRepos.delete(repo);
+      busyRepos.delete(busy);
       pump();
     });
 }
@@ -1360,7 +1420,7 @@ function recoverRun(run, finish, repo) {
 // replies) midway can leave them partly done, so only reviews, plans, self-reviews and fix runs (which only
 // prepare changes in the clone) are cancelled (see the API)
 function cancelRun(key, status) {
-  const i = queue.findIndex((job) => job.key === key);
+  const i = queue.findIndex((job) => job.key === key && job.ws === W());
   if (i >= 0) queue.splice(i, 1);
   const pid = mapOf(key)[key]?.run?.pid;
   if (pid && isAgentRun(pid)) killRun(pid);
@@ -1371,7 +1431,7 @@ function cancelRun(key, status) {
 function enqueuePost(key, decisions, approve, humanRead, note = '', auto = false) {
   const entry = state.prs[key];
   updateEntry(key, { status: 'posting', error: null, decisions, approve, humanRead });
-  queue.push({ key, run: async () => {
+  enqueue({ key, run: async () => {
     const items = postable(entry.findings, decisions);
     let res = { ok: true, result: null, usage: null };
     let text = { body: '', comments: [] };
@@ -1417,7 +1477,7 @@ function finishMine(key, cwd, res, runId) {
   });
 }
 
-const resultFile = (key) => path.join(RESULTS_DIR, `${key.replace(/[^\w.-]+/g, '_')}.json`);
+const resultFile = (key) => path.join(resultsDir(), `${key.replace(/[^\w.-]+/g, '_')}.json`);
 // The result for the board: without the clone's path
 const resultView = ({ clone, ...r }) => r;
 
@@ -1446,7 +1506,7 @@ function finishApply(key, res) {
 function enqueuePublish(key) {
   const entry = state.mine[key];
   updateEntry(key, { status: 'publishing', error: null });
-  queue.push({ key, run: async () => {
+  enqueue({ key, run: async () => {
     try {
       const result = JSON.parse(fs.readFileSync(resultFile(key), 'utf8'));
       // The PR branch changed since the run (e.g. rebased): move the commits onto it and let the user check them again
@@ -1491,7 +1551,7 @@ function enqueueMine(key, mode, triage = null, hint = '') {
   const prompt = mode === 'self' ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks) : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'));
   const runId = newRunId();
   updateEntry(key, { status: 'queued', mode, runId, triage, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
-  queue.push({ key, repo: checks ? entry.pr.repo : null, run: async () => {
+  enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
     updateEntry(key, { status: 'running', startedAt: Date.now() });
     finishMine(key, cwd, await withWorkspace(entry.pr, cwd, (ws) => runForTag(mode === 'self' ? 'docket-findings' : 'docket-fix-plan', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, mode), cancelled: () => state.mine[key]?.runId !== runId || state.mine[key]?.status !== 'running' }), true, checks), runId);
   } });
@@ -1504,7 +1564,7 @@ function enqueueApply(key, decisions, comment = '') {
   updateEntry(key, { status: 'applying', error: null, decisions });
   // Only a run that may change code runs the tests (and the setup command they need)
   const checks = applyChecks(entry, decisions);
-  queue.push({ key, repo: checks ? entry.pr.repo : null, run: async () => {
+  enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
     finishApply(key, await withWorkspace(entry.pr, entry.cwd || repoCwd(entry.pr.repo), async (ws) => {
       // Cancelled during the setup command
       if (state.mine[key]?.status !== 'applying') return { ok: false };
@@ -1580,7 +1640,7 @@ function doAutoStep(key, e, step) {
 // The self-review loop ended with no findings: say so on the pull request, and mark a Draft ready for review
 function finishSelfReview(key, e, cycles) {
   updateEntry(key, { status: 'publishing', error: null });
-  queue.push({ key, run: async () => {
+  enqueue({ key, run: async () => {
     try {
       await ghRest('POST', `repos/${e.pr.repo}/issues/${e.pr.number}/comments`, { body: selfReviewDone(cycles) });
       if (e.pr.isDraft) await gh(['pr', 'ready', e.pr.url]);
@@ -1653,8 +1713,8 @@ function readBody(req) {
 
 // /api/board is fetched every 5s, so send Claude's output only when the decision dialog can be opened
 // postRaw, decisions and triage aren't used by the UI (decision drafts live in the browser)
-// Lanes cards can be moved to by hand. Running cards aren't moved, so the run stays visible
-const MOVE_LANES = { prs: ['requested', 'reviewing', 'reviewed', 'commented'], mine: ['mine', 'pending', 'running', 'planned'] };
+// Lanes cards can be moved to by hand: the workspace's lanes (lanes.js). Running cards aren't moved, so the run stays visible
+const laneIds = (view) => lanesOf(config.lanes, view).map((l) => l.id);
 const RUNNING = ['queued', 'reviewing', 'posting', 'running', 'applying', 'publishing'];
 // A review card whose run (or post) is queued or going
 const REVIEW_BUSY = ['queued', 'reviewing', 'posting'];
@@ -1666,7 +1726,7 @@ const suggesting = (e) => ['queued', 'running'].includes(e.setupSuggestion?.stat
 const laneSnapshot = (e) => ({ status: e.status, pending: e.pending ?? null, isDraft: !!e.pr?.isDraft, prUpdatedAt: e.pr?.updatedAt ?? null });
 function manualLane(e) {
   // Cards moved to a lane that no longer exists (e.g. old Draft) go back to the automatic lane
-  if (!e.manual || ![...MOVE_LANES.prs, ...MOVE_LANES.mine].includes(e.manual.lane)) return null;
+  if (!e.manual || ![...laneIds('review'), ...laneIds('receive')].includes(e.manual.lane)) return null;
   const now = laneSnapshot(e);
   return Object.keys(now).every((k) => e.manual[k] === now[k]) ? e.manual.lane : null;
 }
@@ -1692,7 +1752,9 @@ function boardPayload() {
     prs: Object.entries(state.prs).map(([key, e]) => boardEntry(key, e)),
     mine: Object.entries(state.mine).map(([key, e]) => boardEntry(key, e)),
     auto: state.auto || {},
-    config,
+    workspace: { id: W().id, name: W().name },
+    workspaces: workspaces.list(DATA_DIR),
+    config: W().config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
     defaultPrompts: DEFAULT_PROMPTS,
@@ -1755,7 +1817,7 @@ const FONTS = { '/fonts/pixel.ttf': 'fusion-pixel-12px-ko.ttf' };
 // served signed out too; the app's data comes from the API
 const CSS = 'text/css; charset=utf-8';
 const JS = 'text/javascript; charset=utf-8';
-const PAGE_FILES = { '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/plan.js': JS, '/main.js': JS };
+const PAGE_FILES = { '/lanes.js': JS, '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/plan.js': JS, '/main.js': JS };
 
 // Scripts only from this server, none inline. Images may come from anywhere (avatars, images in PR text); images
 // cannot run code
@@ -1798,13 +1860,43 @@ async function handle(req, res) {
   if (signIn) return send(res, signIn.status, signIn.body);
   if (!auth.apiUser(req)) return send(res, 401, { error: 'signin' });
 
+  if (url.pathname === '/api/workspaces') return handleWorkspaces(req, res);
+  // Every other call is for the workspace the page shows (it sends the id); an unknown one gets the first
+  const w = openWs.get(String(req.headers['x-docket-workspace'] || '')) || openWs.values().next().value;
+  return inWorkspace(w, () => handleWorkspace(req, res, url));
+}
+
+// The list of workspaces, a new one (optionally with the settings of another), and renaming
+async function handleWorkspaces(req, res) {
+  const items = () => workspaces.list(DATA_DIR);
+  if (req.method === 'GET') return send(res, 200, { workspaces: items() });
+  const body = await readBody(req);
+  try {
+    if (req.method === 'POST') {
+      const item = workspaces.create(DATA_DIR, { name: body.name, copyFrom: workspaces.validId(body.copyFrom) ? body.copyFrom : '' });
+      openWorkspace(item);
+      return send(res, 200, { workspace: item, workspaces: items() });
+    }
+    if (req.method === 'PUT' && openWs.has(String(body.id))) {
+      workspaces.rename(DATA_DIR, body.id, body.name);
+      openWs.get(body.id).name = workspaces.cleanName(body.name);
+      return send(res, 200, { workspaces: items() });
+    }
+  } catch (e) {
+    if (e.message === 'invalid name') return send(res, 400, { error: E('workspaceName') });
+    throw e;
+  }
+  return send(res, 404, { error: 'not found' });
+}
+
+async function handleWorkspace(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/board') {
     const now = Date.now();
     // Opened again after polls were skipped: fetch now if the data is older than one poll
     if (!viewing(now) && now - (state.lastFetchedAt || 0) >= pollIntervalMs(config.pollMinutes) && inPollHours(new Date(now), config.pollStartHour, config.pollEndHour)) {
       refreshFromGitHub().catch((e) => { state.fetchError = e.message; });
     }
-    lastViewAt = now;
+    W().lastViewAt = now;
     runAuto();
     if (url.searchParams.get('refresh') === '1') {
       try {
@@ -1823,11 +1915,11 @@ async function handle(req, res) {
     const file = run ? `${run.logName}.out` : entry?.lastLog ? `${entry.lastLog}.log` : null;
     let text = '';
     try {
-      if (file) text = readTail(path.join(LOG_DIR, file));
+      if (file) text = readTail(path.join(logDir(), file));
     } catch {}
     return send(res, 200, { running: !!run, lines: logLines(text) });
   }
-  if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(LOG_DIR));
+  if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
   if (req.method === 'GET' && url.pathname === '/api/skills') {
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
     return send(res, 200, { skills: listSkills(roots) });
@@ -1846,22 +1938,20 @@ async function handle(req, res) {
 
   const body = await readBody(req);
   if (req.method === 'POST' && url.pathname === '/api/consent') {
-    config = { ...config, consentVersion: CONSENT_VERSION };
-    writeJson(CONFIG_FILE, config);
+    setConfig({ consentVersion: CONSENT_VERSION });
     return send(res, 200, { ok: true });
   }
   if (req.method === 'POST' && RUN_PATHS.includes(url.pathname) && needsConsent()) return send(res, 403, { error: E('consentRequired') });
   // all: delete all finished logs. Otherwise only those older than days (retention being typed in the UI)
   if (req.method === 'POST' && url.pathname === '/api/logs/clear') {
-    const removed = pruneLogs(LOG_DIR, Date.now(), body.all ? 0 : logKeepMs(body.days ?? config.logKeepDays));
-    return send(res, 200, { removed, ...logStats(LOG_DIR) });
+    const removed = pruneLogs(logDir(), Date.now(), body.all ? 0 : logKeepMs(body.days ?? config.logKeepDays));
+    return send(res, 200, { removed, ...logStats(logDir()) });
   }
   if (req.method === 'PUT' && url.pathname === '/api/config') {
-    config = { ...config, ...sanitizeConfig(body) };
-    writeJson(CONFIG_FILE, config);
+    setConfig(sanitizeConfig(body));
     pump();
     schedulePoll();
-    return send(res, 200, { config });
+    return send(res, 200, { config: W().config });
   }
 
   // A setup command for what the card's last review could not check: proposed by AI, applied only by the user
@@ -1887,8 +1977,7 @@ async function handle(req, res) {
     // The user read the proposal against the command it was made from; if that changed since, they read the wrong diff
     const repo = target.pr.repo;
     if ((config.repos[repo]?.setup || '') !== s.current) return send(res, 409, { error: E('setupChanged') });
-    config = { ...config, repos: { ...config.repos, [repo]: { ...config.repos[repo], setup: s.setup } } };
-    writeJson(CONFIG_FILE, config);
+    setConfig({ repos: { ...config.repos, [repo]: { ...config.repos[repo], setup: s.setup } } });
     updateEntry(body.key, { setupSuggestion: { ...s, status: 'applied' } });
     // Re-run what the suggestion was for, so it uses the new command. Runs that can't be rebuilt keep 'applied'
     // (not when a run started meanwhile; repoTool always gives a review skill)
@@ -1920,7 +2009,7 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/move') {
     const target = own(mapOf(String(body.key)), body.key);
     if (!target) return send(res, 404, { error: 'not found' });
-    if (!MOVE_LANES[body.key.startsWith('mine:') ? 'mine' : 'prs'].includes(body.lane)) return send(res, 400, { error: 'invalid lane' });
+    if (!laneIds(body.key.startsWith('mine:') ? 'receive' : 'review').includes(body.lane)) return send(res, 400, { error: 'invalid lane' });
     if (RUNNING.includes(target.status)) return send(res, 409, { error: E('running') });
     takeOver(body.key);
     updateEntry(body.key, { manual: { lane: body.lane, ...laneSnapshot(mapOf(body.key)[body.key]) } });
@@ -2024,15 +2113,36 @@ async function handle(req, res) {
   return send(res, 404, { error: 'not found' });
 }
 
-function main() {
-  // Settings, state and logs are private to this user
-  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  fs.chmodSync(DATA_DIR, 0o700);
+// Loads a workspace (see workspaces.js) and starts what it runs on its own: its gatekeeper, polling and log pruning,
+// and the runs a restart left behind. Everything it starts runs inside it (context.js)
+function openWorkspace({ id, name }) {
+  const dir = workspaces.dataOf(DATA_DIR, id);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
   // provider / codex* were settings while Codex was supported: drop them too
-  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...saved } = readJson(CONFIG_FILE, {});
-  config = { ...DEFAULT_CONFIG, ...saved };
-  state = { mine: {}, ...readJson(STATE_FILE, { prs: {} }) };
+  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...saved } = readJson(path.join(dir, 'config.json'), {});
+  for (const k of workspaces.APP_KEYS) delete saved[k];
+  const w = {
+    id, name, dir, saved,
+    config: mergedConfig(saved),
+    state: { mine: {}, ...readJson(path.join(dir, 'state.json'), { prs: {} }) },
+    home: workspaces.homeOf(DOCKET_HOME, id),
+    socket: socketOf(id),
+    token: tokenSource({ user: saved.ghUser, env: saved.ghTokenEnv }),
+    get otherHomes() { return workspaces.otherHomes(DOCKET_HOME, [...openWs.keys()], id); },
+    get npmrcs() { return [...openWs.values()].map((o) => o.config.npmrc).filter((p) => typeof p === 'string' && path.isAbsolute(p)); },
+    detailCache: new Map(),
+    // Also saved to a file so a server restart doesn't refetch
+    projectCache: new Map(Object.entries(readJson(path.join(dir, 'sprint-cache.json'), {}))),
+    planSync: readJson(path.join(dir, 'plan-sync.json'), {}),
+  };
+  openWs.set(id, w);
+  inWorkspace(w, startWorkspace);
+  return w;
+}
+
+function startWorkspace() {
+  const w = W();
   // A setup suggestion isn't recovered after a restart: drop it, so it doesn't hold back reviews of its card
   for (const e of [...Object.values(state.prs), ...Object.values(state.mine)]) {
     if (suggesting(e)) e.setupSuggestion = { ...e.setupSuggestion, status: 'failed', error: E('runFailed') };
@@ -2073,10 +2183,30 @@ function main() {
     state.fetchError = e.message;
   });
   schedulePoll();
-  pruneLogs(LOG_DIR, Date.now(), logKeepMs(config.logKeepDays));
-  // AI runs reach GitHub only through this gatekeeper, which lets reads through with the user's gh login
-  startGitHubProxy({ log: (m) => console.log(`github gatekeeper: ${m}`) }).catch((e) => console.error(`github gatekeeper: ${e.message}`));
-  setInterval(() => pruneLogs(LOG_DIR, Date.now(), logKeepMs(config.logKeepDays)), 24 * 60 * 60 * 1000);
+  pruneLogs(logDir(), Date.now(), logKeepMs(config.logKeepDays));
+  setInterval(() => pruneLogs(logDir(), Date.now(), logKeepMs(config.logKeepDays)), 24 * 60 * 60 * 1000);
+  // AI runs reach GitHub only through this gatekeeper, which lets reads through with this workspace's GitHub login
+  startGitHubProxy({ socket: w.socket, getToken: () => w.token(), log: (m) => console.log(`github gatekeeper (${w.id}): ${m}`) }).catch((e) => console.error(`github gatekeeper (${w.id}): ${e.message}`));
+}
+
+// A docket-gits from before workspaces keeps working with the gh account it used: the default workspace is pinned
+// to it, so switching gh's active account later can't move that workspace to another login
+function pinGitHubUser(w) {
+  if (w.saved.ghUser || w.saved.ghTokenEnv) return;
+  execFile('gh', ['api', 'user', '--jq', '.login'], {}, (err, stdout) => {
+    const login = !err && stdout.trim();
+    if (login && /^[\w-]+$/.test(login)) inWorkspace(w, () => setConfig({ ghUser: login }));
+  });
+}
+
+function main() {
+  // Settings, state and logs are private to this user
+  fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+  fs.chmodSync(DATA_DIR, 0o700);
+  const migrated = workspaces.migrate(DATA_DIR);
+  app = readJson(workspaces.appFile(DATA_DIR), {});
+  for (const item of workspaces.list(DATA_DIR)) openWorkspace(item);
+  if (migrated) pinGitHubUser(openWs.get(workspaces.DEFAULT_ID));
 
   http
     // If it threw after sending, calling writeHead again would crash the server with an unhandled rejection

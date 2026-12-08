@@ -73,6 +73,20 @@ const DEFAULT_CONFIG = {
   doneKeepDays: 7,
   // Accepted version of the "before you use" notice. Below CONSENT_VERSION, claude is not started
   consentVersion: 0,
+  // The GitHub login of this workspace: the name of an environment variable holding a token, else a gh account
+  // (empty: gh's active one). The token itself is never saved
+  ghTokenEnv: '',
+  ghUser: '',
+  // The npmrc whose registries and tokens the setup command gets (empty: ~/.npmrc)
+  npmrc: '',
+  // Who AI runs commit as in this workspace (empty: the user's git config), and lines added to the end of each commit message
+  commitName: '',
+  commitEmail: '',
+  commitTrailers: '',
+  // Show review requests only from the repositories above (my own pull requests always are). On in new workspaces
+  reviewReposOnly: false,
+  // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes
+  lanes: {},
 };
 
 // Default shared prompts. If the setting is empty, the one for the UI language is used

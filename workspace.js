@@ -17,8 +17,12 @@ const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { SOCKET, ghConfig } = require('./github-proxy');
 const jail = require('./jail');
+const { current } = require('./context');
 
 const HOME = path.resolve(process.env.DOCKET_HOME || path.join(os.homedir(), '.docket-gits'));
+// The folders and gatekeeper of the workspace being worked on (see context.js); HOME and the shared socket outside one
+const homeNow = () => current()?.home || HOME;
+const socketNow = () => current()?.socket || SOCKET;
 
 // Package registries runs may reach to install dependencies, for repositories the user turned on (repos[repo].network).
 // The sandbox sees hosts, not methods: a run can publish there with a token of its own, so a host here is a way out.
@@ -42,7 +46,9 @@ const DOCKET_DATA_PATHS = ['~/Library/Application Support/docket-jobs', '~/.loca
   ...[process.env.DOCKET_PORTAL_DATA, process.env.DOCKET_JOBS_DATA_DIR].filter(Boolean).map((p) => path.resolve(p))];
 
 // What runs, the setup command and the browser can't read: credentials and the data of the docket apps
-const deniedPaths = (dataDir) => [...SECRET_PATHS, ...DOCKET_DATA_PATHS, dataDir].filter(Boolean);
+// and the clones, worktrees and caches of the other workspaces (see workspaces.js)
+// and the npmrc files workspaces name for their setup commands (they hold registry tokens)
+const deniedPaths = (dataDir) => [...SECRET_PATHS, ...DOCKET_DATA_PATHS, dataDir, ...(current()?.otherHomes || []), ...(current()?.npmrcs || [])].filter(Boolean);
 
 // Env vars a run keeps. Everything else (GITHUB_TOKEN, SSH_AUTH_SOCK, other tools' secrets) is dropped.
 // CLAUDECODE and the like are dropped too: claude refuses to start nested in another session
@@ -64,7 +70,7 @@ function runEnv(text) {
 }
 
 // extra: runEnv(); it can't replace the values below, which keep the run away from the user's token, hooks and caches
-function agentEnv(env, { home = HOME, extra = {} } = {}) {
+function agentEnv(env, { home = homeNow(), extra = {} } = {}) {
   const clouds = Object.entries(CLOUD_KEEP).filter(([flag]) => env[flag]).map(([, keep]) => keep);
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k) || clouds.some((keep) => keep.test(k))));
   const cache = path.join(home, 'cache');
@@ -112,7 +118,7 @@ const runTmpOf = (ws) => path.join(fs.existsSync('/tmp') ? fs.realpathSync('/tmp
 
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
 // workdir: added to the run read-only (--add-dir would make it writable)
-function agentSettings({ ws, workdir, dataDir, envPath, home = HOME, domains = REGISTRIES, allowLocal = true, socket = SOCKET }) {
+function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, socket = socketNow() }) {
   const git = ws.gitDir;
   return {
     ...(envPath && { env: { PATH: envPath } }),
@@ -125,7 +131,7 @@ function agentSettings({ ws, workdir, dataDir, envPath, home = HOME, domains = R
       // FSEvents: file watching (fs.watch, dev servers) on macOS fails without it
       network: { allowedDomains: domains, allowUnixSockets: [socket, runTmpOf(ws)], allowLocalBinding: Boolean(allowLocal), allowMachLookup: ['com.apple.FSEvents'] },
       filesystem: {
-        denyRead: [...SECRET_PATHS, ...DOCKET_DATA_PATHS, dataDir],
+        denyRead: deniedPaths(dataDir),
         allowWrite: [ws.cwd, path.join(home, 'cache'), ...PNPM_LOCKS, runTmpOf(ws), ...(git ? [path.join(git, 'objects'), ws.adminDir, path.join(git, 'refs', 'heads', 'docket'), path.join(git, 'logs', 'refs', 'heads', 'docket')] : [])],
         // The user's git runs these later, outside the sandbox; the server trusts the admin folder's links
         denyWrite: [...(workdir ? [workdir] : []), ...(git ? [path.join(ws.cwd, '.git'), path.join(git, 'config'), path.join(git, 'hooks'), path.join(git, 'info'), path.join(git, 'packed-refs'),
@@ -139,7 +145,7 @@ function agentSettings({ ws, workdir, dataDir, envPath, home = HOME, domains = R
 // no editing the working directory (clones of the user live there), and no web access
 function agentToolDeny({ workdir, dataDir }) {
   return [
-    ...[...SECRET_PATHS, ...DOCKET_DATA_PATHS, dataDir].map((p) => `Read(${abs(p)}/**)`),
+    ...deniedPaths(dataDir).map((p) => `Read(${abs(p)}/**)`),
     ...(workdir ? ['Edit', 'Write', 'NotebookEdit'].map((t) => `${t}(${abs(workdir)}/**)`) : []),
     'WebFetch', 'WebSearch',
   ];
@@ -147,7 +153,7 @@ function agentToolDeny({ workdir, dataDir }) {
 
 // The working directory's skills as a plugin. Runs load user settings only (see agentArgs), which also skips the
 // skills of an added directory; a plugin brings them back, still invoked as /<skill>. null: no skills there
-function workdirPlugin(workdir, home = HOME) {
+function workdirPlugin(workdir, home = homeNow()) {
   const skills = path.join(workdir, '.claude', 'skills');
   if (!fs.existsSync(skills)) return null;
   const dir = path.join(home, 'plugins', crypto.createHash('sha256').update(workdir).digest('hex').slice(0, 16));
@@ -169,7 +175,7 @@ function workdirPlugin(workdir, home = HOME) {
 // deny: more rules for the run's mode. --strict-mcp-config: the user's MCP servers run outside the sandbox
 // --setting-sources user: the worktree is the pull request's code, and its .claude/ (settings, hooks, skills,
 // plugins) would run outside the sandbox or widen it, so only the user's own settings load
-function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, home = HOME }) {
+function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, home = homeNow() }) {
   const plugin = workdir && workdirPlugin(workdir, home);
   for (const dir of [...PNPM_LOCKS, runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const settings = agentSettings({ ws, workdir, dataDir, envPath, ...network });
@@ -182,11 +188,25 @@ function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, hom
     '--strict-mcp-config', '--disallowedTools', [...agentToolDeny({ workdir, dataDir }), ...deny].join(',')];
 }
 
-function git(args, opts = {}) {
+// The env that lets gh answer git for the workspace being worked on: its token, or, when that can't be had, a gh
+// with no account at all, so git never falls back to gh's active account (another workspace's login)
+async function ghEnvNow() {
+  const w = current();
+  if (!w) return process.env;
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GH|GITHUB)_(ENTERPRISE_)?TOKEN$/.test(k)));
+  try {
+    return { ...env, GH_TOKEN: await w.token() };
+  } catch {
+    return { ...env, GH_CONFIG_DIR: path.join(w.home, 'gh-none') };
+  }
+}
+
+async function git(args, opts = {}) {
+  const env = await ghEnvNow();
   return new Promise((resolve, reject) => {
-    // Server-side git uses the user's gh login over https and never runs hooks
+    // Server-side git uses the workspace's GitHub login over https and never runs hooks
     execFile('git', ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', '-c', 'core.hooksPath=/dev/null', ...args],
-      { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024, ...opts },
+      { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024, ...opts },
       (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim().split('\n').pop())) : resolve(stdout)));
   });
 }
@@ -223,7 +243,7 @@ const remoteOf = (repo) => (process.env.DOCKET_CLONE_BASE ? path.join(process.en
 
 // The clone worktrees are made from, kept by docket-gits under HOME/repos. When the user has a clone of the
 // repository under workdir, its objects are borrowed (--reference), so the first clone is quick
-async function ensureClone(repo, { workdir, home = HOME }) {
+async function ensureClone(repo, { workdir, home = homeNow() }) {
   const dir = path.join(home, 'repos', ...repo.split('/'));
   if (!fs.existsSync(path.join(dir, '.git'))) {
     const own = findClone(workdir, repo);
@@ -242,10 +262,12 @@ function withLock(key, fn) {
   return next;
 }
 
-// The git config of runs and the setup command (GIT_CONFIG_GLOBAL): the user's name and email, nothing else
-async function writeGitConfig(home = HOME) {
-  const get = (key) => git(['config', '--global', '--get', key]).then((v) => v.trim(), () => '');
-  const [name, email] = await Promise.all([get('user.name'), get('user.email')]);
+// The git config of runs and the setup command (GIT_CONFIG_GLOBAL): a name and email, nothing else. The workspace's
+// own (commitName, commitEmail), else the user's
+async function writeGitConfig(home = homeNow()) {
+  const cfg = current()?.config || {};
+  const get = (key, own) => (own?.trim() ? Promise.resolve(own.trim()) : git(['config', '--global', '--get', key]).then((v) => v.trim(), () => ''));
+  const [name, email] = await Promise.all([get('user.name', cfg.commitName), get('user.email', cfg.commitEmail)]);
   const quote = (v) => `"${v.replace(/[\\"]/g, (c) => `\\${c}`).replace(/\n/g, ' ')}"`;
   fs.writeFileSync(path.join(home, 'gitconfig'), `[user]\n${name ? `\tname = ${quote(name)}\n` : ''}${email ? `\temail = ${quote(email)}\n` : ''}`);
 }
@@ -286,12 +308,12 @@ ${browser
     : '- Browsers (Playwright, Cypress, Puppeteer) can\'t start in this sandbox on macOS, so don\'t try browser or E2E tests: run unit and component tests, and say in the summary that browser tests were not run for this reason.'}`;
 }
 
-const worktreeOf = (pr, home = HOME) => path.join(home, 'worktrees', `${pr.repo.replace('/', '-')}-${pr.number}`);
+const worktreeOf = (pr, home = homeNow()) => path.join(home, 'worktrees', `${pr.repo.replace('/', '-')}-${pr.number}`);
 const branchOf = (pr) => `docket/pr-${pr.number}`;
 
 // The workspace of a run on pr: its worktree at the pull request head (headSha), on branch docket/pr-<n>.
 // The base branch is fetched too, so the run can diff against it
-async function prepareWorkspace(pr, { workdir, home = HOME }) {
+async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
   const clone = await ensureClone(pr.repo, { workdir, home });
   const gitDir = path.join(clone, '.git');
   const cwd = worktreeOf(pr, home);
@@ -326,7 +348,7 @@ async function prepareWorkspace(pr, { workdir, home = HOME }) {
     fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
     await writeGitConfig(home);
     fs.mkdirSync(ghDirOf(home), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(ghDirOf(home), 'config.yml'), ghConfig());
+    fs.writeFileSync(path.join(ghDirOf(home), 'config.yml'), ghConfig(socketNow()));
     // sourceClone: the user's own clone, which the run may read (local settings, dependencies that aren't in git)
     return { cwd, clone, gitDir, adminDir, headSha, base: base || null, branch: branchOf(pr), sourceClone: findClone(workdir, pr.repo) };
   });
@@ -340,7 +362,7 @@ async function prepareWorkspace(pr, { workdir, home = HOME }) {
 // sandbox: { port, proxy (its URL with this command's secret), certFile, userconfig, denyRead } from the server; without it (no OS sandbox here) the command
 // is not run, and the run goes on without it. extra: the user's env vars for runs (runEnv).
 // ponytail: runs every time; pnpm/bundle are quick when installed
-function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, home = HOME } = {}) {
+function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, home = homeNow() } = {}) {
   if (!command || !command.trim()) return Promise.resolve({ ok: true });
   if (!sandbox) return Promise.resolve({ ok: true, skipped: true });
   const tmp = path.join(home, 'tmp', 'setup');
@@ -393,7 +415,7 @@ function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 
 }
 
 // Removes the worktree and docket-gits' branches of a pull request that is gone from the board
-async function removeWorkspace(pr, { workdir, home = HOME }) {
+async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   const clone = path.join(home, 'repos', ...pr.repo.split('/'));
   if (!fs.existsSync(path.join(clone, '.git'))) return;
   await withLock(clone, async () => {
@@ -404,4 +426,4 @@ async function removeWorkspace(pr, { workdir, home = HOME }) {
   });
 }
 
-module.exports = { HOME, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { HOME, ghEnvNow, REGISTRIES, SECRET_PATHS, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

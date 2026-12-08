@@ -150,8 +150,8 @@ test('POST /api/auto: turns a known repository on and off, and every one off; re
   const on = await post({ repo: 'acme/api', on: true });
   assert.equal(on.status, 200);
   assert.ok((await on.json()).auto['acme/api'].since > 0);
-  assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).auto['acme/api']);
-  assert.ok(!('auto' in JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8')).repos['acme/api']), 'kept out of the settings');
+  assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'state.json'), 'utf8')).auto['acme/api']);
+  assert.ok(!('auto' in JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8')).repos['acme/api']), 'kept out of the settings');
   assert.equal((await post({ repo: 'other/repo', on: true })).status, 400);
   assert.equal((await post({ repo: '../x', on: true })).status, 400);
   assert.deepEqual((await (await post({ repo: 'acme/api', on: false })).json()).auto, {});

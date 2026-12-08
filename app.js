@@ -14,47 +14,49 @@ const STAR = '<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#f7d84a" o
 document.querySelectorAll('.consent .star').forEach((el) => (el.innerHTML = STAR.repeat(3)));
 document.querySelectorAll('.consent li > div').forEach((el) => el.insertAdjacentHTML('beforeend', `<label class="got"><input type="checkbox"> ${tr('consent.got')}</label>`));
 
-const LANES = [
-  { id: 'requested', label: tr('lane.requested'), color: 'var(--ok)', statuses: ['requested'], badge: true },
-  { id: 'reviewing', label: tr('lane.reviewing'), color: 'var(--warn)', statuses: ['queued', 'reviewing'], badge: true },
-  { id: 'reviewed', label: tr('lane.reviewed'), color: 'var(--accent)', statuses: ['reviewed', 'posting'] },
-  { id: 'commented', label: tr('lane.done'), color: 'var(--merged)', statuses: ['commented'] },
-];
-// Being reviewed (my PRs)
-const MINE_LANES = [
-  // Drafts go in the same lane too (marked as Draft on the card, and moved to the bottom of the lane unless sorted by stack)
-  { id: 'mine', label: tr('lane.mine'), color: 'var(--ok)', match: (e) => e.status === 'idle' && !e.pending, badge: true },
-  { id: 'pending', label: tr('lane.pending'), color: 'var(--danger)', match: (e) => e.status === 'idle' && e.pending > 0, badge: true },
-  { id: 'running', label: tr('lane.running'), color: 'var(--warn)', match: (e) => ['queued', 'running', 'applying', 'publishing'].includes(e.status), badge: true },
-  { id: 'planned', label: tr('lane.planned'), color: 'var(--accent)', match: (e) => ['planned', 'ready'].includes(e.status), badge: true },
-];
-// Lane order and names are saved per browser. Drag to reorder and rename only in "Edit lanes" mode
-// Names only override the display; key is `${view}:${lane id}`. Falls back to the default name
-const LANE_NAMES_KEY = 'docket-lane-names';
-const laneNames = () => { try { return JSON.parse(localStorage.getItem(LANE_NAMES_KEY)) || {}; } catch { return {}; } };
-const saveLaneNames = (names) => {
-  try { localStorage.setItem(LANE_NAMES_KEY, JSON.stringify(Object.fromEntries(Object.entries(names).map(([k, n]) => [k, n.trim()]).filter(([, n]) => n)))); } catch {}
+// The workspace this page shows. Kept per browser; the server answers for its first workspace if unknown
+const WS_KEY = 'docket-workspace';
+let workspaceId = (() => { try { return localStorage.getItem(WS_KEY) || ''; } catch { return ''; } })();
+// Filters, lane layout and drafts are kept per workspace in this browser. The default workspace keeps the keys
+// used before workspaces, so nothing saved then is lost
+const wsKey = (k) => (!workspaceId || workspaceId === 'default' ? k : `${k}@${workspaceId}`);
+const wsStore = {
+  getItem: (k) => localStorage.getItem(wsKey(k)),
+  setItem: (k, v) => localStorage.setItem(wsKey(k), v),
+  removeItem: (k) => localStorage.removeItem(wsKey(k)),
 };
-const laneLabel = (v, lane) => laneNames()[`${v}:${lane.id}`] || lane.label;
-const laneOrderKey = (v) => `docket-lane-order:${v}`;
+
+// Board lanes come from the workspace's settings (lanes.js); these are the look and names of the default ones
+const LANE_LOOK = {
+  review: { requested: ['var(--ok)', 'lane.requested'], reviewing: ['var(--warn)', 'lane.reviewing'], reviewed: ['var(--accent)', 'lane.reviewed'], commented: ['var(--merged)', 'lane.done'] },
+  receive: { mine: ['var(--ok)', 'lane.mine'], pending: ['var(--danger)', 'lane.pending'], running: ['var(--warn)', 'lane.running'], planned: ['var(--accent)', 'lane.planned'] },
+};
+// Tab badges count cards waiting on someone: review requests and reviews under way, and every lane of my pull requests
+const BADGE_STATES = ['requested', 'queued', 'reviewing'];
+const defaultLaneName = (v, id) => (LANE_LOOK[v][id] ? tr(LANE_LOOK[v][id][1]) : '');
+const laneDefs = (v, lanes = board.config?.lanes) => DocketLanes.lanesOf(lanes, v).map((l) => ({
+  ...l, view: v, label: l.name || defaultLaneName(v, l.id) || l.id, color: LANE_LOOK[v][l.id]?.[0] || 'var(--muted)',
+  badge: v === 'receive' || l.states.some((st) => BADGE_STATES.includes(st)),
+}));
+const laneLabel = (v, lane) => lane.label;
+// While "Edit lanes" is on, the order being dragged
 function lanesFor(v) {
-  const lanes = v === 'receive' ? MINE_LANES : LANES;
-  let order = laneEdit || [];
-  if (!laneEdit) try { order = JSON.parse(localStorage.getItem(laneOrderKey(v))) || []; } catch {}
-  const rank = (l) => (order.includes(l.id) ? order.indexOf(l.id) : order.length + lanes.indexOf(l));
+  const lanes = laneDefs(v);
+  if (!laneEdit) return lanes;
+  const rank = (l) => (laneEdit.includes(l.id) ? laneEdit.indexOf(l.id) : laneEdit.length + lanes.indexOf(l));
   return [...lanes].sort((a, b) => rank(a) - rank(b));
 }
 // A card moved by hand stays in that lane until something changes (manualLane is decided by the server)
-const laneMatch = (lane) => (p) => (p.manualLane ? p.manualLane === lane.id : lane.match ? lane.match(p) : lane.statuses.includes(p.status));
+const laneMatch = (lane) => (p) => (p.manualLane ? p.manualLane === lane.id : lane.states.includes(DocketLanes.stateOf(lane.view, p)));
 let laneEdit = null; // lane id array being edited
-let laneNameEdit = null; // Lane names being edited (same shape as laneNames)
+let laneNameEdit = null; // Lane names being edited: { [lane id]: name }
 // Repository / author filters (the hidden ones) are also saved per tab and per browser. kind is the multiSelect key
 const hiddenKey = (kind, v) => `docket-hidden-${kind}:${v}`;
 function hiddenOf(kind, v) {
-  try { return JSON.parse(localStorage.getItem(hiddenKey(kind, v))) || []; } catch { return []; }
+  try { return JSON.parse(wsStore.getItem(hiddenKey(kind, v))) || []; } catch { return []; }
 }
 // Archive: takes PRs you do not need to watch now off the board. Saves repo#number per tab and per browser
-const archivedOf = (v) => { try { return JSON.parse(localStorage.getItem(`docket-archived:${v}`)) || []; } catch { return []; } };
+const archivedOf = (v) => { try { return JSON.parse(wsStore.getItem(`docket-archived:${v}`)) || []; } catch { return []; } };
 // Only items not in the archive (used for tab counts and home totals)
 const unarchived = (v) => { const a = archivedOf(v); return (v === 'receive' ? board.mine : board.prs).filter((p) => !a.includes(prId(p.pr))); };
 let archiveView = false; // Showing only archived PRs
@@ -123,7 +125,7 @@ async function api(path, opts = {}) {
   // Even when the server is down or the response is not JSON, show the message in the UI language, not the browser's English one
   const res = await fetch(path, {
     ...opts,
-    headers: { 'Content-Type': 'application/json', 'X-Docket': apiToken() },
+    headers: { 'Content-Type': 'application/json', 'X-Docket': apiToken(), ...(workspaceId && { 'X-Docket-Workspace': workspaceId }) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   }).catch(() => { throw new Error(tr('err.network')); });
   // Signed out (or the session ran out): reloading shows the sign-in page
@@ -131,6 +133,36 @@ async function api(path, opts = {}) {
   const json = await res.json().catch(() => { throw new Error(tr('err.badResponse', { status: res.status })); });
   if (!res.ok) throw new Error(errText(json.error) || res.statusText);
   return json;
+}
+
+// The server answers for the workspace the page asked for, or its first one: remember which, and move lane names
+// and order saved in this browser before lanes were settings into the default workspace, once
+function adoptWorkspace(next) {
+  if (!next.workspace) return;
+  if (next.workspace.id !== workspaceId) {
+    workspaceId = next.workspace.id;
+    try { localStorage.setItem(WS_KEY, workspaceId); } catch {}
+  }
+  if (workspaceId !== 'default') return;
+  let names;
+  let orders;
+  try {
+    names = JSON.parse(localStorage.getItem('docket-lane-names') || 'null');
+    orders = Object.fromEntries(['review', 'receive'].map((v) => [v, JSON.parse(localStorage.getItem(`docket-lane-order:${v}`) || 'null')]));
+  } catch { return; }
+  if (!names && !orders.review && !orders.receive) return;
+  const lanes = { ...next.config.lanes };
+  for (const v of ['review', 'receive']) {
+    if (lanes[v] || (!orders[v] && !Object.keys(names || {}).some((k) => k.startsWith(`${v}:`)))) continue;
+    const order = orders[v] || [];
+    const rank = (l, i) => (order.includes(l.id) ? order.indexOf(l.id) : order.length + i);
+    lanes[v] = DocketLanes.DEFAULT_LANES[v].map((l, i) => ({ ...l, name: (names?.[`${v}:${l.id}`] || '').slice(0, 40), rank: rank(l, i) }))
+      .sort((a, b) => a.rank - b.rank).map(({ rank: _r, ...l }) => l);
+  }
+  api('/api/config', { method: 'PUT', body: { lanes } }).then(() => {
+    try { for (const k of ['docket-lane-names', 'docket-lane-order:review', 'docket-lane-order:receive']) localStorage.removeItem(k); } catch {}
+    load();
+  }).catch(() => {});
 }
 
 // Return empty for old data without a timestamp, so render as a whole does not crash
@@ -164,6 +196,7 @@ async function load(refresh = false, quiet = false) {
     const unchanged = quiet && text === lastBoardText && !board.fetchError && Date.now() - lastLoadRenderAt < SAME_BOARD_RENDER_MS;
     lastBoardText = text;
     board = next;
+    adoptWorkspace(next);
     // The server picks the default shared prompts in the UI language, so tell it the current language
     if (board.config.uiLang !== lang) api('/api/config', { method: 'PUT', body: { uiLang: lang } }).catch(() => {});
     if (unchanged) return;
@@ -188,6 +221,17 @@ const release = () => {
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, release, true);
 window.addEventListener('blur', release);
 
+// The switcher in the header: this workspace, the others, and "Create workspace"
+function renderWorkspaces() {
+  const menu = $('#ws-menu');
+  const cur = board.workspace;
+  menu.hidden = !cur;
+  if (!cur || menu.open) return; // Rebuilding the open menu would lose the click
+  menu.querySelector('summary').innerHTML = `<span>${esc(cur.name)}</span>`;
+  menu.querySelector('nav').innerHTML = (board.workspaces || []).map((w) => `<a data-ws="${esc(w.id)}" class="${w.id === cur.id ? 'on' : ''}">${esc(w.name)}</a>`).join('')
+    + `<hr><a data-ws-create>${tr('ws.create')}</a>`;
+}
+
 function render() {
   if (dragging || laneDrag) return; // Redrawing would interrupt the drag
   if (board.consentVersion && (board.config.consentVersion || 0) < board.consentVersion) openConsent(true);
@@ -195,6 +239,7 @@ function render() {
   renderSkipped = false;
   for (const el of document.querySelectorAll('[data-disagree-icon]')) el.textContent = disagreeIcon();
   $('#viewer').innerHTML = board.viewer ? `<img class="avatar" src="${esc(board.viewer.avatarUrl)}" alt=""> ${esc(board.viewer.login)}` : '';
+  renderWorkspaces();
   // Manual refresh button that also shows the fetch time (same look as roadmap spRefetch)
   $('#refresh').disabled = refreshing;
   $('#refresh').innerHTML = `${refreshing ? '<span class="spin"></span> ' : '<span class="hint">↻ </span>'}${board.lastFetchedAt ? tr('fetchedAgo', { ago: ago(board.lastFetchedAt) }) : tr('refreshNow')}`;
@@ -260,7 +305,7 @@ function render() {
   }
   // Filter to PRs approved by at least one person / all others (latestReviews, so still approved now). Saved per tab
   let approved = '';
-  try { approved = localStorage.getItem(`docket-approved:${view()}`) || ''; } catch {}
+  try { approved = wsStore.getItem(`docket-approved:${view()}`) || ''; } catch {}
   const isApproved = (p) => p.pr.reviews.some((r) => r.state === 'APPROVED');
   // One button that cycles all -> only -> exclude on each press
   const APPROVED = { '': tr('all'), only: tr('approved.only'), exclude: tr('approved.exclude') };
@@ -270,13 +315,13 @@ function render() {
   // Merged PRs use the same 3 states. Reviewing side only (the receiving side fetches only open). Excluded when nothing is saved
   let merged = '';
   if (!mine) {
-    try { merged = localStorage.getItem('docket-merged:review') ?? 'exclude'; } catch { merged = 'exclude'; }
+    try { merged = wsStore.getItem('docket-merged:review') ?? 'exclude'; } catch { merged = 'exclude'; }
     if (!(merged in APPROVED)) merged = 'exclude';
   }
   const isMerged = (p) => p.pr.state === 'MERGED';
   // Draft PRs use the same 3 states. Saved per tab
   let draftF = '';
-  try { draftF = localStorage.getItem(`docket-draft:${view()}`) || ''; } catch {}
+  try { draftF = wsStore.getItem(`docket-draft:${view()}`) || ''; } catch {}
   if (!(draftF in APPROVED)) draftF = '';
   const draftSeg = field('Draft', `<button data-draft="${draftF}"${draftF ? ' class="primary"' : ''} title="${esc(tr('approved.title'))}">${APPROVED[draftF]}</button>`);
   const mergedSeg = field(tr('merged'), `<button data-merged="${merged}"${merged ? ' class="primary"' : ''} title="${esc(tr('approved.title'))}">${APPROVED[merged]}</button>`);
@@ -328,7 +373,7 @@ function render() {
     else cards = [...cards.filter((c) => !c.pr.isDraft), ...cards.filter((c) => c.pr.isDraft)];
     return `<section class="lane" data-lane="${lane.id}" ${laneEdit ? 'draggable="true"' : ''}>
       <h2><span class="dot" style="border-color:${lane.color}"></span>${laneEdit
-        ? `<input class="lane-name" data-lane-name="${lane.id}" value="${esc(laneNameEdit[`${view()}:${lane.id}`] || '')}" placeholder="${esc(lane.label)}">`
+        ? `<input class="lane-name" data-lane-name="${lane.id}" value="${esc(laneNameEdit[lane.id] ?? lane.name)}" placeholder="${esc(defaultLaneName(view(), lane.id) || lane.label)}">`
         : esc(laneLabel(view(), lane))}<span class="count">${cards.length}</span></h2>
       ${cards.map(mine ? mineCardHtml : cardHtml).join('') || `<div class="muted" style="padding:4px">${tr('none')}</div>`}
     </section>`;
@@ -503,7 +548,7 @@ document.addEventListener('input', (ev) => {
 // Close on outside click
 document.addEventListener('click', (ev) => {
   if (boardFilterMenu && !ev.target.closest('.pl-addf')) { boardFilterMenu = false; render(); }
-  for (const d of document.querySelectorAll('details.ms[open], .user-menu[open]')) if (!d.contains(ev.target) || ev.target.closest('.user-menu a')) d.open = false;
+  for (const d of document.querySelectorAll('details.ms[open], .user-menu[open], .ws[open]')) if (!d.contains(ev.target) || ev.target.closest('.user-menu a, .ws a')) d.open = false;
 });
 
 const prId = (pr) => `${pr.repo}#${pr.number}`;
@@ -618,10 +663,10 @@ document.addEventListener('click', (ev) => {
 
 const draftKey = (key) => `docket:decisions:${key}`;
 function loadDraft(key) {
-  try { return JSON.parse(localStorage.getItem(draftKey(key))) || {}; } catch { return {}; }
+  try { return JSON.parse(wsStore.getItem(draftKey(key))) || {}; } catch { return {}; }
 }
 function saveDraft(key, draft) {
-  try { localStorage.setItem(draftKey(key), JSON.stringify(draft)); } catch {}
+  try { wsStore.setItem(draftKey(key), JSON.stringify(draft)); } catch {}
 }
 
 // What the last review couldn't check for lack of something in its folder, and the setup command AI proposes for it.
@@ -1215,12 +1260,13 @@ async function openSettings() {
             <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td></tr>`).join('')}</tbody>
           </table>`;
   };
-  const PANES = ['agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-roadmap', 'refresh', 'lang', 'theme', 'terms'];
-  // Settings restored by "Reset all to defaults" (terms and UI language are handled separately)
+  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
+  // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
+    workspace: ['ghTokenEnv', 'ghUser', 'commitName', 'commitEmail', 'commitTrailers', 'npmrc'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
     'agent-run': ['maxConcurrent', 'logKeepDays'],
-    'agent-targets': ['workdir', 'repos', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
+    'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
     'agent-prompts': ['reviewPrompt', 'fixPrompt'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
     'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks'],
@@ -1228,9 +1274,25 @@ async function openSettings() {
     lang: ['outputLang', 'authorLangs', 'agreeIcon', 'disagreeIcon', 'noteIcon'],
   };
   const resetBtn = (p) => `<p><button data-pane-reset="${p}">${tr('pane.reset')}</button></p>`;
-  let terms = laneNames();
-  const termRows = (v, lanes) => `<h4>${tr(`tab.${v}`)}</h4>${lanes.map((l) => `<div class="form-row"><label>${esc(l.label)}</label>`
-    + `<input data-term="${v}:${l.id}" placeholder="${esc(l.label)}" value="${esc(terms[`${v}:${l.id}`] || '')}"></div>`).join('')}`;
+  // The workspace's name, saved with the rest; shown here so it is clear which workspace these settings are for
+  let wsName = board.workspace?.name || '';
+  // Marks a setting that is the same in every workspace
+  const allWs = `<span class="all-ws">${tr('allWs')}</span>`;
+  // Lanes being edited: both boards, valid by construction (every state picks exactly one lane)
+  const VIEWS = ['review', 'receive'];
+  let lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.lanesOf(cfg.lanes, v))]));
+  let lanesChanged = false;
+  const lanesEditor = () => VIEWS.map((v) => {
+    const lanes = lanesDraft[v];
+    const label = (l) => l.name || defaultLaneName(v, l.id) || l.id;
+    return `<h4>${tr(`tab.${v}`)}</h4>
+      <table class="repos lanes-edit"><tbody>${lanes.map((l, i) => `<tr><td><input data-lane-v="${v}" data-lane-i="${i}" maxlength="40" value="${esc(l.name)}" placeholder="${esc(defaultLaneName(v, l.id) || tr('lanes.newName'))}"></td>
+        <td class="lane-btns"><button data-lane-move="-1" data-lane-v="${v}" data-lane-i="${i}" title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}" ${i === 0 ? 'disabled' : ''}>↑</button><button data-lane-move="1" data-lane-v="${v}" data-lane-i="${i}" title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}" ${i === lanes.length - 1 ? 'disabled' : ''}>↓</button><button data-lane-del data-lane-v="${v}" data-lane-i="${i}" ${lanes.length === 1 ? 'disabled' : ''}>${tr('lanes.remove')}</button></td></tr>`).join('')}</tbody></table>
+      <p><button data-lane-add="${v}" ${lanes.length >= DocketLanes.MAX_LANES ? 'disabled' : ''}>${tr('lanes.add')}</button></p>
+      <table class="repos"><thead><tr><th>${tr('lanes.state')}</th><th>${tr('lanes.states')}</th></tr></thead><tbody>${DocketLanes.STATES[v].map((st) => `<tr><td>${tr(`st.${v}.${st}`)}</td>
+        <td><select data-state-v="${v}" data-state="${st}">${lanes.map((l, i) => `<option value="${i}" ${l.states.includes(st) ? 'selected' : ''}>${esc(label(l))}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
+  }).join('');
+  const redrawLanes = () => { dlg.querySelector('[data-lanes-edit]').innerHTML = lanesEditor(); };
   let pane = nextSettingsPane || PANES[0];
   nextSettingsPane = null;
   // Unlike other settings, the screen theme is applied and saved immediately (so you can preview while choosing)
@@ -1258,15 +1320,34 @@ async function openSettings() {
       <h2>${tr('settings')}</h2>
       <div class="settings-body">
         <nav class="settings-nav">
+          <button data-pane="workspace" class="${pane === 'workspace' ? 'on' : ''}">${tr('nav.workspace')}</button>
           <div class="settings-group" role="group" aria-labelledby="agent-settings-heading">
             <div class="settings-group-title" id="agent-settings-heading">${tr('nav.agent')}</div>
             <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
           </div>
-          ${['refresh', 'lang', 'theme', 'terms', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
+          ${['refresh', 'lang', 'theme', 'lanes', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
         </nav>
+        <div class="settings-pane" data-pane-body="workspace">
+          <h3>${esc(board.workspace?.name || '')}</h3>
+          <p class="muted">${tr('ws.help')}</p>
+          <div class="form-row"><label>${tr('ws.name')}</label><input data-ws-name maxlength="40" value="${esc(wsName)}"></div>
+          <h4>${tr('s.ghLogin')}</h4>
+          <p class="muted">${tr('s.gh.help')}</p>
+          <div class="form-row"><label>${tr('s.ghTokenEnv')}</label><input data-cfg="ghTokenEnv" spellcheck="false" placeholder="WORK_GH_TOKEN" value="${esc(cfg.ghTokenEnv || '')}"></div>
+          <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
+          <h4>${tr('s.commit')}</h4>
+          <p class="muted">${tr('s.commit.help')}</p>
+          <div class="form-row"><label>${tr('s.commitName')}</label><input data-cfg="commitName" value="${esc(cfg.commitName || '')}"></div>
+          <div class="form-row"><label>${tr('s.commitEmail')}</label><input data-cfg="commitEmail" spellcheck="false" value="${esc(cfg.commitEmail || '')}"></div>
+          <div class="form-row"><label>${tr('s.commitTrailers')}</label><textarea data-cfg="commitTrailers" rows="2" spellcheck="false" placeholder="Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;">${esc(cfg.commitTrailers || '')}</textarea></div>
+          <h4>${tr('s.npmrc')}</h4>
+          <p class="muted">${tr('s.npmrc.help')}</p>
+          <div class="form-row"><label>npmrc</label><input data-cfg="npmrc" spellcheck="false" placeholder="~/.npmrc" value="${esc(cfg.npmrc || '')}"></div>
+          ${resetBtn('workspace')}
+        </div>
         <div class="settings-pane" data-pane-body="agent-run">
           <h3>${tr('agent.run')}</h3>
-          <div class="form-row"><label>${tr('s.concurrent')}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
+          <div class="form-row"><label>${tr('s.concurrent')}${allWs}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
           <h4>${tr('sec.logs')}</h4>
           <div class="form-row"><label title="${esc(tr('s.logKeep.title'))}">${tr('s.logKeep')}</label><input data-cfg="logKeepDays" type="number" min="1" value="${esc(cfg.logKeepDays ?? 30)}"></div>
           <div class="form-row"><label>${tr('logs.stats', { count: logs.count, size: fmtBytes(logs.bytes) })}</label><span>
@@ -1281,6 +1362,8 @@ async function openSettings() {
           <div class="form-row"><label>${tr('workdir')}</label><input data-cfg="workdir" value="${esc(cfg.workdir)}"></div>
           <h4>${tr('sec.repos')}</h4>
           <div class="form-row"><label>${tr('s.repos')}</label><textarea data-cfg="repos" rows="4" placeholder="docket/webapp">${esc(Object.keys(cfg.repos).join('\n'))}</textarea></div>
+          <div class="form-row"><label><input type="checkbox" data-cfg="reviewReposOnly" ${cfg.reviewReposOnly === true ? 'checked' : ''}> ${tr('s.reviewReposOnly')}</label></div>
+          <p class="muted">${tr('s.reviewReposOnly.help')}</p>
           <div data-repo-workdirs>${repoWorkdirs()}</div>
           <h4>${tr('sec.board')}</h4>
           <div class="form-row"><label>${tr('s.mergedDays')}</label><input data-cfg="mergedDays" type="number" min="0" value="${esc(cfg.mergedDays)}"></div>
@@ -1313,14 +1396,14 @@ async function openSettings() {
           <div data-agent-tools>${agentToolSettings()}</div>${resetBtn('agent-claude')}</div>
         <div class="settings-pane" data-pane-body="refresh">
           <h4>${tr('sec.screen')}</h4>
-          <div class="form-row"><label>${tr('s.refresh')}</label><input data-cfg="refreshSeconds" type="number" min="1" value="${esc(cfg.refreshSeconds)}"></div>
+          <div class="form-row"><label>${tr('s.refresh')}${allWs}</label><input data-cfg="refreshSeconds" type="number" min="1" value="${esc(cfg.refreshSeconds)}"></div>
           <h4>${tr('sec.fetch')}</h4>
           <div class="form-row"><label>${tr('s.poll')}</label><input data-cfg="pollMinutes" type="number" min="1" value="${esc(cfg.pollMinutes)}"></div>
           <div class="form-row"><label title="${esc(tr('s.pollHours.title'))}">${tr('s.pollHours')}</label><span><input data-cfg="pollStartHour" type="number" min="0" max="23" style="width:5em" value="${esc(cfg.pollStartHour ?? 9)}"> – <input data-cfg="pollEndHour" type="number" min="0" max="24" style="width:5em" value="${esc(cfg.pollEndHour ?? 19)}"></span></div>
           ${resetBtn('refresh')}
         </div>
         <div class="settings-pane" data-pane-body="lang">
-          <div class="form-row"><label>${tr('s.uiLang')}</label><select data-ui-lang>${Object.entries(LANGS).map(([v, l]) => `<option value="${v}" ${uiLang === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="form-row"><label>${tr('s.uiLang')}${allWs}</label><select data-ui-lang>${Object.entries(LANGS).map(([v, l]) => `<option value="${v}" ${uiLang === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <div class="form-row"><label title="${esc(tr('s.outLang.title'))}">${tr('s.outLang')}</label><select data-cfg="outputLang">${Object.entries(LANGS).map(([v, l]) => `<option value="${v}" ${(cfg.outputLang || 'en') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <div class="form-row"><label>${tr('s.authorLangs')}</label><div><textarea data-cfg="authorLangs" rows="4" placeholder="tanaka ja&#10;nguyen en">${esc(Object.entries(cfg.authorLangs || {}).map(([a, l]) => `${a} ${l}`).join('\n'))}</textarea><p class="muted" style="margin:4px 0 0">${tr('s.authorLangs.hint')}</p></div></div>
           <div class="form-row"><label title="${esc(tr('s.agreeIcon.title'))}">${tr('s.agreeIcon')}</label><input data-cfg="agreeIcon" placeholder="🙆💭" style="width:8em" value="${esc(cfg.agreeIcon ?? '🙆💭')}"></div>
@@ -1329,14 +1412,14 @@ async function openSettings() {
           ${resetBtn('lang')}
         </div>
         <div class="settings-pane" data-pane-body="theme">
-          <p class="muted">${tr('theme.help')}</p>
+          <p class="muted">${tr('theme.help')}${allWs}</p>
           <div class="theme-grid" role="radiogroup" aria-label="${esc(tr('nav.theme'))}">${themeCards()}</div>
           ${resetBtn('theme')}
         </div>
-        <div class="settings-pane" data-pane-body="terms">
-          <p class="muted">${tr('terms.help')}</p>
-          ${termRows('review', LANES)}${termRows('receive', MINE_LANES)}
-          ${resetBtn('terms')}
+        <div class="settings-pane" data-pane-body="lanes">
+          <p class="muted">${tr('lanes.help')}</p>
+          <div data-lanes-edit>${lanesEditor()}</div>
+          ${resetBtn('lanes')}
         </div>
         <div class="settings-pane" data-pane-body="account">
           <p>${esc(tr('account.signedInAs', { name: user || '' }))}</p>
@@ -1352,7 +1435,17 @@ async function openSettings() {
   dlg.oninput = (ev) => {
     const t = ev.target;
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
-    if (t.dataset.term) terms[t.dataset.term] = t.value;
+    if (t.matches('[data-ws-name]')) wsName = t.value;
+    if (t.matches('input[data-lane-v]')) {
+      lanesDraft[t.dataset.laneV][Number(t.dataset.laneI)].name = t.value;
+      lanesChanged = true;
+    }
+    if (t.matches('[data-state-v]')) {
+      const lanes = lanesDraft[t.dataset.stateV];
+      for (const l of lanes) l.states = l.states.filter((st) => st !== t.dataset.state);
+      lanes[Number(t.value)].states.push(t.dataset.state);
+      lanesChanged = true;
+    }
     if (t.dataset.cfg === 'repos') {
       const names = t.value.split('\n').map((s) => s.trim()).filter((s) => /^[\w.-]+\/[\w.-]+$/.test(s));
       Object.assign(known, cfg.repos);
@@ -1373,6 +1466,8 @@ async function openSettings() {
   };
   // Refetch skill candidates when the working directory changes
   dlg.onchange = async (ev) => {
+    // A renamed lane shows its new name in the lists of where cards go
+    if (ev.target.matches('input[data-lane-v]')) return redrawLanes();
     // Only loads another PC's settings into the inputs; "Save" applies them (the server also filters with sanitizeConfig)
     if (ev.target.matches('[data-import]')) {
       const file = ev.target.files[0];
@@ -1384,7 +1479,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
@@ -1400,7 +1495,10 @@ async function openSettings() {
             if (localRepos[r]?.network) m.network = true;
           }
         }
-        if (data.terms && typeof data.terms === 'object') terms = data.terms;
+        if (kind(imported.lanes) === 'object') {
+          lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.lanesOf(imported.lanes, v))]));
+          lanesChanged = true;
+        }
         if (LANGS[data.uiLang]) uiLang = data.uiLang;
         if (typeof data.theme === 'string') setTheme(data.theme);
         skills = await fetchSkills();
@@ -1427,6 +1525,28 @@ async function openSettings() {
       await api('/api/auth/logout', { method: 'POST' });
       return location.reload();
     }
+    if (t.dataset.laneMove || t.matches('[data-lane-del]')) {
+      const lanes = lanesDraft[t.dataset.laneV];
+      const i = Number(t.dataset.laneI);
+      if (t.dataset.laneMove) {
+        const j = i + Number(t.dataset.laneMove);
+        if (j >= 0 && j < lanes.length) [lanes[i], lanes[j]] = [lanes[j], lanes[i]];
+      } else if (lanes.length > 1) {
+        // Its cards go to the first lane left, so none leaves the board
+        const [gone] = lanes.splice(i, 1);
+        lanes[0].states.push(...gone.states);
+      }
+      lanesChanged = true;
+      return redrawLanes();
+    }
+    if (t.dataset.laneAdd) {
+      const lanes = lanesDraft[t.dataset.laneAdd];
+      let id;
+      do id = `l${Math.random().toString(36).slice(2, 7)}`; while (lanes.some((l) => l.id === id));
+      if (lanes.length < DocketLanes.MAX_LANES) lanes.push({ id, name: tr('lanes.newName'), states: [] });
+      lanesChanged = true;
+      return redrawLanes();
+    }
     if (t.dataset.pane) {
       pane = t.dataset.pane;
       for (const el of dlg.querySelectorAll('[data-pane], [data-pane-body]')) el.classList.toggle('on', (el.dataset.pane || el.dataset.paneBody) === pane);
@@ -1449,7 +1569,10 @@ async function openSettings() {
     // Nothing applies until saved, so reset the current pane's inputs to defaults without confirmation
     const reset = t.dataset.paneReset;
     if (reset) {
-      if (reset === 'terms') terms = {};
+      if (reset === 'lanes') {
+        lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.DEFAULT_LANES[v])]));
+        lanesChanged = true;
+      }
       if (reset === 'theme') return setTheme('');
       if (reset === 'lang') uiLang = browserLang();
       for (const k of PANE_KEYS[reset] || []) cfg[k] = structuredClone(board.defaults[k]);
@@ -1471,7 +1594,7 @@ async function openSettings() {
       // runEnv may hold passwords: it stays on this machine
       const { consentVersion, runEnv: _env, ...config } = cfg;
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify({ config, terms, uiLang, theme: uiTheme }, null, 2)], { type: 'application/json' }));
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({ config: { ...config, ...(lanesChanged && { lanes: lanesDraft }) }, uiLang, theme: uiTheme }, null, 2)], { type: 'application/json' }));
       a.download = 'docket-settings.json';
       a.click();
       URL.revokeObjectURL(a.href);
@@ -1480,11 +1603,12 @@ async function openSettings() {
     if (t.matches('[data-save]')) {
       // On failure, keep the dialog open with the inputs intact and notify
       try {
-        await api('/api/config', { method: 'PUT', body: { ...cfg, uiLang } });
+        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesDraft }), uiLang } });
+        if (wsName.trim() !== board.workspace?.name) await api('/api/workspaces', { method: 'PUT', body: { id: board.workspace.id, name: wsName } });
       } catch (err) {
         return toast(err.message);
       }
-      saveLaneNames(terms);
+      lanesChanged = false;
       if (uiLang !== lang) {
         try { localStorage.setItem('docket-lang', uiLang); } catch {}
         return location.reload();

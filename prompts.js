@@ -355,7 +355,7 @@ The user read and approved these items in docket-gits. An AI wrote them from the
 
 ${body}
 
-${applyHandback(pr)}`;
+${applyHandback(pr, cfg.commitTrailers)}`;
   return { prompt, opts: { cwd: entry.cwd, pr } };
 }
 
