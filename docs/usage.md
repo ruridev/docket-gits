@@ -28,7 +28,7 @@ flowchart LR
   C -->|review requested again| R
 ```
 
-1. **Review** runs your skill (for example `claude -p "/<skill> <args>"`) and tells it not to post, but to return its findings as JSON.
+1. **Review** runs the review skill (`/docket-gits:review` by default, or your own, see [Skills](#skills)) and has it return its findings as JSON.
 2. You decide on each finding:
    - **Agree**: it is posted. A reason you add is reflected in the text.
    - **Disagree with a reason**: your reason is posted as your own opinion, marked with `🙅💭`.
@@ -109,9 +109,9 @@ Description
 All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`. They belong to the workspace you are in, except those marked **All workspaces**.
 
 - **This workspace**: its name, its GitHub login, its AI (Claude Code or Hermes Agent, see below), who AI runs commit as, the name of branches a fix splits off (`{pr}`, `{head}`, `{name}`; empty lets the AI name them), and the npmrc for setup commands (see [Workspaces](#workspaces)).
-- **Execution & logs**: how many runs at once for the whole PC (2), how long to keep logs (empty: until you delete them; a number of days deletes older ones every day).
+- **Execution & logs**: how many runs at once for the whole PC (2), the most turns and minutes of one run (200 and 120; 0: no limit), how long to keep logs (empty: until you delete them; a number of days deletes older ones every day).
 - **Work targets**: working directory, repositories (each can have its own working directory), whether review requests show only from those repositories (on in new workspaces, so two workspaces on one GitHub account never mix), pull request authors to show, how long merged and done pull requests stay on the board.
-- **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
+- **Skills**: the skill of each role (below), copy to customise, and your own review and address-comments prompts instead of a skill, if you want them.
 - **Claude settings**: model, effort, and the skills per repository for review, self-review and addressing comments. Reviews and self-reviews only read the code by default (the author has run the tests); **Run the tests in reviews too** has them run the checks as well.
 - **Checks before publishing**: check steps (below), the paths whose changes need an extra confirmation (one glob per line from the repository root, `*` within a folder, `**` across folders), how many self-review rounds auto mode runs, and whether auto mode waits on those paths.
 - **Roadmap**: GitHub Projects, iterations and periods to list, plan folder.
@@ -126,7 +126,7 @@ Each workspace picks the AI its runs use under **Settings → This workspace →
 
 - Every run of the workspace (reviews, self-reviews, fix plans, post text, setup suggestions, fixes, check steps) then runs with Hermes, one at a time on the PC.
 - Hermes runs only inside an OS sandbox (macOS, or Linux with `bubblewrap`). On Windows outside Docker it does not run, and the card says so ([Windows](setup.md#windows)). See [SECURITY.md](SECURITY.md#hermes-agent).
-- Its sandbox reaches only the model server and the run's `docket-act`, so a Hermes run reads the pull request with `docket-act` (and from git in its worktree), like a Claude run. Skills come from your Hermes skills folder (`skills` in your Hermes home: **Hermes home** in the settings, else where Hermes itself looks: `HERMES_HOME`, else `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` elsewhere), and the skills you pick per repository are listed from there. Only the skill a run uses is copied into it, read-only; your Hermes settings, keys and memory are not used.
+- Its sandbox reaches only the model server and the run's `docket-act`, so a Hermes run reads the pull request with `docket-act` (and from git in its worktree), like a Claude run. Skills come from your Hermes skills folder (`skills` in your Hermes home: **Hermes home** in the settings, else where Hermes itself looks: `HERMES_HOME`, else `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` elsewhere), and the skills you pick per repository are listed from there. Only the skill a run uses is copied into it, read-only, with docket-gits' own skills (as `docket-gits-<name>`, since Hermes can't read the Claude Code plugin); your Hermes settings, keys and memory are not used.
 - Each run is recorded: docket-gits writes its events (Hermes' `--format stream-json`) as they come to one jsonl file per run, under `runs/docket-gits` in your Hermes home (**Hermes run records** in the settings changes the folder). The first line says what was run, in the shape every docket app writes (`{"type":"docket-run","v":1,"app":"docket-gits","agent":"hermes","skills","model","prompt","startedAt","meta"}`, with the kind of run, repository, pull request and log name in `meta`). docket-gits never deletes these files. Claude Code runs keep theirs where Claude Code always does, under `~/.claude/projects`.
 - Costs are not shown for Hermes runs, and a run that was going when the server restarted is not picked up again: the card goes back to where it was.
 
@@ -140,6 +140,25 @@ A check step is a check of your own, for example a security check, that runs bef
 - A check that fails to run or gives no readable answer counts as failed.
 
 Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}` and `{full-repo-name}`, for example `{pr-number} --repo {repo-name}`.
+
+### Skills
+
+What runs do is made of skills, all in docket-gits' own Claude Code plugin `docket-gits` ([skills/](../skills), standard Agent Skills folders):
+
+- **Action skills**: one per `docket-act` action (`read-pr`, `comment`, `line-comment`, `reply`, `push`, `merge`). They are the same in every run and can't be replaced, and work only inside a run docket-gits started. An AI can't call one on its own (`disable-model-invocation`); the skills below follow them by reading their files.
+- **Judgment skills**: `review`, `fix-finding` and `report`. Each answers in a fixed shape: a review lists findings with file, line, severity, what is wrong and how to fix it. If a skill you chose answers otherwise, docket-gits stops the run and says what is missing.
+- **Composite skills**: judgments and actions in order or in a loop: `address-comments` (decide, fix one commit each, push, reply), `self-review-loop` (review and fix until no finding asks for a change), `review-summary-comment` and `review-line-comments` (review, then one comment or a comment per line; on someone else's pull request each waits for your approval). docket-gits keeps only the outer limits of a run: its turns and minutes.
+
+**Settings → Skills** picks the skill of each role: review of others' pull requests, self-review, addressing review comments, and fixing the self-review findings you agreed with. The default is the plugin's; you can pick another of its skills or one of your own. A skill set for a repository (Claude settings) still comes first.
+
+To change a default skill a little, **Copy to customise** copies it under a new name into your skills folder (Claude Code's, or your Hermes home's when the workspace uses Hermes); edit the copy and pick it for a role. The plugin's own files are written over when it updates.
+
+Runs don't need the plugin installed: a Claude run loads it from this folder for itself (`--plugin-dir`) unless Claude Code has the same version installed, and still calls its skills as `/docket-gits:<name>`, so the session records show which skill ran. To use the skills in Claude Code yourself, install the plugin there:
+
+```
+/plugin marketplace add ruridev/docket-gits
+/plugin install docket-gits@docket-gits
+```
 
 ### Claude
 
