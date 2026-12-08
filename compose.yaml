@@ -1,0 +1,53 @@
+# docket-gits in Docker (for Windows; see docs/setup.md#windows): `docker compose up -d --build`, then open
+# http://127.0.0.1:4649. Settings come from the environment, or from a .env file next to this one (git ignores it):
+#   DOCKET_GITS_AGENT        the image: base (Claude Code), opencode or hermes (default base)
+#   CLAUDE_CODE_OAUTH_TOKEN  Claude Code's sign-in, from `claude setup-token` on the host
+#   GH_TOKEN                 a GitHub token for the server (in the workspace's settings, use the token env var GH_TOKEN)
+#   DOCKET_RELAY             ports of model servers on the host that runs call, comma-separated (for example 8080)
+#   DOCKET_GITS_PORT         the port on the host (default 4649)
+#   DOCKET_GITS_WORKDIR      the host folder used as the working directory /work (default ./work)
+#   DOCKET_GITS_HERMES_HOME  your Hermes home on the host (default %LOCALAPPDATA%\hermes)
+services:
+  docket-gits:
+    build:
+      context: .
+      target: ${DOCKET_GITS_AGENT:-base}
+    image: docket-gits:${DOCKET_GITS_AGENT:-base}
+    ports:
+      - "127.0.0.1:${DOCKET_GITS_PORT:-4649}:${DOCKET_GITS_PORT:-4649}"
+    environment:
+      # The same port inside, so the addresses the server prints are the ones the browser uses
+      PORT: ${DOCKET_GITS_PORT:-4649}
+      DOCKET_RELAY: ${DOCKET_RELAY:-}
+      # Passed only when set on the host; never written into the image
+      CLAUDE_CODE_OAUTH_TOKEN:
+      GH_TOKEN:
+    volumes:
+      # Settings, state, logs, clones and worktrees
+      - docket-gits:/var/lib/docket-gits
+      - ${DOCKET_GITS_WORKDIR:-./work}:/work
+      # Claude Code: run records next to your other sessions; your skills and plugins, read-only. Never your sign-in
+      # or settings
+      - ${HOME:-${USERPROFILE}}/.claude/projects:/home/node/.claude/projects
+      - ${HOME:-${USERPROFILE}}/.claude/skills:/home/node/.claude/skills:ro
+      - ${HOME:-${USERPROFILE}}/.claude/plugins:/home/node/.claude/plugins:ro
+      # OpenCode's run records (image opencode)
+      - ${HOME:-${USERPROFILE}}/.local/share/opencode/runs/docket-gits:/home/node/.local/share/opencode/runs/docket-gits
+      # Hermes (image hermes): your skills, read-only, and the run records. Nothing else of your Hermes home
+      - ${DOCKET_GITS_HERMES_HOME:-${LOCALAPPDATA:-${HOME}/AppData/Local}/hermes}/skills:/home/node/.hermes/skills:ro
+      - ${DOCKET_GITS_HERMES_HOME:-${LOCALAPPDATA:-${HOME}/AppData/Local}/hermes}/runs/docket-gits:/home/node/.hermes/runs/docket-gits
+    # bubblewrap makes its own namespaces inside the container, which Docker's default seccomp profile doesn't allow
+    # (docs/SECURITY.md#docker). Docker on a Linux host with AppArmor also needs apparmor=unconfined
+    security_opt:
+      - seccomp=unconfined
+      # - apparmor=unconfined
+    # DOCKET_RELAY connects to host.docker.internal, which Docker Desktop and Rancher Desktop point at Windows. Only
+    # Docker on Linux needs these lines (elsewhere they point it at Docker's own VM instead)
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+    # Reaps the processes runs leave behind
+    init: true
+    restart: unless-stopped
+
+volumes:
+  docket-gits:
