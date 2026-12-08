@@ -31,7 +31,7 @@ Open http://127.0.0.1:4649, create your account, then set your working directory
 
 ## How AI runs are contained
 
-Anyone who can open a pull request or write a comment can put instructions in it for the AI. So only the server holds your `gh` login: AI runs work in a sandbox with no credentials, read GitHub through a proxy that refuses writes, and nothing is posted or pushed until you check it on the board.
+Anyone who can open a pull request or write a comment can put instructions in it for the AI. So only the server holds your `gh` login: AI runs work in a sandbox with no credentials and reach GitHub only with `docket-act`, which is pinned to the run's pull request, and nothing is posted or pushed to someone else's pull request until you approve it.
 
 ```mermaid
 flowchart TB
@@ -41,7 +41,7 @@ flowchart TB
   subgraph S["docket-gits server: 127.0.0.1 only, holds your gh login"]
     API["API and sign-in<br/>Host check, API token, CSP"]
     PUB["Publish<br/>push and post after you approve"]
-    GK["GitHub gatekeeper<br/>reads only, adds your token"]
+    GK["docket-act<br/>the run's pull request only, adds your token,<br/>holds writes for your approval"]
     SP["Setup proxy<br/>own CA, GET and HEAD only"]
     EP["Browser egress proxy<br/>loopback hosts only"]
   end
@@ -52,7 +52,7 @@ flowchart TB
   end
   B --> API
   PUB --> GH
-  RUN -->|gh over a Unix socket| GK --> GH
+  RUN -->|docket-act over the run's own socket| GK --> GH
   SET --> SP --> REG
   PW --> EP
   RUN -.->|only repositories you allow| REG

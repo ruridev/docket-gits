@@ -4,11 +4,11 @@ docket-gits runs an AI agent on pull requests that anyone can write. The diagram
 
 **Why.** Anyone who can open a pull request or write a comment can put instructions in it, and an AI agent that reads them may follow them (prompt injection). Running tests also runs the pull request's own code. With your `gh` login, either could merge, push, or send your tokens out. Telling the agent not to is not enough, so docket-gits limits what it can reach instead.
 
-**How.** Only the server holds your `gh` login. Everything that handles a pull request's files runs in a sandbox with no credentials, and reaches the outside only through a proxy in the server that lets reads through and adds your token itself.
+**How.** Only the server holds your `gh` login. Everything that handles a pull request's files runs in a sandbox with no credentials. A run reaches GitHub only with `docket-act`, a command that asks the server for actions on the one pull request the run was started on; the server decides what is allowed and adds your token itself.
 
 **What you get.**
 
-- A hostile pull request or comment can't write to GitHub as you: nothing is posted or pushed until you check it on the board.
+- A hostile pull request or comment can't write to someone else's pull request as you: nothing is posted or pushed there until you approve it, and docket-gits never merges it.
 - Your tokens, SSH keys and other credentials never enter a run, so a run can't leak them.
 - You can let the AI review, run tests and fix pull requests from people you don't fully trust. You read what it made before publishing, but you don't have to watch the run.
 
@@ -20,7 +20,8 @@ Please report security problems privately through [GitHub's private vulnerabilit
 
 | Part | Rule |
 | --- | --- |
-| GitHub | `gh` in a run talks only to docket-gits, which lets reads through with your login and refuses anything that could write. Runs hold no token. |
+| GitHub | A run reaches it only with `docket-act`, over a socket of its own, pinned to the pull request the run started on: any other repository or pull request is refused. Runs hold no token; `gh` in a run has no login. |
+| Writes from runs | Comments, replies and pushes on someone else's pull request wait in **Approvals** and are sent exactly as stored once you approve them; docket-gits never merges them. On your own pull requests the settings decide (off by default: they wait too). Every write, approval and refusal is recorded. |
 | Publishing | Posts, pushes, replies, issues and pull requests are made by docket-gits itself, after you approve them on the board. It pushes exactly the commits you saw, never forced. |
 | AI run | Claude Code's sandbox: no credentials, no docket-gits data, no internet, writes only its worktree and the package cache. Registries and local ports are off by default. |
 | The pull request's `.claude/` | Not loaded. Its settings, hooks, skills and plugins can't widen the sandbox. |
@@ -32,7 +33,7 @@ Please report security problems privately through [GitHub's private vulnerabilit
 
 ## What a run can still do
 
-- Read what your `gh` login can read on GitHub, and files your user can read outside the denied paths (other repositories in your working directory, shell history, other tools' settings, the data of other apps on this PC). Add folders where you keep secrets under **Folders AI runs can't read**.
+- Read its own pull request on GitHub (its body, diff, files, comments and checks), and files your user can read outside the denied paths (other repositories in your working directory, shell history, other tools' settings, the data of other apps on this PC). Add folders where you keep secrets under **Folders AI runs can't read**.
 - Reach the local ports you allow. A local service without authentication would be reachable, and so would the API of any other app on this PC that listens on a local port, with whatever sign-in secret the run could read.
 - Read the values you put in **Env vars for AI runs**: they reach runs and the setup command, and so the pull request's code.
 - Leave files in the worktree. Files that are not in git stay for the next run, so a review run that read a hostile comment can leave something a later fix run uses.
@@ -46,17 +47,30 @@ So configure only repositories you trust, turn registries on only where everyone
 - Runs start Claude with your user settings only (`--setting-sources user`), so a `.claude/settings.json`, hook, skill or plugin committed in the pull request can't run commands outside the sandbox or widen it.
 - docket-gits keeps a clone of each repository under `~/.docket-gits/repos` (`~/.docket-gits/workspaces/<id>/repos` for workspaces other than the first) (borrowing the objects of your own clone under the working directory, if it finds one, so it is quick) and makes a worktree per pull request under `~/.docket-gits/worktrees`, on a branch `docket/pr-<number>`. Each run starts it at the pull request head. Untracked files such as installed dependencies stay, so they are installed once per pull request. The worktree is removed when the pull request leaves the board. Your own clones are never written to.
 
-## The GitHub gatekeeper and publishing
+## docket-act and publishing
 
-- Each [workspace](usage.md#workspaces) has a gatekeeper of its own, and a run's `gh` is pointed only at its workspace's. The gatekeeper, and docket-gits' own `gh` and `git` calls for that workspace, use only that workspace's GitHub login; when it can't be had they fail instead of using another. Runs can't read the other workspaces' clones, worktrees and caches.
-- `gh` in a run sends every request to docket-gits, which lets through `GET` and `HEAD` to `api.github.com` and GraphQL queries by `POST`, adding the workspace's GitHub login. It refuses every other method, GraphQL by `GET`, and any GraphQL text that contains the word `mutation` or `subscription`. Runs hold no token, and need none set up.
+- `docket-act` is a run's only way to the Git hosting, for reading and writing. When a run starts, docket-gits pins its target (the repository and pull request) and opens a socket and key for that run alone, closed when the run ends. The command sends each action there; called anywhere else (your terminal, after the run) it fails. The rules are all in the server, so a run that ignores its instructions can't get around them.
+- Reads: the pull request, its diff, files, comments and checks. Writes: a comment, a line comment, a reply in a review thread, a push of the run's commits on top of the pull request head (never forced), a merge.
+- **Whose it is decides what a write does.** A pull request is yours when its author is the workspace's GitHub login, else it is someone else's. This is not a setting and holds in every mode:
+
+  | | Read, report, change the worktree | Comment, push, merge |
+  | --- | --- | --- |
+  | Yours | Right away | As the settings say (**Settings → Checks before publishing**): wait in **Approvals** (the default), or sent right away up to a number per run. Pushes that change flagged paths wait. Merging waits for the requirements flow, which docket-gits doesn't have yet, so it is refused for now |
+  | Someone else's | Right away | Waits in **Approvals**; sent exactly as stored once you approve it. Never merged |
+
+  Your own pull request isn't fully trusted either: it holds other people's comments and dependency code.
+- The workspace's check steps run on what a run left in **Approvals**, in the same worktree; a failed one asks for a tick before you approve.
+- Every write, approval, rejection and refusal is recorded in `acts.jsonl` in the workspace's data folder, and the latest are shown under **Approvals**.
+- The Git hosting sits behind one interface in the server (`hosting.js`): GitHub through `gh` with the workspace's login, or a hosting with git only, which has no pull request actions (only push and merge).
+- Each [workspace](usage.md#workspaces) uses only its own GitHub login, for docket-act and for docket-gits' own `gh` and `git` calls; when it can't be had they fail instead of using another. Runs can't read the other workspaces' clones, worktrees and caches.
+- `docket-act`'s safety rests on the sandbox: a run can't read your token only because the sandbox denies the files that hold it.
 - docket-gits reads the run's commits from its clone, checks that they build on the pull request head, shows them, and pushes exactly those commits from that clone without force. Agent runs never run git hooks (`core.hooksPath` is `/dev/null`).
 - The agent's commits are code you push to your repository: read the diff. Changes to CI or repository settings and executable files are flagged and need an extra confirmation, because they run with the repository's secrets once pushed. Which paths count is a list per workspace (CI and repository settings by default); executable files always count. Protect your default branches.
 - A fix run starts a new session that gets only the plan you approved (or, with **Follow PR comments**, your own last comment, which docket-gits fetches by your login) and the code. The plan was written by an AI that read the comments, so read it before you approve it. A post is written by a run with no tools that sees only the findings and your decisions.
 
 ## Auto mode
 
-Auto mode takes away the human check before posting and pushing, for the repositories you turn it on for. Runs keep the same sandbox and gatekeeper, and docket-gits still does the posting, but nobody reads the findings, plans or diffs first. So:
+Auto mode takes away the human check before posting and pushing, for the repositories you turn it on for. Runs keep the same sandbox and `docket-act` rules, and docket-gits still does the posting, but nobody reads the findings, plans or diffs first. So:
 
 - It skips pull requests and comments by anyone outside the repository (`authorAssociation` other than `OWNER`, `MEMBER` or `COLLABORATOR`, bots included), and changes to the flagged paths or executable files (you can let it publish the flagged paths; executable files and outside authors always stop it). A collaborator's account that is taken over can still steer it.
 - What the AI hands back is pushed and posted with your `gh` login, approvals included. Turn it on only for repositories where you accept that, and protect your default branches.

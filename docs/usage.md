@@ -126,7 +126,7 @@ Each workspace picks the AI its runs use under **Settings → This workspace →
 
 - Every run of the workspace (reviews, self-reviews, fix plans, post text, setup suggestions, fixes, check steps) then runs with Hermes, one at a time on the PC.
 - Hermes runs only inside an OS sandbox (macOS, or Linux with `bubblewrap`). On Windows outside Docker it does not run, and the card says so ([Windows](setup.md#windows)). See [SECURITY.md](SECURITY.md#hermes-agent).
-- Its sandbox reaches only the model server, so a Hermes run reads the pull request from git in its worktree, not from GitHub. Skills come from your Hermes skills folder (`skills` in your Hermes home: **Hermes home** in the settings, else where Hermes itself looks: `HERMES_HOME`, else `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` elsewhere), and the skills you pick per repository are listed from there. Only the skill a run uses is copied into it, read-only; your Hermes settings, keys and memory are not used.
+- Its sandbox reaches only the model server and the run's `docket-act`, so a Hermes run reads the pull request with `docket-act` (and from git in its worktree), like a Claude run. Skills come from your Hermes skills folder (`skills` in your Hermes home: **Hermes home** in the settings, else where Hermes itself looks: `HERMES_HOME`, else `%LOCALAPPDATA%\hermes` on Windows and `~/.hermes` elsewhere), and the skills you pick per repository are listed from there. Only the skill a run uses is copied into it, read-only; your Hermes settings, keys and memory are not used.
 - Each run is recorded: docket-gits writes its events (Hermes' `--format stream-json`) as they come to one jsonl file per run, under `runs/docket-gits` in your Hermes home (**Hermes run records** in the settings changes the folder). The first line says what was run (kind, skill, model, repository and pull request). docket-gits never deletes these files. Claude Code runs keep theirs where Claude Code always does, under `~/.claude/projects`.
 - Costs are not shown for Hermes runs, and a run that was going when the server restarted is not picked up again: the card goes back to where it was.
 
@@ -146,7 +146,16 @@ Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}`
 - Skills are read from `.claude/skills` in the working directories and your home directory.
 - Every run works in the pull request's worktree (see [SECURITY.md](SECURITY.md#claude-settings-and-worktrees)), with your working directory added read-only so its other repositories can be read. Its skills are passed to the run as a plugin (still invoked as `/<skill>`); the settings, hooks, skills and plugins in the pull request's own `.claude/` are not loaded (its `CLAUDE.md` still is, as text like the rest of the code). Bash commands run in Claude Code's sandbox and need no allow list; `allowed-tools` in a skill is not needed for docket-gits (it still applies when you use the skill yourself).
 - Steps of a skill that write outside the worktree (for example `git fetch` or `git worktree add` in a clone under your working directory) fail. The worktree is already at the pull request head, with the base branch fetched (`origin/<base>`), so skills can work in the current directory.
-- Steps that publish (posting, pushing, replying, opening pull requests, creating issues) fail too, since `gh` in a run can only read. docket-gits tells fix runs to hand those back instead, and publishes them after you check them.
+- A run reaches GitHub only with `docket-act` (`docket-act --help` in a run), pinned to its pull request: `gh` in a run has no login. docket-gits' own review and fix runs are told to hand what they would post back instead, and docket-gits publishes it after you check it. Opening pull requests and creating issues are not `docket-act` actions.
+
+### Approvals
+
+What an AI run asks `docket-act` to send (a comment, a line comment, a reply, a push) waits under **Approvals** in the header when the pull request is someone else's, and on your own pull requests unless **Settings → Checks before publishing → Writes to your own pull requests** sends them right away (up to a number per run). A pull request is yours when its author is the workspace's GitHub login.
+
+- Each item shows exactly what will be sent. **Approve and send** sends it as it is; **Reject** drops it. A push is refused if the branch moved since.
+- The workspace's check steps run on new items; a failed one asks you to tick that you read it.
+- docket-gits never merges someone else's pull request. Merging your own waits for the requirements flow, which docket-gits doesn't have yet.
+- **Recent** lists the latest writes, approvals, rejections and refusals; all of them are kept in `acts.jsonl` in the workspace's data folder.
 
 ## Workspaces
 
