@@ -61,8 +61,9 @@ const denyPaths = (list) => [...new Set((Array.isArray(list) ? list : []).map(de
 const deniedPaths = (dataDir) => [...SECRET_PATHS, dataDir, ...denyPaths(current()?.config?.runDenyRead), ...(current()?.otherHomes || []), ...(current()?.npmrcs || [])].filter(Boolean);
 
 // Env vars a run keeps. Everything else (GITHUB_TOKEN, SSH_AUTH_SOCK, other tools' secrets) is dropped.
-// CLAUDECODE and the like are dropped too: claude refuses to start nested in another session
-const ENV_KEEP = /^(HOME|USER|LOGNAME|PATH|SHELL|LANG|LC_\w+|TERM|TMPDIR|TZ|NODE_EXTRA_CA_CERTS|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|ANTHROPIC_\w+|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_\w+|RBENV_\w+|PYENV_\w+|NVM_\w+|ASDF_\w+|MISE_\w+|VOLTA_\w+|GEM_\w+|JAVA_HOME|GOPATH|GOROOT|RUBY_\w+|BUNDLE_GEMFILE)$/;
+// CLAUDECODE and the like are dropped too: claude refuses to start nested in another session. Claude's own sign-in
+// is kept (ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN: in Docker there is no other)
+const ENV_KEEP = /^(HOME|USER|LOGNAME|PATH|SHELL|LANG|LC_\w+|TERM|TMPDIR|TZ|NODE_EXTRA_CA_CERTS|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|ANTHROPIC_\w+|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_\w+|RBENV_\w+|PYENV_\w+|NVM_\w+|ASDF_\w+|MISE_\w+|VOLTA_\w+|GEM_\w+|JAVA_HOME|GOPATH|GOROOT|RUBY_\w+|BUNDLE_GEMFILE)$/;
 
 // Cloud credentials, kept only when claude itself signs in through that cloud
 const CLOUD_KEEP = { CLAUDE_CODE_USE_BEDROCK: /^AWS_\w+$/, CLAUDE_CODE_USE_VERTEX: /^(CLOUD_ML_REGION|VERTEX_\w+|GOOGLE_\w+)$/ };
