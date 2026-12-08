@@ -103,12 +103,12 @@ function agentEnv(env, { home = HOME, extra = {} } = {}) {
 
 // pnpm (12+) takes its store locks in these fixed folders under /tmp, whatever TMPDIR or the store dir say.
 // Only lock files go there; agentArgs makes the folders, since a run can't create them in /tmp
-const PNPM_LOCKS = ['pnpm-store-operation-locks', 'pnpm-dir-locks'].map((d) => `/tmp/${d}-${process.getuid()}`);
+const PNPM_LOCKS = ['pnpm-store-operation-locks', 'pnpm-dir-locks'].map((d) => `/tmp/${d}-${process.getuid?.() ?? 'user'}`);
 
 // The run's own temp folder, given to claude as CLAUDE_CODE_TMPDIR (its TMPDIR is <this>/claude-<uid>).
 // Dev servers make Unix sockets in TMPDIR, which the sandbox allows only in listed folders; the shared one would also
 // reach other sessions' sockets, so each worktree gets its own. Short: a socket path must fit in 104 bytes
-const runTmpOf = (ws) => path.join(fs.realpathSync('/tmp'), `dk-${crypto.createHash('sha256').update(ws.cwd || '').digest('hex').slice(0, 10)}`);
+const runTmpOf = (ws) => path.join(fs.existsSync('/tmp') ? fs.realpathSync('/tmp') : os.tmpdir(), `dk-${crypto.createHash('sha256').update(ws.cwd || '').digest('hex').slice(0, 10)}`);
 
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
 // workdir: added to the run read-only (--add-dir would make it writable)
