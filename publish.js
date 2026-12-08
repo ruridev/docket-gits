@@ -31,7 +31,7 @@ const APPLY_SCHEMA = {
     },
     issues: {
       type: 'array',
-      items: { type: 'object', properties: { key: { type: 'string' }, title: { type: 'string' }, body: { type: 'string' }, parent: { type: ['integer', 'null'] } }, required: ['key', 'title', 'body'] },
+      items: { type: 'object', properties: { key: { type: 'string' }, title: { type: 'string' }, body: { type: 'string' }, parent: { type: ['integer', 'null'] }, repo: { type: ['string', 'null'] } }, required: ['key', 'title', 'body'] },
     },
     review: {
       type: ['object', 'null'],
@@ -54,7 +54,7 @@ You can't push, reply, post, open pull requests or create issues: gh here can on
 - The current directory is a worktree of the pull request, on branch ${local} at its head. Commit there as usual (one commit per comment or finding). Never rewrite or drop commits that are already on the pull request.
 - For a split, create the new branch from its base (\`git switch -c ${local}-<short-name> origin/<base>\`), commit there, and switch back to ${local} afterwards.
 - branches: one entry per branch with new commits. The pull request branch: key "head", name "${pr.head || ''}", local "${local}", base null, pull null. A split: key, name (the branch to create on GitHub), local (${local}-<short-name>), base, and pull with the title and body of the Draft pull request.
-- issues: follow-up issues to create (key, title, body, and parent: the number of the issue to link it under, or null).
+- issues: follow-up issues to create (key, title, body, parent: the number of the issue to link it under, or null, and repo: the owner/name repository to create it in, where the parent is, or null for ${pr.repo}). The repository must belong to ${pr.repo.split('/')[0]}.
 - review: only for a self-review: the review body and one comment per agreed finding (no, body). Otherwise null.
 - prBody: the whole new body of ${pr.url} when a comment asks to change it (read the current one with \`gh pr view --json body\`), otherwise null.
 - replies: one per reply. to: the URL of the comment you answer (a review thread comment or a pull request comment of ${pr.url}), or "finding:<no>" for a finding of the self-review above.
@@ -110,7 +110,13 @@ async function collectResult(answer, { pr, clone, headSha, git, read }) {
     branches.push({ key: head ? 'head' : String(b.key), name: b.name, local: b.local, base: head ? null : b.base, baseSha: base, tip, commits, files, risky,
       pull: !head && b.pull ? { title: String(b.pull.title), body: String(b.pull.body) } : null });
   }
-  const issues = (answer.issues || []).map((i) => ({ key: String(i.key), title: String(i.title), body: String(i.body), parent: Number.isInteger(i.parent) ? i.parent : null }));
+  const owner = pr.repo.split('/')[0];
+  const issues = (answer.issues || []).map((i) => {
+    // Another repository of the same owner (the parent issue may live there), never someone else's
+    const repo = i.repo ? String(i.repo).trim() : pr.repo;
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split('/')[0] !== owner) throw new Error(`An issue targets another owner: ${repo}`);
+    return { key: String(i.key), title: String(i.title), body: String(i.body), parent: Number.isInteger(i.parent) ? i.parent : null, repo };
+  });
   const prUrl = pr.url.replace(/\/$/, '');
   const replies = (answer.replies || []).map((r) => {
     const to = String(r.to).trim();
@@ -188,6 +194,8 @@ async function moveOntoNewHead(result, progress, { clone, git }) {
 async function publish(pr, result, progress, deps) {
   progress.pushed ||= {};
   progress.issues ||= {};
+  progress.issueIds ||= {};
+  progress.linked ||= {};
   progress.pulls ||= {};
   progress.replies ||= {};
   const { clone, git } = deps;
@@ -208,11 +216,19 @@ async function publish(pr, result, progress, deps) {
   }
   const links = () => ({ pulls: progress.pulls, issues: progress.issues });
   for (const issue of result.issues) {
-    if (progress.issues[issue.key]) continue;
-    const made = await deps.rest('POST', `repos/${pr.repo}/issues`, { title: issue.title, body: fillLinks(issue.body, links()) });
-    if (issue.parent) await deps.rest('POST', `repos/${pr.repo}/issues/${issue.parent}/sub_issues`, { sub_issue_id: made.id });
-    progress.issues[issue.key] = made.html_url;
-    await deps.save?.(progress);
+    const repo = issue.repo || pr.repo;
+    // Saved before linking, so a failed link is retried without creating the issue again
+    if (!progress.issues[issue.key]) {
+      const made = await deps.rest('POST', `repos/${repo}/issues`, { title: issue.title, body: fillLinks(issue.body, links()) });
+      progress.issues[issue.key] = made.html_url;
+      progress.issueIds[issue.key] = made.id;
+      await deps.save?.(progress);
+    }
+    if (issue.parent && !progress.linked[issue.key]) {
+      await deps.rest('POST', `repos/${repo}/issues/${issue.parent}/sub_issues`, { sub_issue_id: progress.issueIds[issue.key] });
+      progress.linked[issue.key] = true;
+      await deps.save?.(progress);
+    }
   }
   for (const branch of result.branches.filter((b) => b.pull)) {
     if (progress.pulls[branch.key]) continue;

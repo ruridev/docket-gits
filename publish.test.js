@@ -118,6 +118,35 @@ test('publish: pushes exactly the checked commits to the PR branch and a new bra
   assert.equal(calls.length, 5);
 });
 
+test('collectResult: an issue goes to the pull request repository unless it names another one of the same owner', async (t) => {
+  const { answer, ctx } = await setup(t);
+  answer.issues = [{ key: 'a', title: 'A', body: '', parent: null }, { key: 'b', title: 'B', body: '', parent: 9, repo: 'acme/web' }];
+  assert.deepEqual((await collectResult(answer, ctx)).issues.map((i) => i.repo), ['acme/api', 'acme/web']);
+  answer.issues = [{ key: 'c', title: 'C', body: '', parent: null, repo: 'other/web' }];
+  await assert.rejects(collectResult(answer, ctx), /An issue targets another owner: other\/web/);
+});
+
+test('publish: creates an issue in its repository and links it there; a failed link is retried without a second issue', async (t) => {
+  const { pr, clone, answer, ctx } = await setup(t);
+  answer.branches = [];
+  answer.replies = [];
+  answer.issues = [{ key: 'more', title: 'Design follow-up', body: '', parent: 9, repo: 'acme/web' }];
+  const result = await collectResult(answer, ctx);
+  const calls = [];
+  let fail = true;
+  const rest = async (method, endpoint, body) => {
+    calls.push(`${method} ${endpoint}`);
+    if (endpoint.endsWith('/sub_issues') && fail) { fail = false; throw new Error('gh: Not Found (HTTP 404)'); }
+    return { id: 70, html_url: 'https://github.com/acme/web/issues/70' };
+  };
+  const progress = {};
+  const deps = { clone, git, rest, read: async () => [] };
+  await assert.rejects(publish(pr, result, progress, deps), /Not Found/);
+  await publish(pr, result, progress, deps);
+  assert.deepEqual(calls, ['POST repos/acme/web/issues', 'POST repos/acme/web/issues/9/sub_issues', 'POST repos/acme/web/issues/9/sub_issues']);
+  assert.equal(progress.issues.more, 'https://github.com/acme/web/issues/70');
+});
+
 test('publish: refuses when the PR branch moved, and when a split branch already exists', async (t) => {
   const { tmp, origin, pr, clone, answer, rest, ctx } = await setup(t);
   const result = await collectResult(answer, ctx);
@@ -209,7 +238,7 @@ test('publish: a finding on a line outside the diff (422) goes into the review b
 });
 
 test('applyHandback: tells the run to commit on docket/pr-<n> and that it cannot publish', () => {
-  const text = applyHandback({ url: 'https://github.com/o/r/pull/4', number: 4, head: 'feat' });
+  const text = applyHandback({ url: 'https://github.com/o/r/pull/4', repo: 'o/r', number: 4, head: 'feat' });
   assert.match(text, /on branch docket\/pr-4 at its head/);
   assert.match(text, /git switch -c docket\/pr-4-<short-name> origin\/<base>/);
   assert.match(text, /gh here can only read/);
