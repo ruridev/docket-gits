@@ -82,6 +82,23 @@ It leaves a card to you (**Over to you**, with the reason on hover) when:
 - a self-review still has findings after the last allowed review (5 by default),
 - a step fails, or the pull request branch moved since the run.
 
+### Requirements
+
+The **Requirements** tab is docket-gits' second flow: a finished requirements document goes in, and a merged pull request and a report come out, with no human step in between unless something needs you.
+
+1. Add a requirement: the repository, the branch to merge into, and the text: pasted, from a Markdown or text file, or read by the workspace's requirement-source MCP server (**Settings → Checks before publishing → Requirements flow**).
+2. Check the text, edit it if needed, and press **Start**. The text is pinned as shown (with its SHA-256); later changes to the source don't reach the flow. A changed requirement goes in as a new one.
+3. The flow runs on its own:
+   - **Plan**: the `plan` skill reads the repository and plans the work in tickets.
+   - **Code**: the `implement` skill does the tickets with tests, one commit each, in the flow's own branch. docket-gits pushes it and opens the pull request (yours).
+   - **Review and fix**: the `self-review-loop` skill reviews the pull request against the requirement, fixes what it finds and pushes.
+   - **Tests**: the repository's test command, run by docket-gits in the sandbox on the pushed head. Failing tests or findings that still ask for a change start the next round from the code step.
+   - **Gate**: changes to CI settings, dependencies, migrations, sign-in or permission files and the flagged paths wait for you (on by default).
+   - **Merge** of exactly the head the tests passed on, then the **report**.
+4. A job waits for you (**Waiting for you**, counted on the tab) when: the gate holds the change (**Approve and merge**), the code changes flagged files before they are pushed (**Approve and push**), a push of the review loop waits in **Approvals**, the repository has no test command or there is no sandbox for it, or it has gone 15 rounds (**Resume** gives it more). Past 5 rounds it goes on but asks you to take a look. **Start over** plans again on a new branch.
+
+Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged. Each step's skill can be changed under **Settings → Skills**. The flow merges only through `docket-act`'s rule; see [SECURITY.md](SECURITY.md#the-requirements-flow).
+
 ### Roadmap
 
 A plan is one Markdown file. Heading depth is the issue tree, the text under a heading is the issue description, and attributes go in `{...}` at the end of the heading:
@@ -173,7 +190,8 @@ What an AI run asks `docket-act` to send (a comment, a line comment, a reply, a 
 
 - Each item shows exactly what will be sent. **Approve and send** sends it as it is; **Reject** drops it. A push is refused if the branch moved since.
 - The workspace's check steps run on new items; a failed one asks you to tick that you read it.
-- docket-gits never merges someone else's pull request. Merging your own waits for the requirements flow, which docket-gits doesn't have yet.
+- docket-gits never merges someone else's pull request. It merges your own only when the [requirements flow](#requirements) opened it, after its checks.
+- When the review role's skill posts by itself (for example `docket-gits:review-summary-comment`), its comment is what goes out: the card moves to the posted lane and the board doesn't post the findings again.
 - **Recent** lists the latest writes, approvals, rejections and refusals; all of them are kept in `acts.jsonl` in the workspace's data folder.
 
 ## Workspaces

@@ -10,6 +10,7 @@ docket-gits is a local web app for code review with an AI agent. It collects the
 
 - **Review**: pull requests where your review is requested. The AI reviews; you agree or disagree with each finding before anything is posted.
 - **Get reviewed**: your own open pull requests. Run a self-review, or triage the comments you received and let the AI plan and fix; you check the result before docket-gits pushes and replies.
+- **Requirements**: put in a finished requirements document; the AI plans, writes the code and tests, reviews and fixes it in a pull request of its own, and docket-gits merges it once the repository's tests pass and nothing risky is changed, then reports.
 - **Roadmap**: plan a feature as an issue / sub-issue tree in a Markdown file, then create or sync it on GitHub in one go.
 - **Home**: what is left to do, decisions waiting on you, unanswered comments and AI cost, at a glance.
 - **Workspaces**: keep work and personal projects apart on one PC. Each has its own repositories, GitHub login, settings and board.
