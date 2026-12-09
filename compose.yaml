@@ -7,11 +7,16 @@
 #   DOCKET_GITS_PORT         the port on the host (default 4649)
 #   DOCKET_GITS_WORKDIR      the host folder used as the working directory /work (default ./work)
 #   DOCKET_GITS_HERMES_HOME  your Hermes home on the host (default %LOCALAPPDATA%\hermes)
+#   DOCKET_GITS_OPENCODE_CONFIG  your OpenCode config folder on the host (default %USERPROFILE%\.config\opencode)
+#   DOCKET_GITS_OPENCODE_DATA    your OpenCode data folder on the host, with its auth.json (default %USERPROFILE%\.local\share\opencode)
+#   OPENCODE_VERSION         the OpenCode the opencode image installs (default: the latest when built)
 services:
   docket-gits:
     build:
       context: .
       target: ${DOCKET_GITS_AGENT:-base}
+      args:
+        OPENCODE_VERSION: ${OPENCODE_VERSION:-latest}
     image: docket-gits:${DOCKET_GITS_AGENT:-base}
     ports:
       - "127.0.0.1:${DOCKET_GITS_PORT:-4649}:${DOCKET_GITS_PORT:-4649}"
@@ -31,8 +36,11 @@ services:
       - ${HOME:-${USERPROFILE}}/.claude/projects:/home/node/.claude/projects
       - ${HOME:-${USERPROFILE}}/.claude/skills:/home/node/.claude/skills:ro
       - ${HOME:-${USERPROFILE}}/.claude/plugins:/home/node/.claude/plugins:ro
-      # OpenCode's run records (image opencode)
-      - ${HOME:-${USERPROFILE}}/.local/share/opencode/runs/docket-gits:/home/node/.local/share/opencode/runs/docket-gits
+      # OpenCode (image opencode): your config and sign-ins, read-only, so runs use your OpenCode as you set it up
+      # (runs read only its auth.json of the data folder; your sessions there are hidden from them), and the run records
+      - ${DOCKET_GITS_OPENCODE_CONFIG:-${HOME:-${USERPROFILE}}/.config/opencode}:/home/node/.config/opencode:ro
+      - ${DOCKET_GITS_OPENCODE_DATA:-${HOME:-${USERPROFILE}}/.local/share/opencode}:/home/node/.local/share/opencode:ro
+      - ${DOCKET_GITS_OPENCODE_DATA:-${HOME:-${USERPROFILE}}/.local/share/opencode}/runs/docket-gits:/home/node/.local/share/opencode/runs/docket-gits
       # Hermes (image hermes): your skills, read-only, and the run records. Nothing else of your Hermes home
       - ${DOCKET_GITS_HERMES_HOME:-${LOCALAPPDATA:-${HOME}/AppData/Local}/hermes}/skills:/home/node/.hermes/skills:ro
       - ${DOCKET_GITS_HERMES_HOME:-${LOCALAPPDATA:-${HOME}/AppData/Local}/hermes}/runs/docket-gits:/home/node/.hermes/runs/docket-gits

@@ -40,8 +40,9 @@ CMD ["node", "server.js"]
 
 FROM base AS opencode
 
-# A fixed version: OpenCode changes fast, and its own updater is off
-ARG OPENCODE_VERSION=1.19.6
+# The latest when built, or the version you name (OPENCODE_VERSION, for example the one you use on the host). Its own
+# updater is off; rebuild to update. docket-gits was checked with 1.19.6 and shows a notice for other versions
+ARG OPENCODE_VERSION=latest
 USER root
 RUN npm install -g --no-audit --no-fund "opencode-ai@${OPENCODE_VERSION}" && npm cache clean --force
 USER node
