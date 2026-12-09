@@ -367,3 +367,61 @@ test('deniedPaths: credentials and docket-gits\' data, plus what the workspace n
   assert.deepEqual(inside, [...SECRET_PATHS, '/data', '~/.config/example']);
   for (const p of ['~/.ssh', '~/.config/gh', '~/.aws', '~/.config/gcloud', '~/.azure']) assert.ok(SECRET_PATHS.includes(p), p);
 });
+
+test("prepareFlowBranch: the flow's own branch from the base, its commits kept until pushed, then on the pull request's head", async (t) => {
+  const { prepareFlowBranch, removeFlowBranch, runTests } = require('./workspace');
+  const tmp = tmpdir(t);
+  const seed = path.join(tmp, 'seed');
+  fs.mkdirSync(seed);
+  sh(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'a.js'), '1\n');
+  sh(seed, 'add', '.');
+  sh(seed, 'commit', '-q', '-m', 'base');
+  const origin = path.join(tmp, 'origins', 'alice', 'shop.git');
+  fs.mkdirSync(path.dirname(origin), { recursive: true });
+  sh(tmp, 'clone', '-q', '--bare', seed, origin);
+  const base = sh(origin, 'rev-parse', 'main');
+  process.env.DOCKET_CLONE_BASE = path.join(tmp, 'origins');
+  t.after(() => { delete process.env.DOCKET_CLONE_BASE; });
+  const home = path.join(tmp, 'home');
+  const workdir = path.join(tmp, 'work');
+  fs.mkdirSync(workdir);
+  const req = { id: 'r1', repo: 'alice/shop', base: 'main' };
+  const branch = 'docket/req-r1';
+
+  const ws = await prepareFlowBranch(req, branch, null, { workdir, home });
+  assert.equal(ws.startSha, base);
+  assert.equal(ws.branch, branch);
+  // A step commits in it; preparing it again before the push keeps the commit
+  fs.writeFileSync(path.join(ws.cwd, 'b.js'), '2\n');
+  sh(ws.cwd, 'add', '.');
+  sh(ws.cwd, 'commit', '-q', '-m', 'ticket 1');
+  const tip = sh(ws.cwd, 'rev-parse', 'HEAD');
+  const again = await prepareFlowBranch(req, branch, null, { workdir, home });
+  assert.equal(sh(again.cwd, 'rev-parse', 'HEAD'), tip);
+  assert.equal(sh(ws.clone, 'rev-parse', `refs/heads/${branch}`), tip);
+
+  // Pushed and moved on by the review loop: the next round starts at the branch on the hosting
+  sh(ws.clone, 'push', '-q', 'origin', `${tip}:refs/heads/${branch}`);
+  const other = path.join(tmp, 'other');
+  sh(tmp, 'clone', '-q', '-b', branch, origin, other);
+  sh(other, 'commit', '-q', '--allow-empty', '-m', 'loop fix');
+  sh(other, 'push', '-q', 'origin', branch);
+  const moved = sh(origin, 'rev-parse', branch);
+  const pr = { number: 12 };
+  // keep: the commits of the last step are still to be pushed, so nothing is reset
+  const kept = await prepareFlowBranch(req, branch, pr, { workdir, home, keep: true });
+  assert.equal(kept.startSha, moved);
+  assert.equal(sh(kept.cwd, 'rev-parse', 'HEAD'), tip);
+  const next = await prepareFlowBranch(req, branch, pr, { workdir, home });
+  assert.equal(sh(next.cwd, 'rev-parse', 'HEAD'), moved);
+
+  // The machine check runs only with a command and an OS sandbox
+  assert.deepEqual(await runTests(next.cwd, '', { home }), { ok: false, skipped: 'command' });
+  assert.deepEqual(await runTests(next.cwd, 'true', { home }), { ok: false, skipped: 'sandbox' });
+  // In easy mode it runs without the sandbox
+  assert.equal((await runTests(next.cwd, 'exit 0', { home, unfenced: true })).ok, true);
+  assert.equal((await runTests(next.cwd, 'exit 3', { home, unfenced: true })).ok, false);
+  await removeFlowBranch(req, { home });
+  assert.equal(fs.existsSync(next.cwd), false);
+});

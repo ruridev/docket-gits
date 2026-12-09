@@ -375,6 +375,87 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
+// The requirements flow's own branch (flow.js) in a worktree the server keeps between its steps, so commits a step
+// made wait there until they are pushed. branch: the flow's branch on the hosting (also its name in the clone).
+// pr: the flow's pull request once it is open: the worktree then follows its head (the loop pushes there), unless
+// keep (the commits of the last step are still to be pushed). Without pr it starts at origin's base branch.
+// Returns ws like prepareWorkspace, with startSha: the commit on the hosting the new commits build on
+async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), keep = false }) {
+  const clone = await ensureClone(req.repo, { workdir, home });
+  const gitDir = path.join(clone, '.git');
+  const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.id}`);
+  return withLock(clone, async () => {
+    await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${req.base}:refs/remotes/origin/${req.base}`]);
+    if (pr) await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+    const startSha = (await git(['-C', clone, 'rev-parse', `refs/remotes/origin/${pr ? branch : req.base}`])).trim();
+    let adminDir = fs.existsSync(cwd) ? adminDirOf(gitDir, cwd) : null;
+    if (!adminDir) {
+      fs.rmSync(cwd, { recursive: true, force: true });
+      await git(['-C', clone, 'worktree', 'prune']);
+      fs.mkdirSync(path.dirname(cwd), { recursive: true });
+      await git(['-C', clone, 'worktree', 'add', '--quiet', '--force', '-B', branch, cwd, startSha]);
+      adminDir = adminDirOf(gitDir, cwd);
+    } else if (pr && !keep) {
+      await git([`--git-dir=${adminDir}`, `--work-tree=${cwd}`, 'checkout', '--quiet', '--force', '-B', branch, startSha]);
+      await git([`--git-dir=${adminDir}`, `--work-tree=${cwd}`, 'reset', '--quiet', '--hard', startSha]);
+    }
+    // As in prepareWorkspace: the link git made, whatever a run left in its place
+    const dotGit = path.join(cwd, '.git');
+    fs.rmSync(dotGit, { recursive: true, force: true });
+    fs.writeFileSync(dotGit, `gitdir: ${adminDir}\n`);
+    fs.mkdirSync(path.join(home, 'cache'), { recursive: true });
+    await writeGitConfig(home);
+    fs.mkdirSync(ghDirOf(home), { recursive: true, mode: 0o700 });
+    return { cwd, clone, gitDir, adminDir, headSha: startSha, startSha, base: req.base, branch, sourceClone: findClone(workdir, req.repo) };
+  });
+}
+
+// Removes the flow's worktree once it is done (its branch stays in the clone; the runs' records are never removed)
+async function removeFlowBranch(req, { home = homeNow() }) {
+  const clone = path.join(home, 'repos', ...req.repo.split('/'));
+  const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.id}`);
+  if (!fs.existsSync(path.join(clone, '.git'))) return;
+  await withLock(clone, async () => {
+    await git(['-C', clone, 'worktree', 'remove', '--force', cwd]).catch(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    await git(['-C', clone, 'worktree', 'prune']).catch(() => {});
+  });
+}
+
+// The repository's test command (config repos[repo].test), the requirements flow's machine check: run by the server in
+// jail.js's sandbox in the worktree, with no network at all and nothing writable but the worktree, the package cache
+// and its own temp folder. Its exit code decides. sandbox: { denyRead }; without it (no OS sandbox here) nothing runs,
+// unless unfenced (runmode.js: easy mode).
+// Resolves to { ok, code, output (the last lines), skipped }
+function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
+  if (!command || !command.trim()) return Promise.resolve({ ok: false, skipped: 'command' });
+  if (!sandbox && !unfenced) return Promise.resolve({ ok: false, skipped: 'sandbox' });
+  const tmp = path.join(home, 'tmp', 'tests');
+  for (const dir of [tmp, path.join(home, 'cache')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
+  // unfenced: run it anyway, without the sandbox, as the user (runmode.js: easy mode), as a setup command does
+  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs });
+  const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp], denyWrite: [path.join(cwd, '.git')], ports: [] });
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd, env: { ...base, CI: 'true', TMPDIR: tmp }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    const keep = (d) => { output = (output + d).slice(-64 * 1024); };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    const killGroup = () => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+    };
+    const timer = setTimeout(() => { output += '\ntimed out'; killGroup(); }, timeoutMs);
+    child.on('error', (e) => { output += e.message; });
+    let code = null;
+    child.on('exit', (c) => {
+      code = c;
+      clearTimeout(timer);
+      killGroup();
+    });
+    child.on('close', () => resolve({ ok: code === 0, code, output: output.trim().split('\n').slice(-60).join('\n') }));
+  });
+}
+
 // The repository's setup command (config repos[repo].setup), run by the server in the worktree before the run.
 // The command is the user's, but what it installs and how is up to the pull request (lockfile, .npmrc, install
 // code), so it runs in jail.js's sandbox like a run: it can't read credentials or docket-gits' data, writes only the
@@ -461,4 +542,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { prepareFlowBranch, removeFlowBranch, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

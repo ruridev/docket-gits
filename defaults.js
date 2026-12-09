@@ -136,6 +136,14 @@ const DEFAULT_CONFIG = {
   opencodeBaseUrl: '',
   opencodeModel: '',
   opencodeRuns: '',
+  // The requirements flow (flow.js). flowGate: the gate for risky changes (CI settings, dependencies, migrations,
+  // sign-in and permission files, and riskyPaths) stops a merge until the user approves it. On by default; off lets
+  // whoever can edit a requirement change those files and have them merged once the checks pass.
+  // A repository's machine check is its test command, repos[repo].test, run in the sandbox with no network.
+  // flowMcp: where requirements can be read from: one MCP server ({ name, server: its config as Claude Code's
+  // --mcp-config takes it, with ${VAR} for secrets kept in the environment, tools: the read tools it may use })
+  flowGate: true,
+  flowMcp: { name: '', server: null, tools: [] },
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes

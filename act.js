@@ -8,14 +8,17 @@
 //   - who the target belongs to decides what a write does. "Mine": the pull request's author is the workspace's own
 //     hosting account. Mine: sent right away when the settings allow it (actMineAuto), up to actMineMax writes a run,
 //     else waiting like others'. Others': every comment and push waits in the pending list and is sent, exactly as
-//     stored, only after the user approves it. Merging others' is never done; merging mine waits for the
-//     requirements flow (mergeOpen), which is not here yet.
+//     stored, only after the user approves it. Merging others' is never done; merging mine is done only for a pull
+//     request the requirements flow opened (flow.js), once its machine checks and the gate for risky changes passed
+//     on exactly the head being merged (mergeOpen). A flow's own pull request (target.flow) is the user's work the
+//     user started: its writes are sent without asking, within actMineMax, and a risky push still waits.
 //   - every write, approval and refusal is recorded.
 //
 // Data shapes
 //   Target, pinned by the server when the run starts:
 //     { repo, number, url, branch: the head branch on the hosting, base, headSha: the head the run started at,
-//       clone: the server's clone, local: the run's branch in it, author, mine }
+//       clone: the server's clone, local: the run's branch in it, author, mine,
+//       flow: the id of the requirement whose flow opened this pull request, else absent }
 //   Pending item, an outbound action waiting for the user (sent exactly as stored):
 //     { id, at, key, run, action: 'comment' | 'line-comment' | 'reply' | 'push', target, body, path, line, replyId,
 //       push: { tip, base, commits, files, risky }, checks: null | check results, status: 'pending' | 'failed', error }
@@ -41,20 +44,24 @@ const MAX_BODY = 65536;
 const READS = ['view', 'diff', 'files', 'comments', 'checks'];
 const WRITES = ['comment', 'line-comment', 'reply', 'push', 'merge'];
 const ACTIONS = ['target', ...READS, ...WRITES];
+// Writes that post text: a run that sent or queued one has posted its review itself (see wrote in openRun)
+const WORDS = ['comment', 'line-comment', 'reply'];
 
 class Refused extends Error {}
 const refuse = (message) => { throw new Refused(message); };
 
 // What a write does: { do: 'send' | 'queue' | 'refuse', reason }. Not a setting: the same in every mode
-function decide(action, { mine, readOnly = false, mineAuto = false, sent = 0, mineMax = 0, risky = false, mergeOpen = false }) {
+// flow: the target is a pull request the requirements flow opened (only counts when it is mine)
+function decide(action, { mine, flow = false, readOnly = false, mineAuto = false, sent = 0, mineMax = 0, risky = false, mergeOpen = false }) {
   if (readOnly) return { do: 'refuse', reason: 'this run only reads' };
+  const own = Boolean(mine && flow);
   if (action === 'merge') {
     if (!mine) return { do: 'refuse', reason: "docket-gits never merges a pull request that isn't yours" };
-    if (!mergeOpen) return { do: 'refuse', reason: 'merging waits for the requirements flow, which has not passed this change' };
+    if (!mergeOpen) return { do: 'refuse', reason: own ? 'the requirements flow merges this pull request itself, once its checks and the gate passed on this head' : 'docket-gits merges only pull requests the requirements flow opened, once its checks and the gate passed' };
     return { do: 'send' };
   }
   if (!mine) return { do: 'queue', reason: "the target isn't yours: the user approves it first" };
-  if (!mineAuto) return { do: 'queue', reason: 'the settings send writes to your own pull requests only after you approve them' };
+  if (!mineAuto && !own) return { do: 'queue', reason: 'the settings send writes to your own pull requests only after you approve them' };
   if (sent >= mineMax) return { do: 'queue', reason: `this run already sent ${sent} writes, the most the settings allow` };
   if (risky) return { do: 'queue', reason: 'the push changes files that need a check (CI, repository settings or executables)' };
   return { do: 'send' };
@@ -147,13 +154,14 @@ async function handle(run, req, deps) {
     }
     if (action === 'push') item.push = await preparePush(t, deps.git, settings.riskyPaths);
     const verdict = decide(action, { mine: t.mine, readOnly: run.readOnly, mineAuto: settings.mineAuto, sent: run.sent, mineMax: settings.mineMax,
-      risky: Boolean(item.push?.risky.length), mergeOpen: action === 'merge' && Boolean(await deps.mergeOpen(t)) });
+      flow: Boolean(t.flow), risky: Boolean(item.push?.risky.length), mergeOpen: action === 'merge' && Boolean(await deps.mergeOpen({ ...t, headSha: run.headSha || t.headSha })) });
     if (verdict.do === 'refuse') refuse(verdict.reason);
     if (verdict.do === 'send') {
       const url = action === 'merge' ? await deps.hosting.merge(t, { sha: run.headSha || t.headSha })
         : await sendItem(item, deps);
       run.sent += 1;
       if (action === 'push') run.headSha = item.push.tip;
+      if (WORDS.includes(action)) (run.wrote ||= []).push({ action, status: 'sent', url });
       deps.record({ ...base, action, outcome: 'sent', url });
       return { ok: true, status: 'sent', url };
     }
@@ -161,6 +169,7 @@ async function handle(run, req, deps) {
     if (queued.push) await deps.git(['-C', t.clone, 'update-ref', holdRef(queued.id), queued.push.tip]);
     await deps.queue(queued);
     run.queued.push(queued);
+    if (WORDS.includes(action)) (run.wrote ||= []).push({ action, status: 'queued', id: queued.id });
     deps.record({ ...base, action, outcome: 'queued', id: queued.id, reason: verdict.reason });
     return { ok: true, status: 'queued', id: queued.id, reason: verdict.reason };
   } catch (e) {
@@ -177,13 +186,14 @@ async function handle(run, req, deps) {
 
 /**
  * Opens the docket-act socket of one run. target: the pinned target. readOnly: the run may only read.
- * Resolves to { socket, env (for the run: where to connect and its key), target, queued (items it queued), close() }.
+ * Resolves to { socket, env (for the run: where to connect and its key), target, queued (items it queued),
+ * wrote (the comments, line comments and replies it sent or queued: [{ action, status: 'sent' | 'queued', url | id }]), close() }.
  */
 function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
   const id = crypto.randomBytes(8).toString('hex');
   const secret = crypto.randomBytes(24).toString('hex');
   const socket = socketPath(id);
-  const run = { id, target: { ...target }, readOnly, key, log, sent: 0, queued: [], headSha: null };
+  const run = { id, target: { ...target }, readOnly, key, log, sent: 0, queued: [], wrote: [], headSha: null };
   const pipe = socket.startsWith(PIPE_PREFIX);
   if (!pipe) {
     fs.mkdirSync(path.dirname(socket), { recursive: true, mode: 0o700 });
@@ -224,6 +234,7 @@ function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
         socket,
         env: { DOCKET_ACT_SOCKET: socket, DOCKET_ACT_KEY: secret },
         queued: run.queued,
+        wrote: run.wrote,
         target: run.target,
         close: () => new Promise((done) => {
           server.close(() => done());
@@ -233,6 +244,28 @@ function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
       });
     });
   });
+}
+
+// The requirements flow's merge, done by the server once the flow's checks and gate passed (flow.js): the same rule
+// as a run's docket-act merge, on exactly the head sha that was checked. deps: { hosting, mergeOpen(target), record }.
+// Resolves to { ok, url } or { ok: false, error }
+async function mergeChecked(target, sha, deps) {
+  const t = { ...target, headSha: sha };
+  const base = { run: 'flow', repo: t.repo, number: t.number, action: 'merge', mine: t.mine };
+  const verdict = decide('merge', { mine: t.mine, flow: Boolean(t.flow), mergeOpen: Boolean(await deps.mergeOpen(t)) });
+  if (verdict.do !== 'send') {
+    deps.record({ ...base, outcome: 'refused', reason: verdict.reason });
+    return { ok: false, error: verdict.reason };
+  }
+  try {
+    const url = await deps.hosting.merge(t, { sha });
+    deps.record({ ...base, outcome: 'sent', url });
+    return { ok: true, url };
+  } catch (e) {
+    const error = String(e.message || e).trim().split('\n').pop().slice(0, 500);
+    deps.record({ ...base, outcome: 'failed', reason: error });
+    return { ok: false, error };
+  }
 }
 
 // The docket-act command for runs: a small script in a folder only the server writes, put first on the run's PATH.
@@ -257,4 +290,4 @@ function writeShim(dir) {
   return dir;
 }
 
-module.exports = { SOCKET_DIR, PIPE_PREFIX, socketPath, READS, WRITES, ACTIONS, MAX_BODY, decide, offTarget, preparePush, sendPush, sendItem, holdRef, handle, openRun, writeShim };
+module.exports = { SOCKET_DIR, PIPE_PREFIX, socketPath, READS, WRITES, WORDS, ACTIONS, MAX_BODY, decide, mergeChecked, offTarget, preparePush, sendPush, sendItem, holdRef, handle, openRun, writeShim };

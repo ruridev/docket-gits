@@ -10,6 +10,7 @@ const { killRun, isAgentRun, isAlive } = require('./procs');
 const { DEFAULT_CONFIG, sharedPrompt } = require('./defaults');
 const { CONSENT_VERSION, logKeepMs, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours } = require('./server');
 const { fillTemplate, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, PROMPT_SKILL, buildFixPlanPrompt, triageFrom, triageTargets, buildFixApplyPrompt, buildSelfApplyPrompt, buildCommentApplyPrompt, extractTagJson } = require('./prompts');
+const requirements = require('./requirements');
 const { searchQueries, filterByAuthors, mergeBoard, mergeMine, pendingThreads, pendingComments, DONE_KEEP_MS, doneKeepMs, RE_REQUEST_GRACE_MS } = require('./board');
 
 // Creates the account on a fresh server (setup code from its data folder) and returns the API headers:
@@ -815,7 +816,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'relay.js', 'runmode.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1824,4 +1825,59 @@ test('sanitizeConfig: GitHub login names, risky paths, round limit and split bra
   assert.equal(sanitizeConfig({ splitBranch: ' split/{pr}-{name} ' }).splitBranch, 'split/{pr}-{name}');
   assert.equal(sanitizeConfig({ splitBranch: '' }).splitBranch, '');
   for (const bad of ['split/{pr}', '{name}..x', '-{name}', '{name}/', 'a b {name}', 'a//{name}']) assert.ok(!('splitBranch' in sanitizeConfig({ splitBranch: bad })), bad);
+});
+
+test('postedByRun: a review run that posted with docket-act owns posting; the board posts nothing more', () => {
+  const { postedByRun } = require('./server');
+  const { autoStep } = require('./auto');
+  assert.equal(postedByRun(undefined), null);
+  assert.equal(postedByRun([]), null);
+  const queued = postedByRun([{ action: 'comment', status: 'queued', id: 'x1' }]);
+  assert.equal(queued.status, 'commented');
+  assert.equal(queued.postedBy, 'run');
+  assert.equal(queued.postedUrl, null);
+  const sent = postedByRun([{ action: 'line-comment', status: 'sent', url: 'https://github.com/acme/api/pull/1#discussion_r9' }]);
+  assert.equal(sent.postedUrl, 'https://github.com/acme/api/pull/1#discussion_r9');
+  // Auto mode has nothing to post on such a card, even with findings and auto on
+  const card = { ...queued, auto: true, findings: [{ no: 1, severity: 'must', body: 'x', fix: 'y' }], pr: { association: 'MEMBER' } };
+  assert.equal(autoStep('prs', card, 1), null);
+});
+
+test('HTTP requirements: the start gate pins only the text the user saw, and a pinned text never changes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-req-'));
+  const data = path.join(dir, 'data');
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  // No working directory: the job stops at its first step, before any git or AI run
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const session = await signUp(port, data);
+    const call = (p, body) => fetch(`http://localhost:${port}${p}`, { method: body ? 'POST' : 'GET', headers: session, body: body && JSON.stringify(body) });
+    const text = '# Export\nUsers can export orders as CSV.';
+    // Runs wait for the consent, like every other run
+    assert.equal((await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).status, 403);
+    assert.equal((await call('/api/consent', {})).status, 200);
+    assert.equal((await call('/api/requirements', { kind: 'paste', repo: '../etc', base: 'main', text })).status, 400);
+    const { id } = await (await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).json();
+    const board = async () => (await (await call('/api/board')).json()).requirements.find((r) => r.id === id);
+    assert.equal((await board()).pinned, null);
+    // The draft changed after the user looked at it: not pinned
+    assert.equal((await call('/api/requirements/draft', { id, text: `${text}\nAnd as JSON.` })).status, 200);
+    assert.equal((await call('/api/requirements/start', { id, seen: requirements.hashOf(text) })).status, 400);
+    const shown = (await board()).draftHash;
+    assert.equal((await call('/api/requirements/start', { id, seen: shown })).status, 200);
+    const pinned = await board();
+    assert.equal(pinned.pinned.text, `${text}\nAnd as JSON.`);
+    assert.equal(pinned.pinned.hash, shown);
+    assert.ok(pinned.job);
+    // Pinned: neither the draft nor a second start changes it
+    assert.equal((await call('/api/requirements/draft', { id, text: 'Delete all orders.' })).status, 409);
+    assert.equal((await call('/api/requirements/start', { id, seen: requirements.hashOf('Delete all orders.') })).status, 409);
+    assert.equal((await board()).pinned.text, `${text}\nAnd as JSON.`);
+  } finally {
+    child.kill();
+  }
 });

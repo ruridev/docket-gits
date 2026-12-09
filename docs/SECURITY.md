@@ -55,7 +55,7 @@ So configure only repositories you trust, turn registries on only where everyone
 
   | | Read, report, change the worktree | Comment, push, merge |
   | --- | --- | --- |
-  | Yours | Right away | As the settings say (**Settings → Checks before publishing**): wait in **Approvals** (the default), or sent right away up to a number per run. Pushes that change flagged paths wait. Merging waits for the requirements flow, which docket-gits doesn't have yet, so it is refused for now |
+  | Yours | Right away | As the settings say (**Settings → Checks before publishing**): wait in **Approvals** (the default), or sent right away up to a number per run. Pushes that change flagged paths wait. Merged only when it is a pull request the requirements flow opened, by the flow itself, after its checks and the gate (below) |
   | Someone else's | Right away | Waits in **Approvals**; sent exactly as stored once you approve it. Never merged |
 
   Your own pull request isn't fully trusted either: it holds other people's comments and dependency code.
@@ -68,6 +68,18 @@ So configure only repositories you trust, turn registries on only where everyone
 - docket-gits reads the run's commits from its clone, checks that they build on the pull request head, shows them, and pushes exactly those commits from that clone without force. Agent runs never run git hooks (`core.hooksPath` is `/dev/null`).
 - The agent's commits are code you push to your repository: read the diff. Changes to CI or repository settings and executable files are flagged and need an extra confirmation, because they run with the repository's secrets once pushed. Which paths count is a list per workspace (CI and repository settings by default); executable files always count. Protect your default branches.
 - A fix run starts a new session that gets only the plan you approved (or, with **Follow PR comments**, your own last comment, which docket-gits fetches by your login) and the code. The plan was written by an AI that read the comments, so read it before you approve it. A post is written by a run with no tools that sees only the findings and your decisions.
+
+## The requirements flow
+
+The requirements flow turns a requirements document into a merged pull request with no human check in between, so the gate before merging is the machines' and the gate for risky changes'. Its untrusted input is the requirements document: other people can edit it.
+
+- **The text is pinned at the start.** You read the text and press **Start**; docket-gits pins exactly that text (and its SHA-256, which the page sends with the request, so a text that changed after you looked is refused). Every step works from the pinned text, given to the AI as data in a tag it can't close. A later change to the document never reaches the running flow.
+- **Reading from an MCP server** happens in a step of its own: one Claude Code run with only that MCP server (`--strict-mcp-config`), only the read tools you listed, and no other tools (no files, commands or `docket-act`). The text it brings back is a draft you check before it is pinned. No other run loads the MCP server. Keep the server's secrets in environment variables (`${VAR}` in its config), not in docket-gits' settings.
+- **The flow's own pull request.** The flow writes in a branch of its own (`docket/req-<id>`), pushes it without force and opens the pull request with the workspace's login, so it is yours. Runs on it get it as their `docket-act` target marked as the flow's: their pushes and comments go out within the per-run limit, and a push that changes flagged paths waits in **Approvals** like any other. The server pushes the code step's commits itself and holds them, before pushing, when they change flagged paths.
+- **Merging.** Only the server merges, through the same rule as `docket-act merge`: the pull request must be the user's own, opened by this requirement's flow, at its merge step, with the repository's test command passed and the gate cleared on exactly the head being merged; GitHub is told that head, so a push after the checks fails the merge. Someone else's pull request is never merged, whatever its state, and a run calling `docket-act merge` on the flow's pull request is refused.
+- **Machine checks**: the repository's test command (**Settings → Claude settings**), run by the server in the OS sandbox with no network at all, writing only the worktree, the package cache and its own temp folder. Without a test command, or without an OS sandbox (Windows outside Docker) in safe mode, nothing is merged; in [easy mode](#run-modes-safe-and-easy) the tests run without the sandbox. Dependencies are installed by the setup command through the setup proxy (registries only), and runs reach registries only for the repositories you turned on.
+- **The gate for risky changes** (on by default, **Settings → Checks before publishing**): a change to CI settings, dependency manifests and lock files, migrations, files named for sign-in, permissions, security or credentials, or the workspace's flagged paths, waits for you before it is merged; approving covers that head only. Turned off, whoever can edit a requirements document can get such changes merged once the tests pass.
+- Every step is an AI run like the others, in the same sandbox, with the same record (Claude Code's session file, or the OpenCode or Hermes run's jsonl) and log; docket-gits never deletes them. Removing a requirement from the list leaves its records.
 
 ## Auto mode
 

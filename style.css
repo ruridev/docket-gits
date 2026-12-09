@@ -221,6 +221,9 @@
   .pending-item .pending-body { white-space: pre-wrap; word-break: break-word; background: var(--lane); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; font: inherit; }
   .pending-item .pending-actions { display: flex; gap: 8px; margin-top: 10px; }
   .pending-acts { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .pending-item .req-del { margin-left: auto; }
+  .req-draft, .req-new textarea { width: 100%; box-sizing: border-box; font: inherit; }
+  .req-new .form-row input:not([type=file]), .req-new .form-row select { min-width: 16em; }
   .pending-acts td { padding: 4px 8px 4px 0; border-top: 1px solid var(--border); vertical-align: top; }
   .tip summary { cursor: pointer; font-weight: 600; }
   /* Tip illustrations. Drawn by passing fake data to the real render functions (not interactive) */
