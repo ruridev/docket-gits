@@ -129,12 +129,16 @@ function userSkill(prompt, skillsDirs = []) {
  * override: { base, model } kept from older settings: a model server on this PC as the only provider.
  */
 function runConfig({ spec, skillPaths = [], mcp = {}, model = null, override = null }) {
-  const off = Object.fromEntries(Object.entries(mcp || {}).filter(([, v]) => v && typeof v === 'object').map(([name, v]) => [name, {
-    type: v.type === 'remote' ? 'remote' : 'local', ...(v.type === 'remote' ? { url: String(v.url || 'http://127.0.0.1') } : { command: Array.isArray(v.command) ? v.command : ['true'] }), enabled: false }]));
+  // The user's MCP servers, each turned off, in the shape their config uses (mcp.servers in newer versions, which
+  // also read the older shape)
+  const { servers = {}, nested = false } = mcp || {};
+  const off = Object.fromEntries(Object.entries(servers).filter(([, v]) => v && typeof v === 'object').map(([name, v]) => [name, {
+    type: v.type === 'remote' ? 'remote' : 'local', ...(v.type === 'remote' ? { url: String(v.url || 'http://127.0.0.1') } : { command: Array.isArray(v.command) ? v.command : ['true'] }),
+    ...(nested ? { disabled: true } : { enabled: false }) }]));
   return {
     autoupdate: false, share: 'disabled',
     skills: { paths: skillPaths },
-    ...(Object.keys(off).length && { mcp: off }),
+    ...(Object.keys(off).length && { mcp: nested ? { servers: off } : off }),
     ...(override && {
       enabled_providers: ['docket'], small_model: `docket/${override.model}`,
       provider: { docket: { npm: '@ai-sdk/openai-compatible', name: 'Model server', options: { baseURL: `${override.base}/v1` }, models: { [override.model]: { tool_call: true } } } },
@@ -164,6 +168,29 @@ function linkAuth(from, to) {
   }
 }
 
+// The arguments of `opencode run` for what this version offers (opencode-user.js parseRunHelp): its own server where
+// it has a background service, the skill by --command, a title so no second model call names the session
+function runArgs(caps, { kind, skill = null, auto = false, files = [], request }) {
+  return ['run', ...(caps.standalone ? ['--standalone'] : []), '--format', 'json', ...(caps.title ? ['--title', `docket-gits ${kind}`] : []),
+    ...(skill ? ['--command', skill] : []), ...(auto && caps.auto ? ['--auto'] : []), ...files, '--', request];
+}
+
+// A skill's text as --command puts it in the message: its body, and the folder its relative paths start from
+function skillText(dir) {
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+  } catch {}
+  return `${text}\n\nBase directory for this skill: ${dir.replaceAll('\\', '/')}`;
+}
+
+// The plugin files of the user's OpenCode config folder (and the packages installed there): hidden from runs, so the
+// user's plugins don't start in them, whatever the version
+function userPlugins(env = process.env, home = os.homedir()) {
+  const dir = user.configDir(env, home);
+  return ['plugin', 'plugins', 'node_modules'].map((n) => path.join(dir, n));
+}
+
 /**
  * One OpenCode run, with the user's OpenCode. opencode: the workspace's settings { bin, baseUrl, model (the override
  * kept from older settings), runs }. stepModel: a step's own model (provider/model of the user's config). kind:
@@ -182,6 +209,10 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   if (!u.bin) return Promise.resolve({ ok: false, error: `OpenCode was not found (${String(opencode.bin || 'opencode on PATH')}). Install it, or set its path in Settings → This workspace.` });
   const net = user.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings, stepModel, env: userEnv });
   if (net.problem) return Promise.resolve({ ok: false, error: net.problem });
+  // What this version of opencode run offers (opencode-user.js capabilities): a missing need is refused, said so
+  return user.capabilities(u.bin).then((c) => (c.problem ? { ok: false, error: c.problem } : runWith(c.caps)));
+
+  function runWith(caps) {
   const spec = KINDS[kind] || KINDS.read;
   const run = path.join(os.tmpdir(), `docket-gits-opencode-${crypto.randomBytes(6).toString('hex')}`);
   const home = path.join(run, 'home');
@@ -193,23 +224,29 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   const called = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
   const skill = own.includes(called) ? { name: called } : userSkill(prompt, userDirs);
   linkAuth(user.authFile(userEnv, userHome), path.join(dirs.data, 'opencode', 'auth.json'));
-  // What OpenCode is asked, as sent (also the record's prompt); the skill's name goes to --command, the rest is its request
+  // What OpenCode is asked, as sent (also the record's prompt); the skill's name goes to --command, the rest is its
+  // request. An OpenCode without --command gets the skill's text in the message instead, as --command would put it
   const sent = `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`;
   let request = skill ? sent.replace(/^\/[\w.:-]+[ \t]*\n?/, '') : sent;
+  if (skill && !caps.command) request = `${skillText(skill.dir || path.join(dirs.skills, skill.name))}\n\n${request}`;
   const files = [];
   if (Buffer.byteLength(request) > ARG_MAX) {
+    if (!caps.file) {
+      fs.rmSync(run, { recursive: true, force: true });
+      return Promise.resolve({ ok: false, error: 'This request is too long for one argument, and this OpenCode lacks `opencode run --file`. Update OpenCode to a version that has it.' });
+    }
     const query = path.join(run, 'request.md');
     fs.writeFileSync(query, request, { mode: 0o600 });
     files.push('--file', query);
     request = 'The request is in the attached file request.md.';
   }
-  const args = ['run', '--format', 'json', '--title', `docket-gits ${kind}`, ...(skill ? ['--command', skill.name] : []), ...(spec.auto ? ['--auto'] : []), ...files, '--', request];
+  const args = runArgs(caps, { kind, skill: skill && caps.command ? skill.name : null, auto: spec.auto, files, request });
   const bin = u.bin;
   const [cmd0, args0] = bin.endsWith('.js') ? [process.execPath, [bin, ...args]] : [bin, args];
   const cwd = ws?.cwd || dirs.work;
   const writesWorktree = Boolean(ws?.gitDir) && (kind === 'apply' || tests);
   const config = runConfig({
-    spec, mcp: u.config.mcp,
+    spec, mcp: user.mcpServers(u.config),
     // OpenCode reads its own config folder's skills by itself; the other folders are given
     skillPaths: [...new Set([...userDirs.filter((d) => d !== path.join(user.configDir(userEnv, userHome), 'skills')), dirs.skills])],
     model: net.override ? net.model : stepModel ? net.model : null,
@@ -226,7 +263,11 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
     OPENCODE_DB: path.join(dirs.data, 'opencode', 'opencode.db'),
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
     OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
-    OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
+    // The names of these switches differ between OpenCode versions; each version reads the ones it knows
+    OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1', OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
+    // The user's plugins are off in runs: external ones by this switch where OpenCode has it, the plugin files of the
+    // config folder hidden by the sandbox (userPlugins)
+    OPENCODE_PURE: '1',
     ...gitEnv,
   };
   return new Promise((resolve) => {
@@ -266,7 +307,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
       fs.rmSync(run, { recursive: true, force: true });
       resolve(res);
     };
-    const start = async () => {
+    const launch = async () => {
       // The providers off this PC: only through the run's own allow-list proxy (in easy mode nothing is fenced anyway)
       if (fence && net.remote.length) {
         proxy = await startHostProxy(net.remote, { log: note });
@@ -274,7 +315,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
       }
       const [cmd, cmdArgs] = !fence ? [cmd0, args0] : jail.wrap(cmd0, args0, {
-        denyRead: [...deniedPaths(appData), ...hiddenUserOpenCode(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
+        denyRead: [...deniedPaths(appData), ...hiddenUserOpenCode(userEnv, userHome), ...userPlugins(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
         allowWrite: [dirs.home, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
         denyWrite: [dirs.skills, ...(writesWorktree ? commitDenies(ws) : [])],
         ports: [...net.local, ...(proxy ? [proxy.port] : [])],
@@ -301,8 +342,9 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         finish({ ok: true, result: text, structured: schema ? jsonIn(text, Object.keys(schema.properties || {})) : null, error: null });
       });
     };
-    start().catch((e) => finish({ ok: false, error: `OpenCode could not start: ${e.message}` }));
+    launch().catch((e) => finish({ ok: false, error: `OpenCode could not start: ${e.message}` }));
   });
+  }
 }
 
-module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, repoConfig, eventsResult, runConfig, runOpenCode };
+module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, userPlugins, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode };

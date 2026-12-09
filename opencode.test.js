@@ -77,11 +77,13 @@ test('logLines: an OpenCode run shows one line per message and one per tool call
 });
 
 test('runConfig: added over the user\'s config: the kind\'s turns and permissions, the skill folders, MCP servers off; no provider of its own', () => {
-  const cfg = runConfig({ spec: KINDS.read, skillPaths: ['/s/a', '/s/b'], mcp: { tracker: { type: 'remote', url: 'https://mcp.example.com', headers: { Authorization: 'x' } }, fs: { type: 'local', command: ['fs-mcp'] } } });
+  const cfg = runConfig({ spec: KINDS.read, skillPaths: ['/s/a', '/s/b'], mcp: { servers: { tracker: { type: 'remote', url: 'https://mcp.example.com', headers: { Authorization: 'x' } }, fs: { type: 'local', command: ['fs-mcp'] } } } });
   assert.equal(cfg.share, 'disabled');
   assert.equal(cfg.autoupdate, false);
   assert.deepEqual(cfg.skills, { paths: ['/s/a', '/s/b'] });
   assert.deepEqual(cfg.mcp, { tracker: { type: 'remote', url: 'https://mcp.example.com', enabled: false }, fs: { type: 'local', command: ['fs-mcp'], enabled: false } });
+  // A config in the newer shape (mcp.servers) gets its servers turned off in that shape
+  assert.deepEqual(runConfig({ spec: KINDS.read, mcp: { servers: { fs: { type: 'local', command: ['fs-mcp'] } }, nested: true } }).mcp, { servers: { fs: { type: 'local', command: ['fs-mcp'], disabled: true } } });
   assert.equal(cfg.agent.build.steps, 40);
   assert.equal(cfg.model, undefined);
   assert.equal(cfg.provider, undefined);
@@ -118,6 +120,42 @@ test('runOpenCode: without an OS sandbox OpenCode is not run at all', { skip: ja
   assert.match(res.error, /only inside an OS sandbox/);
 });
 
+// What `opencode run --help` says in an older version (1.19.6: --command, no background service) and a newer one
+// (2.5.1: a background service, --standalone, no --command), as fakes answer it
+const HELP_OLD = `opencode run [message..]
+
+run opencode with a message
+
+Positionals:
+  message  message to send                                    [array] [default: []]
+
+Options:
+      --command   the command to run, use message for args             [string]
+  -c, --continue  continue the last session                           [boolean]
+  -m, --model     model to use in the format of provider/model         [string]
+      --format    format: default (formatted) or json (raw JSON events)
+                                  [string] [choices: "default", "json"] [default: "default"]
+  -f, --file      file(s) to attach to message                          [array]
+      --title     title for the session                                 [string]
+      --auto      auto-approve permissions                            [boolean]`;
+const HELP_NEW = `USAGE
+  opencode run [flags] [<message...>]
+
+FLAGS
+  --model, -m string        Model to use in the format provider/model#variant
+  --format choice           Output format (choices: default, json)
+  --file, -f string         File to attach to the message
+  --title string            Session title
+  --auto                    Auto-approve permissions that are not explicitly denied
+
+GLOBAL FLAGS
+  --standalone              Run with a private server instead of the background service
+  --server string           Connect to a server URL instead of the background service`;
+// The start of a fake opencode: answers --version and run --help like the version given
+const fakeHead = (help = HELP_OLD, version = '1.19.6') => `if (process.argv[2] === '--version') { console.log(${JSON.stringify(version)}); process.exit(0); }
+if (process.argv.includes('--help')) { console.log(${JSON.stringify(help)}); process.exit(0); }
+`;
+
 // A user who already uses OpenCode: their config (one provider), skills, credentials and sessions, in a home of
 // their own; their env holds a key too, and a token runs must not get
 const SECRET_AUTH = 'sk-auth-SECRET-0001';
@@ -129,6 +167,8 @@ function fakeUser(dir, config) {
   for (const d of [path.join(cfgDir, 'skills', 'oc-skill'), path.join(home, '.agents', 'skills', 'agents-skill'), path.join(home, '.claude', 'skills', 'sec'), data]) fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(cfgDir, 'opencode.jsonc'), `// mine\n${JSON.stringify(config, null, 2)}\n`);
   fs.writeFileSync(path.join(cfgDir, 'skills', 'oc-skill', 'SKILL.md'), '---\nname: oc-skill\n---\nMine.\n');
+  fs.mkdirSync(path.join(cfgDir, 'plugin'));
+  fs.writeFileSync(path.join(cfgDir, 'plugin', 'mine.js'), 'export default {}\n');
   fs.writeFileSync(path.join(home, '.agents', 'skills', 'agents-skill', 'SKILL.md'), '---\nname: agents-skill\n---\nMine.\n');
   fs.writeFileSync(path.join(home, '.claude', 'skills', 'sec', 'SKILL.md'), '---\nname: sec\n---\nCheck.\n');
   fs.writeFileSync(path.join(data, 'auth.json'), JSON.stringify({ anthropic: { type: 'api', key: SECRET_AUTH } }));
@@ -138,9 +178,9 @@ function fakeUser(dir, config) {
 }
 
 // A stand-in for opencode: reports what it sees (never a key itself: only whether it could read it) and answers with JSON
-function fakeBin(dir, { auth, userDb, records, plugin, projectConfig } = {}) {
+function fakeBin(dir, { userDb, records, plugin, projectConfig, help, version } = {}) {
   const bin = path.join(dir, 'fake-opencode.js');
-  fs.writeFileSync(bin, `const fs = require('fs'); const path = require('path'); const net = require('net');
+  fs.writeFileSync(bin, `${fakeHead(help, version)}const fs = require('fs'); const path = require('path'); const net = require('net');
 const env = process.env; const cfg = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
 const readable = (p) => { try { fs.readFileSync(p); return true; } catch { try { return fs.readdirSync(p).length > 0; } catch { return false; } } };
 const writable = (p) => { try { fs.appendFileSync(p, ''); return true; } catch { return false; } };
@@ -162,6 +202,7 @@ const proxyAsk = (host) => new Promise((resolve) => {
     userDb: readable(${JSON.stringify(userDb || '')}), records: readable(${JSON.stringify(records || '')}),
     plugin: readable(${JSON.stringify(plugin || '')}), projectConfig: readable(${JSON.stringify(projectConfig || '')}),
     skillsSeen: [...new Set(skillsSeen)].sort(), ownWritable: own ? writable(own) : null,
+    userPlugin: readable(path.join(env.XDG_CONFIG_HOME, 'opencode', 'plugin', 'mine.js')),
     proxy: Boolean(env.HTTPS_PROXY), refused: await proxyAsk('evil.example.com:443') };
   console.log(JSON.stringify({ type: 'step_start', part: { type: 'step-start' } }));
   console.log(JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } } }));
@@ -220,7 +261,9 @@ test('runOpenCode: the user\'s OpenCode as it is: their config and credentials r
   // Their model as configured (docket-gits adds none); their MCP servers off
   assert.equal(seen.config.model, undefined);
   assert.equal(seen.config.mcp.tracker.enabled, false);
-  assert.deepEqual(seen.flags, ['OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_EXTERNAL_SKILLS', 'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_MODELS_FETCH', 'OPENCODE_DISABLE_PROJECT_CONFIG']);
+  assert.deepEqual(seen.flags, ['OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS', 'OPENCODE_DISABLE_EXTERNAL_SKILLS', 'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_MODELS_FETCH', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_PURE']);
+  // The user's plugins don't start: their plugin files are hidden from the run
+  assert.equal(seen.userPlugin, false);
   // Their OpenCode, ~/.agents and Claude Code skills, and docket-gits' own (read-only)
   for (const n of ['oc-skill', 'agents-skill', 'sec', 'docket-gits-review']) assert.ok(seen.skillsSeen.includes(n), n);
   assert.ok(seen.config.skills.paths.includes(path.join(u.home, 'more-skills')));
@@ -269,6 +312,35 @@ test('runOpenCode: in easy mode the same setup is used, without the sandbox (and
   assert.equal(JSON.parse(fs.readFileSync(path.join(u.data, 'auth.json'), 'utf8')).anthropic.key, SECRET_AUTH);
 });
 
+test('runOpenCode: a newer OpenCode (a background service, no --command) runs on its own server, with the skill\'s text in the message', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, { ...CLOUD, mcp: { servers: { tracker: { type: 'remote', url: 'https://mcp.example.com' } } } });
+  const bin = fakeBin(dir, { help: HELP_NEW, version: '2.5.1' });
+  const res = await runOpenCode({ opencode: { bin, runs: path.join(dir, 'records') }, kind: 'read', prompt: '/sec look at #3', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false,
+    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDirs: [u.claudeSkills], dataDir: path.join(dir, 'data') });
+  assert.equal(res.ok, true, res.error);
+  const { args, config } = res.structured;
+  assert.deepEqual(args.slice(0, 6), ['run', '--standalone', '--format', 'json', '--title', 'docket-gits read']);
+  assert.ok(!args.includes('--command'));
+  assert.ok(args.includes('--auto'));
+  assert.match(args.at(-1), /^Check\.\n\nBase directory for this skill: .*\/sec\n\nlook at #3\n/);
+  assert.deepEqual(config.mcp, { servers: { tracker: { type: 'remote', url: 'https://mcp.example.com', disabled: true } } });
+});
+
+test('runOpenCode: an OpenCode that lacks what docket-gits needs is refused with what to do', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, CLOUD);
+  let n = 0;
+  const binFor = (help) => {
+    const at = path.join(dir, `v${n++}`);
+    fs.mkdirSync(at);
+    return fakeBin(at, { help, version: '0.9.0' });
+  };
+  const run = (help) => runOpenCode({ opencode: { bin: binFor(help), runs: path.join(dir, 'records') }, prompt: 'hi', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false, dataDir: path.join(dir, 'data') });
+  assert.match((await run('Options:\n  --title  title\n  --auto')).error, /OpenCode 0\.9\.0 lacks `opencode run --format json`.*Update OpenCode/);
+  assert.match((await run(HELP_NEW.replace(/--standalone.*\n/, ''))).error, /background service.*lacks `opencode run --standalone`/);
+});
+
 test('runOpenCode: a provider whose hosts can\'t be told is refused before anything starts', async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const u = fakeUser(dir, { model: 'mystery/m1' });
@@ -289,7 +361,7 @@ test('runOpenCode: no opencode, no run', async (t) => {
 test('runOpenCode: the override kept from older settings runs, in easy mode without the sandbox', async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const bin = path.join(dir, 'fake-opencode.js');
-  fs.writeFileSync(bin, 'console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n');
+  fs.writeFileSync(bin, `${fakeHead()}console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n`);
   const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, dataDir: path.join(dir, 'data'), fence: false, userEnv: {}, userHome: dir });
   assert.equal(res.ok, false);
   assert.equal(res.error, 'Cannot connect to API');
@@ -298,7 +370,7 @@ test('runOpenCode: the override kept from older settings runs, in easy mode with
 test('runOpenCode: a run that can\'t reach the model server fails with OpenCode\'s message, even when it exits 0', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const bin = path.join(dir, 'fake-opencode.js');
-  fs.writeFileSync(bin, 'console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n');
+  fs.writeFileSync(bin, `${fakeHead()}console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n`);
   const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, dataDir: path.join(dir, 'data'), userEnv: {}, userHome: dir });
   assert.equal(res.ok, false);
   assert.equal(res.error, 'Cannot connect to API');
