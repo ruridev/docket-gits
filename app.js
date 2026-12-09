@@ -446,6 +446,13 @@ function fmtTokens(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 }
 
+// Why a card's run waits for a local-model run on this PC (server localWaits): '' when it doesn't
+function waitNote(key) {
+  const w = board.waits?.[key];
+  if (!w) return '';
+  return `<div class="muted wait-note">${esc(waitText(w))}</div>`;
+}
+
 function cardHtml(e) {
   const mapping = board.config.repos[e.pr.repo] || {};
   let action = '';
@@ -468,6 +475,7 @@ function cardHtml(e) {
     action = `${e.postedUrl ? `<a href="${esc(safeUrl(e.postedUrl))}" target="docket-viewer">${tr('postedReview')}</a>` : waiting ? `<a href="#pending">${tr('postedByRun')}</a>` : `<span class="muted">${e.skipped ? tr('skipped') : tr('posted')}</span>`}<button data-dismiss="${esc(e.key)}" title="${esc(tr('dismiss.title'))}">×</button>`;
   }
 
+  action += waitNote(e.key);
   const clickable = e.status === 'reviewed';
   // Can be moved by hand to any lane. Not moved while posting (see the drop handler for behavior)
   const draggable = e.status !== 'posting';
@@ -502,6 +510,7 @@ function mineCardHtml(e) {
   } else if (e.status === 'publishing') {
     action = `<span class="muted"><span class="spin"></span> ${tr('pub.running')}</span>`;
   }
+  action += waitNote(e.key);
   const clickable = e.status === 'planned';
   // Can be moved by hand to any lane. Not moved while running (see the drop handler for behavior)
   const draggable = !['queued', 'running', 'applying', 'publishing'].includes(e.status);
@@ -1403,8 +1412,8 @@ async function openSettings() {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
-    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
-    'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
+    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
+    'agent-run': ['maxConcurrent', 'localMax', 'localMinFreeGB', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
     'agent-prompts': ['steps', 'stepsLegacy'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
@@ -1538,6 +1547,9 @@ async function openSettings() {
         <div class="settings-pane" data-pane-body="agent-run">
           <h3>${tr('agent.run')}</h3>
           <div class="form-row"><label>${tr('s.concurrent')}${allWs}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
+          <div class="form-row"><label>${tr('s.localMax')}${allWs}</label><input data-cfg="localMax" type="number" min="1" max="32" value="${esc(cfg.localMax ?? 1)}"></div>
+          <div class="form-row"><label>${tr('s.localMinFree')}${allWs}</label><input data-cfg="localMinFreeGB" type="number" min="0" step="0.5" value="${esc(cfg.localMinFreeGB ?? 2)}"></div>
+          <p class="muted">${tr('s.local.help')}</p>
           <div class="form-row"><label>${tr('s.runMaxTurns')}</label><input data-cfg="runMaxTurns" type="number" min="0" value="${esc(cfg.runMaxTurns ?? 200)}"></div>
           <div class="form-row"><label>${tr('s.runMaxMinutes')}</label><input data-cfg="runMaxMinutes" type="number" min="0" value="${esc(cfg.runMaxMinutes ?? 120)}"></div>
           <p class="muted">${tr('s.runLimits.help')}</p>
@@ -1644,7 +1656,7 @@ async function openSettings() {
 
   dlg.oninput = (ev) => {
     const t = ev.target;
-    if (FlowSettings.input(t, cfg)) redrawFlow();
+    if (FlowSettings.input(t, cfg, redrawFlow)) redrawFlow();
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
     if (t.matches('[data-agent-pick]')) {
@@ -1737,7 +1749,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns'];
+        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'localMax', 'localMinFreeGB'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;

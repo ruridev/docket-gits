@@ -155,6 +155,7 @@
   .actions:empty { display: none; }
   /* Skip always sits on its own line, so every review card has the same layout whatever the skill name length */
   .actions .skip-row { flex-basis: 100%; }
+  .actions .wait-note { flex-basis: 100%; }
   .card .actions button { font-size: 12px; padding: 2px 8px; }
   .actions .btns { display: flex; flex-wrap: wrap; gap: 6px; }
   .actions a[data-settings] { font-size: 12px; }

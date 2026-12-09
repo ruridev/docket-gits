@@ -56,11 +56,14 @@ const reqPrHtml = (repo, pr) => (pr.number == null ? `${esc(repo)} <code>${esc(p
 function reqChips(r, part = null) {
   const j = (part || (r.job ? reqCurrent(r) : null))?.job;
   const chip = (cls, text, title = '') => `<span class="chip${cls ? ` ${cls}` : ''}"${title ? ` title="${esc(title)}"` : ''}>${text}</span>`;
+  // Its run waits for a local-model run on this PC (localgate.js), and why
+  const wait = board.waits?.[`req:${r.id}`];
+  const waitChip = wait ? chip('hold', esc(waitText(wait))) : '';
   if (!j) {
     if (r.reading?.status === 'running') return chip('', `<span class="spin"></span> ${tr('req.reading')}`);
     if (r.reading?.status === 'failed') return chip('err', tr('rf.readFailedShort'));
     const c = r.check;
-    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}`);
+    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}`) + waitChip;
     if (c?.status === 'failed') return chip('err', tr('rf.checkFailed'));
     if (c?.status === 'done' && c.hash === r.draftHash) return c.questions.length ? chip('hold', tr('rf.questions', { n: c.questions.length })) : chip('ok', tr('rf.ready'));
     return chip('draft', tr('rf.draft'));
@@ -73,6 +76,7 @@ function reqChips(r, part = null) {
   // Together: through its checks, waiting for the other repositories before the merges
   else if (j.state === 'ready') out.push(chip('', tr('req.state.ready')));
   else if (j.merged) out.push(chip('merged', tr('rf.mergedChip')));
+  if (waitChip && !part) out.push(waitChip);
   if (j.round > 1 && j.state !== 'done') out.push(chip('', tr('req.round', { n: j.round })));
   if (j.warn && j.state !== 'done') out.push(chip('off', tr('req.warn')));
   if (!part && r.more?.length && r.job) {
@@ -409,6 +413,60 @@ const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], he
 const flowViewsOf = (cfg) => (Array.isArray(cfg.flowViews) ? cfg.flowViews : board.flow?.samples || []);
 const newFlowId = () => Math.random().toString(36).slice(2, 10);
 
+// Importing checks from another workspace: the list after adding the picked ones. A picked check with the name of one
+// here takes its place (the import box shows that and leaves it unpicked until the user picks it); past 50 checks the
+// rest are left out. Every imported check gets an id of this list's
+const sameCheck = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+function importViews(current, picked) {
+  const views = current.map((v) => ({ ...v }));
+  let added = 0;
+  let replaced = 0;
+  let dropped = 0;
+  for (const v of picked) {
+    const copy = { name: v.name, how: v.how, check: v.check, when: v.how === 'content' ? v.when || '' : '', required: v.required === true };
+    const i = views.findIndex((x) => sameCheck(x.name, v.name));
+    if (i >= 0) {
+      views[i] = { ...copy, id: views[i].id };
+      replaced++;
+    } else if (views.length < 50) {
+      views.push({ ...copy, id: newFlowId() });
+      added++;
+    } else dropped++;
+  }
+  return { views, added, replaced, dropped };
+}
+// The import box while open: { from: workspace id, here: this list when it opened, views: the other's checks (null
+// while loading), picks: [bool], error }
+let viewImport = null;
+const importSources = () => (board.workspaces || []).filter((w) => w.id !== board.workspace?.id);
+async function loadImport(from, here) {
+  viewImport = { from, here, views: null, picks: [], error: null };
+  try {
+    const { views } = await api(`/api/flow/views?from=${encodeURIComponent(from)}`);
+    if (viewImport?.from !== from) return;
+    viewImport.views = views;
+    viewImport.picks = views.map((v) => !here.some((h) => sameCheck(h.name, v.name)));
+  } catch (err) {
+    if (viewImport?.from === from) viewImport.error = err.message;
+  }
+}
+function importBox(here) {
+  const imp = viewImport;
+  const opt = (w) => `<option value="${esc(w.id)}" ${w.id === imp.from ? 'selected' : ''}>${esc(w.name)}</option>`;
+  const rows = (imp.views || []).map((v, i) => {
+    const same = here.some((h) => sameCheck(h.name, v.name));
+    return `<tr><td><input type="checkbox" data-fvi-pick data-fvi-i="${i}" ${imp.picks[i] ? 'checked' : ''} aria-label="${esc(v.name)}"></td><td>${esc(v.name)}</td><td>${tr(`rf.how.${v.how === 'section' ? 'section' : 'content'}`)}</td><td>${esc(v.check)}</td><td>${v.required ? tr('rf.required') : ''}</td><td>${same ? `<span class="chip hold">${tr('rf.s.importSame')}</span>` : ''}</td></tr>`;
+  }).join('');
+  const body = imp.error ? `<p class="muted">${esc(imp.error)}</p>`
+    : imp.views === null ? `<p class="muted"><span class="spin"></span></p>`
+    : imp.views.length ? `<table class="repos"><tbody>${rows}</tbody></table>` : `<p class="muted">${tr('rf.s.importNone')}</p>`;
+  return `<div class="finding check-edit view-import">
+    <div class="form-row"><label>${tr('rf.s.importFrom')}</label><select data-fvi-from>${importSources().map(opt).join('')}</select></div>
+    ${body}
+    <p class="muted">${tr('rf.s.importHelp')}</p>
+    <p><button data-fvi-add ${imp.views?.length && imp.picks.some(Boolean) ? '' : 'disabled'}>${tr('rf.s.importAdd')}</button> <button data-fvi-close>${tr('rf.s.importClose')}</button></p></div>`;
+}
+
 const FlowSettings = {
   html(cfg) {
     const views = flowViewsOf(cfg);
@@ -454,7 +512,8 @@ const FlowSettings = {
       <p class="muted">${tr('rf.s.checksHelp')}</p>
       ${Array.isArray(cfg.flowViews) ? '' : `<p class="muted">${tr('rf.s.samples')}</p>`}
       <table class="repos flow-views"><thead><tr><th>${tr('rf.s.viewName')}</th><th>${tr('rf.s.how')}</th><th>${tr('rf.s.check')}</th><th>${tr('rf.s.when')}</th><th>${tr('rf.required')}</th><th></th></tr></thead><tbody>${viewRows}</tbody></table>
-      <p><button data-fv-add ${views.length >= 50 ? 'disabled' : ''}>${tr('rf.s.addCheck')}</button> <button data-fv-samples ${Array.isArray(cfg.flowViews) ? '' : 'disabled'}>${tr('rf.s.useSamples')}</button></p>
+      <p><button data-fv-add ${views.length >= 50 ? 'disabled' : ''}>${tr('rf.s.addCheck')}</button> <button data-fv-samples ${Array.isArray(cfg.flowViews) ? '' : 'disabled'}>${tr('rf.s.useSamples')}</button> <button data-fv-import${!importSources().length ? ` disabled title="${esc(tr('rf.s.importNoOther'))}"` : viewImport ? ' disabled' : ''}>${tr('rf.s.import')}</button></p>
+      ${viewImport ? importBox(views) : ''}
       <h4>${tr('rf.s.waits')}</h4>
       <p class="muted">${tr('rf.s.waitsHelp')}</p>
       ${FLOW_HUMAN_STEPS.map((s) => `<div class="form-row"><label><input type="checkbox" data-fh="${s}" ${cfg.flowHuman?.[s] ? 'checked' : ''}> ${tr(`rf.s.wait.${s}`)}</label></div>`).join('')}
@@ -486,7 +545,15 @@ const FlowSettings = {
   },
 
   // An edit in the pane: true when it changes what the pane shows
-  input(t, cfg) {
+  input(t, cfg, redraw = () => {}) {
+    if (t.matches?.('[data-fvi-from]')) {
+      loadImport(t.value, flowViewsOf(cfg)).then(redraw);
+      return true;
+    }
+    if (t.matches?.('[data-fvi-pick]')) {
+      viewImport.picks[Number(t.dataset.fviI)] = t.checked;
+      return true;
+    }
     if (t.dataset.fv) {
       if (!Array.isArray(cfg.flowViews)) cfg.flowViews = structuredClone(flowViewsOf(cfg));
       const v = cfg.flowViews[Number(t.dataset.fvI)];
@@ -536,6 +603,24 @@ const FlowSettings = {
         if (j >= 0 && j < v.length) [v[i], v[j]] = [v[j], v[i]];
       } else if (t.matches('[data-fv-del]')) v.splice(i, 1);
       else v.push({ id: newFlowId(), name: tr('rf.s.newCheck'), how: 'content', check: '', when: '', required: false });
+      return true;
+    }
+    if (t.matches('[data-fv-import]')) {
+      const from = importSources()[0]?.id;
+      if (!from) return false;
+      await loadImport(from, flowViewsOf(cfg));
+      return true;
+    }
+    if (t.matches('[data-fvi-close]')) {
+      viewImport = null;
+      return true;
+    }
+    if (t.matches('[data-fvi-add]') && viewImport?.views) {
+      const picked = viewImport.views.filter((_, j) => viewImport.picks[j]);
+      const done = importViews(flowViewsOf(cfg), picked);
+      cfg.flowViews = done.views;
+      viewImport = null;
+      toast(tr('rf.s.imported', { added: done.added, replaced: done.replaced, dropped: done.dropped }), true);
       return true;
     }
     if (t.matches('[data-fv-samples]')) {

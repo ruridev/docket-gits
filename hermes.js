@@ -215,15 +215,6 @@ function copySkill(from, to) {
   });
 }
 
-// Hermes and OpenCode runs go one at a time on the PC: they share the model server with each other and with other
-// programs
-let chain = Promise.resolve();
-function oneAtATime(fn) {
-  const next = chain.then(fn, fn);
-  chain = next.catch(() => {});
-  return next;
-}
-
 /**
  * One Hermes run. hermes: the workspace's settings { bin, baseUrl, model, effort }. kind: compose / read / apply.
  * ws: the run's worktree ({ cwd, gitDir, adminDir }, or { cwd } for a folder without code); tests: a read run that may
@@ -231,12 +222,9 @@ function oneAtATime(fn) {
  * skillsDir: the user's Hermes skills folder, where a skill the prompt calls is found. logBase: <base>.out / .err get the output.
  * meta: what the run is (kind, repository, pull request, ...), the first line of its record.
  * fence: false runs it without the sandbox (easy mode, runmode.js). onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
+ * How many Hermes and OpenCode runs go at once on the PC, and when, is the server's (localgate.js).
  */
-function runHermes(opts) {
-  return oneAtATime(() => runOnce(opts));
-}
-
-function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
+function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
   if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run. On Windows, run docket-gits in Docker.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
@@ -325,4 +313,4 @@ function runOnce({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema
   });
 }
 
-module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, recordsDir, openRecord, streamResult, listSkills, skillOf, copySkill, oneAtATime, userHermes, runHermes };
+module.exports = { EFFORTS, KINDS, localBase, portOf, listModels, jsonIn, hermesHome, recordsDir, openRecord, streamResult, listSkills, skillOf, copySkill, userHermes, runHermes };

@@ -43,6 +43,10 @@ const DEFAULT_CONFIG = {
   reviewLimit: 100,
   mineLimit: 100,
   maxConcurrent: 10,
+  // PC-wide too: how many runs on a local model (Hermes Agent, OpenCode) run at once across all workspaces, and the
+  // free memory in GB the PC must have before one starts (0: no check). See localgate.js
+  localMax: 1,
+  localMinFreeGB: 2,
   // Empty = everyone. If set, only PRs by these authors are shown (e.g. ["alice", "dependabot[bot]"])
   authors: [],
   // { "owner/name": { cwd: "", setup: "", test: "", steps: { review: "my-review" }, stepsLegacy: [] } }

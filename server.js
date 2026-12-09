@@ -30,6 +30,7 @@ const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
 const hermes = require('./hermes');
 const opencode = require('./opencode');
+const localgate = require('./localgate');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
@@ -356,6 +357,11 @@ function setConfig(patch) {
   if (Object.keys(appPatch).length) {
     app = { ...app, ...appPatch };
     writeJson(workspaces.appFile(DATA_DIR), app);
+    // A new limit or memory need applies to the runs already waiting
+    if ('localMax' in appPatch || 'localMinFreeGB' in appPatch) {
+      localGate.poke();
+      pump();
+    }
   }
   if (Object.keys(own).length) {
     w.saved = { ...w.saved, ...own };
@@ -1385,6 +1391,8 @@ function sanitizeConfig(body) {
   if ('riskyPaths' in out) out.riskyPaths = out.riskyPaths.filter((p) => typeof p === 'string' && p.trim() && p.length <= 200 && !/[\n\r]/.test(p)).map((p) => p.trim()).slice(0, 100);
   if ('selfReviewMax' in out) out.selfReviewMax = selfReviewMax(out.selfReviewMax);
   if ('actMineMax' in out) out.actMineMax = Math.max(0, Math.min(100, Math.floor(out.actMineMax)));
+  if ('localMax' in out) out.localMax = Math.max(1, Math.min(32, Math.floor(out.localMax) || 1));
+  if ('localMinFreeGB' in out) out.localMinFreeGB = Math.max(0, Math.min(1024, Math.round(out.localMinFreeGB * 10) / 10));
   // A pattern must name each split apart ({name}) and give a valid branch name
   if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
   else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
@@ -1501,7 +1509,30 @@ function schedulePoll() {
 // One queue for the PC, so maxConcurrent counts the runs of every workspace. Each job runs in its own workspace
 const queue = [];
 let running = 0;
-const enqueue = (job) => queue.push({ ...job, ws: W() });
+// local: the job's AI run uses a local model (localgate.js). Such a job stays in the queue, holding no place, while the
+// PC's local-model runs are at their limit; a requirement's job is not marked (its steps may use different AIs) and
+// its local steps wait inside the run instead
+const enqueue = (job) => queue.push({ local: false, ...job, ws: W() });
+const localJob = (agent = config.agent) => localgate.usesLocalModel(agent);
+// The PC-wide limit of local-model runs and the free memory one needs (workspaces.APP_KEYS)
+const localLimit = () => localgate.limitOf(app.localMax ?? DEFAULT_CONFIG.localMax);
+const localGate = localgate.createGate({
+  limit: localLimit,
+  minFreeGB: () => app.localMinFreeGB ?? DEFAULT_CONFIG.localMinFreeGB,
+  onChange: () => pump(),
+  later: (fn, ms) => setTimeout(fn, ms).unref(),
+});
+// Marked jobs the queue started and that haven't ended: each runs its AI runs one after another
+let localJobs = 0;
+const localHeld = () => localGate.full() || localJobs >= localLimit();
+// Why each card of the workspace waits for a local-model run: { [key]: { kind: 'local', limit } | { kind: 'memory', free, need } }
+function localWaits() {
+  const w = W();
+  const out = {};
+  if (localHeld()) for (const job of queue) if (job.ws === w && job.local && job.key) out[job.key] = localGate.reason();
+  for (const x of localGate.waits()) if (x.ws === w.id) out[x.key] = x.reason;
+  return out;
+}
 // Each pull request runs in its own worktree, but runs that test share the repository's local services (a test
 // database), so those run one per repo at a time. Jobs without tests carry no repo and run in parallel
 const busyRepos = new Set();
@@ -1569,6 +1600,23 @@ async function startAgent(prompt, opts) {
   const toolless = ['compose', 'ask'].includes(opts.mode);
   const step = runmode.stepOf(config, { toolless: toolless && !['hermes', 'opencode'].includes(agent) });
   if (step.blocked) return { ok: false, error: E(step.blocked) };
+  if (!localgate.usesLocalModel(agent)) return startAgentNow(prompt, opts, agent, toolless, step);
+  // A local-model run first waits for its place on this PC and for enough free memory (localgate.js); its card says
+  // why meanwhile (localWaits). One cancelled while it waits never starts. The gate looks again from any workspace's
+  // request or run, so whether this one is still wanted is asked in its own workspace
+  const w = W();
+  const key = opts.key || (opts.flow ? `req:${opts.flow}` : null);
+  const cancelled = opts.cancelled && (() => inWorkspace(w, opts.cancelled));
+  const release = await localGate.acquire({ who: key && { ws: w.id, key }, cancelled });
+  if (!release) return { ok: false, error: null };
+  try {
+    return await startAgentNow(prompt, opts, agent, toolless, step);
+  } finally {
+    release();
+  }
+}
+
+async function startAgentNow(prompt, opts, agent, toolless, step) {
   let channel = null;
   try {
     channel = toolless ? null : await openAct(opts);
@@ -1709,16 +1757,18 @@ function pump() {
   for (let i = 0; i < queue.length && running < concurrencyLimit(app.maxConcurrent); ) {
     const job = queue[i];
     const busy = busyKey(job.repo, job.ws);
-    if (busy && busyRepos.has(busy)) {
+    if ((busy && busyRepos.has(busy)) || (job.local && localHeld())) {
       i++;
       continue;
     }
     queue.splice(i, 1);
     running++;
     if (busy) busyRepos.add(busy);
+    if (job.local) localJobs++;
     // Even if saving the result throws, don't crash the server with an unhandled rejection
     inWorkspace(job.ws, () => job.run().catch((e) => console.error(e)).finally(() => {
       running--;
+      if (job.local) localJobs--;
       busyRepos.delete(busy);
       runAuto();
       pump();
@@ -1802,7 +1852,7 @@ function enqueueReview(key, hint = '') {
   const prompt = buildReviewPrompt(entry.pr, hint, checks, layers.stepHead(config, 'review', entry.pr));
   updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null, postedBy: null, runPosts: null });
   const cancelled = () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing';
-  enqueue({ key, run: async () => {
+  enqueue({ key, local: localJob(), run: async () => {
     updateEntry(key, { status: 'reviewing', startedAt: Date.now() });
     finishReview(key, cwd, await withWorkspace(entry.pr, cwd, async (ws) => {
       const res = await runForTag('docket-findings', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, 'review'), cancelled });
@@ -1822,7 +1872,7 @@ function enqueueSetupSuggestion(key) {
   const entry = mapOf(key)[key];
   const current = repoOf(entry.pr.repo).setup || '';
   updateEntry(key, { setupSuggestion: { status: 'queued', current } });
-  enqueue({ key, run: async () => {
+  enqueue({ key, local: localJob(), run: async () => {
     updateEntry(key, { setupSuggestion: { status: 'running', current } });
     const res = await withWorkspace(entry.pr, repoCwd(entry.pr.repo), (ws) => runForTag('docket-setup', buildSetupPrompt(entry.pr, current, entry.unverified || []), { key: null, ws, pr: entry.pr, readOnly: true, logName: logName(key, 'setup') }));
     updateEntry(key, { usage: addUsage(mapOf(key)[key]?.usage, res.usage), setupSuggestion: setupSuggestionOf(res, current) });
@@ -1874,7 +1924,7 @@ function cancelRun(key, status) {
 function enqueuePost(key, decisions, approve, humanRead, note = '', auto = false) {
   const entry = state.prs[key];
   updateEntry(key, { status: 'posting', error: null, decisions, approve, humanRead });
-  enqueue({ key, run: async () => {
+  enqueue({ key, local: localJob(), run: async () => {
     const items = postable(entry.findings, decisions);
     let res = { ok: true, result: null, usage: null };
     let text = { body: '', comments: [] };
@@ -2002,7 +2052,7 @@ function enqueueMine(key, mode, triage = null, hint = '') {
     : buildFixPlanPrompt(entry.pr, triage, layers.stepHead(config, 'fixPlan', entry.pr));
   const runId = newRunId();
   updateEntry(key, { status: 'queued', mode, runId, triage, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
-  enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
+  enqueue({ key, repo: checks ? entry.pr.repo : null, local: localJob(), run: async () => {
     updateEntry(key, { status: 'running', startedAt: Date.now() });
     finishMine(key, cwd, await withWorkspace(entry.pr, cwd, (ws) => runForTag(mode === 'self' ? 'docket-findings' : 'docket-fix-plan', prompt, { key, ws, pr: entry.pr, readOnly: true, checks, logName: logName(key, mode), cancelled: () => state.mine[key]?.runId !== runId || state.mine[key]?.status !== 'running' }), true, checks), runId);
   } });
@@ -2017,12 +2067,12 @@ function enqueueApply(key, decisions, comment = '') {
   // Only a run that may change code runs the tests (and the setup command they need)
   const checks = applyChecks(entry, decisions);
   const cancelled = () => state.mine[key]?.status !== 'applying';
-  enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
+  enqueue({ key, repo: checks ? entry.pr.repo : null, local: localJob(), run: async () => {
     finishApply(key, await withWorkspace(entry.pr, entry.cwd || repoCwd(entry.pr.repo), async (ws) => {
       // Cancelled during the setup command
       if (cancelled()) return { ok: false };
       const { prompt } = applyRun(entry, decisions, comment, config);
-      const res = await collectApply(await runAgent(prompt, { ws, key, pr: entry.pr, checks, logName: logName(key, 'apply') }), ws, entry.pr);
+      const res = await collectApply(await runAgent(prompt, { ws, key, pr: entry.pr, checks, logName: logName(key, 'apply'), cancelled }), ws, entry.pr);
       // The workspace's checks before the fix can be published, on the worktree as the run left it (its commits)
       if (!res.ok || !res.collected?.branches?.length || cancelled()) return res;
       const c = await runChecks('fix', ws, entry.pr, key, { headSha: ws.headSha, cancelled });
@@ -2312,13 +2362,13 @@ function checkRequirement(id) {
   if (!ask.length) return putRequirement({ ...req, check: done({ results: [] }, null) });
   const runId = newRunId();
   putRequirement({ ...req, check: { status: 'running', hash, questions: [], passed: [], error: null, log: null, runId, at: Date.now() } });
-  enqueue({ key: `req:${id}`, run: async () => {
+  enqueue({ key: `req:${id}`, local: localJob(flowsettings.methodFor(config, 'check', req.repo)?.agent || config.agent), run: async () => {
     if (requirementOf(id)?.check?.runId !== runId) return;
     const name = logName(`req-${id}`, 'check');
     const ai = flowsettings.methodFor(config, 'check', req.repo);
     const blocked = layers.stepProblem(config, 'check', req.repo);
     const head = layers.stepHead({ ...config, agent: ai?.agent || config.agent }, 'check', null, req.repo);
-    const res = blocked ? { ok: false, error: layers.problemText(blocked) } : await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, ai });
+    const res = blocked ? { ok: false, error: layers.problemText(blocked) } : await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, flow: id, ai, cancelled: () => requirementOf(id)?.check?.runId !== runId });
     const now = requirementOf(id);
     if (!now || now.pinned || now.check?.runId !== runId) return;
     const fail = (error) => putRequirement({ ...now, check: { ...now.check, status: 'failed', error: String(error).slice(0, 500), log: blocked ? null : name, runId: null } });
@@ -2487,6 +2537,8 @@ function boardPayload() {
     acts: W().acts,
     // The requirements flow: each requirement with its pinned text and its job
     requirements: W().requirements.map(requirements.view),
+    // Cards waiting for a local-model run on this PC, and why (localgate.js)
+    waits: localWaits(),
     // For the flow's settings: the checks a workspace has until it makes its own list, and the presets to start from
     flow: { samples: sampleViews(config.uiLang || config.outputLang), presets: flowsettings.SAMPLE_PRESETS },
     workspace: { id: W().id, name: W().name },
@@ -2723,6 +2775,13 @@ async function handleWorkspace(req, res, url) {
       }
     }
     return send(res, 200, boardPayload());
+  }
+  // The requirement checks of another workspace on this PC, for the settings to import some of them (the user picks
+  // which; nothing is saved here until the settings are)
+  if (req.method === 'GET' && url.pathname === '/api/flow/views') {
+    const other = openWs.get(String(url.searchParams.get('from') || ''));
+    if (!other || other === W()) return send(res, 404, { error: E('workspaceUnknown') });
+    return send(res, 200, { views: flowsettings.viewsOf(other.config) });
   }
   if (req.method === 'GET' && url.pathname === '/api/log') {
     const key = url.searchParams.get('key');

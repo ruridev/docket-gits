@@ -13,9 +13,9 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-// The same on every workspace: the UI language, how many AI runs the PC runs at once, how often the page refreshes,
-// and the accepted "before you use" notice
-const APP_KEYS = ['uiLang', 'maxConcurrent', 'refreshSeconds', 'consentVersion'];
+// The same on every workspace: the UI language, how many AI runs the PC runs at once (all of them, and those on a local
+// model with the free memory one needs), how often the page refreshes, and the accepted "before you use" notice
+const APP_KEYS = ['uiLang', 'maxConcurrent', 'localMax', 'localMinFreeGB', 'refreshSeconds', 'consentVersion'];
 // What used to live directly under data/ and now belongs to the default workspace
 const MOVED = ['config.json', 'state.json', 'sprint-cache.json', 'plan-sync.json', 'logs', 'results'];
 const DEFAULT_ID = 'default';

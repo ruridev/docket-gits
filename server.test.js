@@ -811,7 +811,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'localgate.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -2053,6 +2053,112 @@ test('startup: settings of before the layers move onto the steps once, and the t
     const again = async () => (await (await fetch(`http://localhost:${port}/api/board`, { headers: session })).json()).config;
     assert.equal((await again()).stepsNotice.length, 2);
     assert.deepEqual(fs.readdirSync(skillsDir).sort(), ['fix-prompt-apply', 'fix-prompt-plan']);
+  } finally {
+    child.kill();
+  }
+});
+
+test('HTTP local-model runs: one PC-wide limit across workspaces, a wait for free memory, and the card says why', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-local-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  // A Hermes that marks each start and runs until the test lets it end
+  const bin = path.join(dir, 'fake-hermes.js');
+  fs.writeFileSync(bin, `const fs = require('fs'); const path = require('path'); const dir = ${JSON.stringify(dir)};
+fs.writeFileSync(path.join(dir, 'started-' + process.pid), '');
+const t = setInterval(() => { if (fs.existsSync(path.join(dir, 'release'))) { clearInterval(t); process.exit(0); } }, 50);
+setTimeout(() => process.exit(1), 60000);
+`);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, runMode: 'easy', agent: 'hermes', hermesBin: bin, hermesBaseUrl: 'http://127.0.0.1:8080', hermesModel: 'local-model', hermesHome: path.join(dir, 'hermes'), repos: { 'acme/api': {} }, localMinFreeGB: 0 }));
+  const started = () => fs.readdirSync(dir).filter((f) => f.startsWith('started-')).length;
+  const until = async (what, ok) => {
+    for (let i = 0; i < 200; i++) {
+      const v = await what();
+      if (ok(v)) return v;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.fail(`timed out waiting: ${JSON.stringify(await what())}`);
+  };
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = await signUp(port, data);
+    const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+    const other = (await call('/api/workspaces', { method: 'POST', body: { name: 'Personal', copyFrom: 'default' } })).body.workspace.id;
+    assert.equal((await call('/api/config', { ws: other, method: 'PUT', body: { runMode: 'easy', runModeConfirm: true } })).status, 200);
+    const newReq = async (ws) => (await call('/api/requirements', { ws, method: 'POST', body: { kind: 'paste', repo: 'acme/api', base: 'main', text: '# Export\nUsers export orders as CSV.' } })).body.id;
+    const waits = async (ws) => (await call('/api/board', { ws })).body.waits;
+
+    // The settings are the PC's: saved once in app.json, the same in every workspace, kept in range
+    await call('/api/config', { ws: other, method: 'PUT', body: { localMax: 0 } });
+    assert.equal((await call('/api/board', { ws: 'default' })).body.config.localMax, 1);
+    await call('/api/config', { ws: other, method: 'PUT', body: { localMax: 99 } });
+    assert.equal((await call('/api/board', { ws: 'default' })).body.config.localMax, 32);
+    await call('/api/config', { method: 'PUT', body: { localMax: 1 } });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, 'app.json'), 'utf8')), { consentVersion: 2, localMinFreeGB: 0, localMax: 1 });
+    assert.ok(!('localMax' in JSON.parse(fs.readFileSync(path.join(data, 'workspaces', other, 'config.json'), 'utf8'))));
+
+    // One workspace's local-model run holds the PC's only place: the other workspace's waits, and its card says why
+    const a = await newReq('default');
+    await until(started, (n) => n === 1);
+    const b = await newReq(other);
+    assert.deepEqual(await until(() => waits(other), (w) => w[`req:${b}`]), { [`req:${b}`]: { kind: 'local', limit: 1 } });
+    assert.deepEqual(await waits('default'), {});
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(started(), 1);
+    // When the first ends, the waiting one starts
+    fs.writeFileSync(path.join(dir, 'release'), '');
+    await until(started, (n) => n === 2);
+    await until(() => waits(other), (w) => !w[`req:${b}`]);
+    assert.notEqual(a, b);
+
+    // Not enough free memory: the run waits, saying how much is free and needed, and starts once the need is lowered
+    await call('/api/config', { method: 'PUT', body: { localMinFreeGB: 1024 } });
+    const c = await newReq('default');
+    const w = (await until(() => waits('default'), (x) => x[`req:${c}`]?.kind === 'memory'))[`req:${c}`];
+    assert.equal(w.kind, 'memory');
+    assert.equal(w.need, 1024);
+    assert.ok(w.free < 1024);
+    assert.equal(started(), 2);
+    await call('/api/config', { ws: other, method: 'PUT', body: { localMinFreeGB: 0 } });
+    await until(started, (n) => n === 3);
+    await until(() => waits('default'), (x) => !x[`req:${c}`]);
+  } finally {
+    fs.writeFileSync(path.join(dir, 'release'), '');
+    child.kill();
+  }
+});
+
+test('HTTP requirement checks: another workspace\'s list can be read to import from, never this one or an unknown one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-views-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2 }));
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = await signUp(port, data);
+    const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+    const other = (await call('/api/workspaces', { method: 'POST', body: { name: 'Team' } })).body.workspace.id;
+    const list = [{ id: 'scope', name: 'Scope', how: 'section', check: 'Scope', when: '', required: true }, { id: 'risk', name: 'Risks', how: 'content', check: 'Names what could go wrong', when: 'it changes data', required: false }];
+    assert.equal((await call('/api/config', { ws: other, method: 'PUT', body: { flowViews: list } })).status, 200);
+    const read = await call(`/api/flow/views?from=${other}`, { ws: 'default' });
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.body.views, list);
+    // Reading it changes nothing here: the default workspace still has the samples
+    assert.equal((await call('/api/board', { ws: 'default' })).body.config.flowViews, null);
+    assert.equal((await call('/api/flow/views?from=default', { ws: 'default' })).status, 404);
+    assert.equal((await call('/api/flow/views?from=nope', { ws: 'default' })).body.error.code, 'workspaceUnknown');
   } finally {
     child.kill();
   }
