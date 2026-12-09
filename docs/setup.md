@@ -14,6 +14,8 @@
 
 AI runs, setup commands, the browser for Playwright, OpenCode and Hermes run only inside an OS sandbox, and Windows has none that docket-gits or Claude Code can use, so on Windows itself they don't run. On Windows, run docket-gits in Docker, in a Linux container, where the sandbox (bubblewrap) works. macOS and Linux don't need Docker: run docket-gits directly there (on a Linux where bubblewrap can't start, the image works too).
 
+Without Docker, a workspace on Windows can still be switched to **easy mode** (**Settings → This workspace → Run mode**): every step then runs on Windows without the sandbox, as you, at your own risk. Use it only for your own requirements and repositories; what it opens is in [Run mode](usage.md#run-mode) and [SECURITY.md](SECURITY.md#run-modes-safe-and-easy). In the default safe mode those steps don't run, and their cards link here.
+
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Rancher Desktop](https://rancherdesktop.io/) (with the `moby` engine), Claude Code on Windows (only to make a sign-in token), and a clone of this repository. In PowerShell, in the clone:
 
 1. Pick the image. There is one per AI agent, built from the same `Dockerfile`, so you download and build only what you use:
@@ -65,7 +67,7 @@ What the container sees of your PC:
 | `work` next to `compose.yaml` | `/work` | the working directory |
 | the volume `docket-gits` | `/var/lib/docket-gits` | settings, state, logs, clones and worktrees |
 
-Folders that don't exist yet are made empty when the container starts. Since your skills folders are read-only there, **Copy to customise** fails in Docker: copy the skill on Windows instead. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
+Folders that don't exist yet are made empty when the container starts. Your skills folders are mounted read-only, so **Copy to customise** fails in Docker: make the copy on Windows, in `%USERPROFILE%\.claude\skills` (or `%LOCALAPPDATA%\hermes\skills` for Hermes), and the container sees it. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
 
 The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes it). What the container is allowed beyond Docker's defaults, and why, is in [SECURITY.md](SECURITY.md#docker). To stop it: `docker compose down` (your data stays in the volume; `docker compose down -v` deletes it).
 
