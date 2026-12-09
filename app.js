@@ -770,7 +770,7 @@ function requirementHtml(r) {
     const held = j?.state === 'held';
     const risky = j?.gate?.risky?.length ? `<div class="muted">${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}</div>` : '';
     body = `<details><summary class="muted">${tr('req.pinned', { hash: esc(r.pinned.hash.slice(0, 12)) })}</summary><pre class="pending-body">${esc(r.pinned.text)}</pre></details>
-      ${j?.pr ? `<div><a href="${esc(safeUrl(j.pr.url))}" target="docket-viewer">${esc(r.repo)}#${esc(j.pr.number)}</a>${j.merged ? ` · ${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}` : ''}</div>` : ''}
+      ${j?.pr ? `<div>${j.pr.number == null ? `${esc(r.repo)} <code>${esc(j.pr.head || '')}</code>` : `<a href="${esc(safeUrl(j.pr.url))}" target="docket-viewer">${esc(r.repo)}#${esc(j.pr.number)}</a>`}${j.merged ? ` · ${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}` : ''}</div>` : ''}
       ${held ? `<div class="banner" style="margin:8px 0">${tr(`req.hold.${j.hold}`)}${risky}</div>` : ''}
       ${j?.state === 'failed' ? `<div class="banner" style="margin:8px 0">${tr('req.failed', { msg: esc(j.error || '') })}</div>` : ''}
       ${j?.plan ? `<details><summary>${tr('req.plan', { n: j.tickets.length })}</summary><pre class="pending-body">${esc(j.plan)}</pre><ol>${j.tickets.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ol></details>` : ''}
@@ -1514,8 +1514,8 @@ async function openSettings() {
           <h4>${tr('s.setup')}</h4>
           <p class="muted">${tr('s.setup.help')}</p>
           <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th><th title="${esc(tr('s.test.help'))}">${tr('s.test')}</th></tr></thead>
-            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td></tr>`).join('')}</tbody>
+            <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th><th title="${esc(tr('s.test.help'))}">${tr('s.test')}</th><th title="${esc(tr('s.remote.help'))}">${tr('s.remote')}</th></tr></thead>
+            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td><td><input data-repo="${esc(r)}" data-field="remote" spellcheck="false" placeholder="https://github.com/${esc(r)}.git" value="${esc(cfg.repos[r].remote || '')}"></td></tr>`).join('')}</tbody>
           </table>`;
   };
   // The skill of each role: its default (the plugin's), the plugin's other judgment and composite skills, the user's own
@@ -1544,7 +1544,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
@@ -1631,6 +1631,8 @@ async function openSettings() {
           <p class="muted">${tr('s.gh.help')}</p>
           <div class="form-row"><label>${tr('s.ghTokenEnv')}</label><input data-cfg="ghTokenEnv" spellcheck="false" placeholder="WORK_GH_TOKEN" value="${esc(cfg.ghTokenEnv || '')}"></div>
           <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
+          <div class="form-row"><label>${tr('s.hosting')}</label><select data-cfg="hosting">${['github', 'git'].map((h) => `<option value="${h}" ${(cfg.hosting || 'github') === h ? 'selected' : ''}>${tr(`s.hosting.${h}`)}</option>`).join('')}</select></div>
+          <p class="muted">${tr('s.hosting.help')}</p>
           ${board.run?.sandbox ? '' : `<h4>${tr('s.runMode')}</h4>
           <p class="muted">${tr('s.runMode.help')}</p>
           <div class="form-row"><label>${tr('s.runMode')}</label><select data-cfg="runMode" data-run-mode>${['safe', 'easy'].map((m) => `<option value="${m}" ${(cfg.runMode || 'safe') === m ? 'selected' : ''}>${tr(`s.runMode.${m}`)}</option>`).join('')}</select></div>

@@ -98,7 +98,9 @@ The **Requirements** tab is docket-gits' second flow: a finished requirements do
    - **Merge** of exactly the head the tests passed on, with the latest base in it (if the base moved again, the update comes first), then the **report**.
 4. A job waits for you (**Waiting for you**, counted on the tab) when: the gate holds the change (**Approve and merge**), the code changes flagged files before they are pushed (**Approve and push**), a push of the review loop waits in **Approvals**, the repository has no test command or there is no sandbox for it (in safe mode; in [easy mode](#run-mode) the tests run without it), or it has gone 15 rounds (**Resume** gives it more). Past 5 rounds it goes on but asks you to take a look. **Start over** plans again on a new branch.
 
-Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged. Each step's skill can be changed under **Settings → Skills**. The flow merges only through `docket-act`'s rule; see [SECURITY.md](SECURITY.md#the-requirements-flow).
+Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged.
+
+**Git only.** A workspace whose repositories aren't on GitHub (a local git server, a plain SSH remote) can set **Git hosting** to **Git only** (**Settings → This workspace**) and each repository's **Remote** next to its test command. There are no pull requests, comments or issues then: the flow pushes its own branch, the review loop pushes its fixes there, and the merge moves the branch to merge into to exactly the head the tests and the gate passed (never forced; it already holds the latest base after the update step). The pull request board stays empty in such a workspace. Each step's skill can be changed under **Settings → Skills**. The flow merges only through `docket-act`'s rule; see [SECURITY.md](SECURITY.md#the-requirements-flow).
 
 ### Roadmap
 

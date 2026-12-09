@@ -741,6 +741,15 @@ test('sanitizeConfig: folders runs can\'t read are kept normalized; anything els
   assert.deepEqual(DEFAULT_CONFIG.runDenyRead, []);
 });
 
+test("sanitizeConfig: the Git hosting is GitHub or git only; a repository's remote is a git address, never an option or a helper", () => {
+  assert.deepEqual(sanitizeConfig({ hosting: 'git' }), { hosting: 'git' });
+  assert.deepEqual(sanitizeConfig({ hosting: 'gitlab' }), {});
+  assert.equal(DEFAULT_CONFIG.hosting, 'github');
+  const remote = (r) => sanitizeConfig({ repos: { 'o/r': { test: 'npm test', remote: r } } }).repos['o/r'].remote;
+  for (const ok of ['https://git.example.com/o/r.git', 'ssh://git@git.example.com/o/r.git', 'git@git.example.com:o/r.git', 'file:///srv/git/r.git', path.resolve('/srv/git/r.git')]) assert.equal(remote(ok), ok);
+  for (const bad of ['ext::sh -c touch% /tmp/x', '--upload-pack=touch /tmp/x', 'fd::3', 'relative/r.git', 'https://a b', 'https://x\ny', '']) assert.equal(remote(bad), undefined, bad);
+});
+
 test('readTail: reads only the tail and drops the cut-off first line', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-tail-')), 'a.out');
   fs.writeFileSync(file, 'line1\nline2\nline3\n');

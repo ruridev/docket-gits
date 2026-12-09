@@ -260,8 +260,10 @@ function findClone(workdir, repo, depth = 3) {
   return found[0] || null;
 }
 
-// DOCKET_CLONE_BASE: a local folder of <owner>/<name>.git repositories to clone from instead of GitHub (tests)
-const remoteOf = (repo) => (process.env.DOCKET_CLONE_BASE ? path.join(process.env.DOCKET_CLONE_BASE, `${repo}.git`) : `https://github.com/${repo}.git`);
+// DOCKET_CLONE_BASE: a local folder of <owner>/<name>.git repositories to clone from instead of GitHub (tests).
+// The repository's remote in the settings (repos[repo].remote), else GitHub
+const remoteOf = (repo) => (process.env.DOCKET_CLONE_BASE ? path.join(process.env.DOCKET_CLONE_BASE, `${repo}.git`)
+  : current()?.config?.repos?.[repo]?.remote || `https://github.com/${repo}.git`);
 
 // The clone worktrees are made from, kept by docket-gits under HOME/repos. When the user has a clone of the
 // repository under workdir, its objects are borrowed (--reference), so the first clone is quick

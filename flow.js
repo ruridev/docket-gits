@@ -19,6 +19,8 @@
 //           and the gate passed (mergeOpen below), and only while that head still holds the latest base (else back
 //           to update). Others' pull requests are never merged
 //   report  the report skill writes what was done for the user
+// With "git only" hosting there is no pull request: pr is the flow's branch on the remote (number null), and the
+// merge moves the base branch to exactly the checked head (hosting.js gitOnly), never forced.
 // The job can stop and go on: held waits for the user (resume goes on from the same step), failed needs a new start.
 // docket-gits never deletes a run's record; the job keeps the names of its runs' logs.
 //

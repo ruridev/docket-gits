@@ -144,6 +144,10 @@ const DEFAULT_CONFIG = {
   // --mcp-config takes it, with ${VAR} for secrets kept in the environment, tools: the read tools it may use })
   flowGate: true,
   flowMcp: { name: '', server: null, tools: [] },
+  // The workspace's Git hosting (hosting.js): 'github', or 'git' (git only: no pull requests, comments or issues; the
+  // requirements flow pushes its branch and merges by moving the base branch to the checked head). A repository's
+  // remote is repos[repo].remote when set (any git address; required where the repository isn't on GitHub)
+  hosting: 'github',
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes

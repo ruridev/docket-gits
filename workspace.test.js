@@ -492,3 +492,51 @@ test("mergeBase: origin's latest base goes into the flow's branch as a merge com
   assert.equal(sh(ws.cwd, 'rev-parse', 'HEAD'), head);
   assert.equal(sh(ws.cwd, 'status', '--porcelain'), '');
 });
+
+test('git only: the flow merges by moving the base to exactly the checked head, holding the latest base; nothing else', async (t) => {
+  const { prepareFlowBranch, mergeBase, holdsBase, git } = require('./workspace');
+  const { gitOnly } = require('./hosting');
+  const { mergeChecked } = require('./act');
+  const flow = require('./flow');
+  const { origin, workdir, home, moveMain } = flowOrigin(t);
+  const branch = 'docket/req-r1';
+  const req = { id: 'r1', repo: 'alice/shop', base: 'main', pinned: { text: 'x', hash: 'h' }, job: null };
+  let ws = await prepareFlowBranch(req, branch, null, { workdir, home });
+  fs.writeFileSync(path.join(ws.cwd, 'b.js'), 'flow\n');
+  sh(ws.cwd, 'add', '.');
+  sh(ws.cwd, 'commit', '-q', '-m', 'ticket');
+  const first = sh(ws.cwd, 'rev-parse', 'HEAD');
+  sh(ws.clone, 'push', '-q', 'origin', `${first}:refs/heads/${branch}`);
+  const pr = { repo: req.repo, number: null, url: null, head: branch, base: 'main' };
+
+  // The base moved: the update step brings it in, and that head is pushed
+  moveMain('c.js', 'theirs\n');
+  ws = await prepareFlowBranch(req, branch, pr, { workdir, home });
+  const { sha } = await mergeBase(ws);
+  sh(ws.clone, 'push', '-q', 'origin', `${sha}:refs/heads/${branch}`);
+  const atMerge = (head) => ({ ...req, job: { step: 'merge', pr, checks: { pass: true, sha: head }, gate: { sha: head, risky: [], approved: false, off: false } } });
+  const hosting = gitOnly({ git });
+  const records = [];
+  const target = { repo: req.repo, number: null, url: null, branch, base: 'main', clone: ws.clone, mine: true, flow: req.id };
+  const merge = (r, head, tg = target) => mergeChecked(tg, head, { hosting, mergeOpen: (x) => flow.mergeOpen(r, x), record: (e) => records.push(e) });
+
+  // Not the checked head, not the flow's, or not the user's: refused, and main stays
+  const before = sh(origin, 'rev-parse', 'main');
+  assert.equal((await merge(atMerge(sha), first)).ok, false);
+  assert.equal((await merge(atMerge(sha), sha, { ...target, flow: 'r2' })).ok, false);
+  assert.equal((await merge(atMerge(sha), sha, { ...target, mine: false })).ok, false);
+  assert.equal(sh(origin, 'rev-parse', 'main'), before);
+
+  // The checked head that holds the latest base: main moves to exactly it
+  assert.equal(await holdsBase(ws.clone, 'main', sha), true);
+  const done = await merge(atMerge(sha), sha);
+  assert.equal(done.ok, true, done.error);
+  assert.equal(sh(origin, 'rev-parse', 'main'), sha);
+  assert.deepEqual(records.map((r) => r.outcome), ['refused', 'refused', 'refused', 'sent']);
+
+  // A head that no longer holds the latest base is never pushed over it
+  const moved = moveMain('d.js', 'later\n');
+  assert.equal(await holdsBase(ws.clone, 'main', sha), false);
+  assert.equal((await merge(atMerge(sha), sha)).ok, false);
+  assert.equal(sh(origin, 'rev-parse', 'main'), moved);
+});
