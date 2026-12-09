@@ -86,13 +86,13 @@ const filePath = (p) => {
   return s;
 };
 
-// The commits a run made on its branch, ready to push: on top of the head it started at, nothing rewritten
 // The commits from..to, oldest first: [{ sha, subject, merge }] (merge: it has more than one parent)
 async function commitsOf(git, clone, from, to) {
   return (await git(['-C', clone, 'log', '--reverse', '--format=%H%x1f%P%x1f%s', `${from}..${to}`])).split('\n').filter(Boolean)
     .map((l) => { const [sha, parents, subject] = l.split('\x1f'); return { sha, subject, merge: parents.trim().split(' ').length > 1 }; });
 }
 
+// The commits a run made on its branch, ready to push: on top of the head it started at, nothing rewritten
 async function preparePush(target, git, riskyPaths = RISKY_PATHS) {
   const tip = (await git(['-C', target.clone, 'rev-parse', '--verify', `refs/heads/${target.local}`])).trim();
   if (tip === target.headSha) refuse('there are no new commits on this branch');
