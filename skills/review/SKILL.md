@@ -1,8 +1,9 @@
 ---
 name: review
-description: Reviews a pull request and lists its findings, each with file, line, severity, what is wrong and how to fix it. A judgment skill of docket-gits; a role can use another skill instead, but docket-gits checks that the answer keeps the shape below.
+description: Reviews a pull request and lists its findings, each with file, line, severity, what is wrong and how to fix it. A function skill of docket-gits (one action; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: judgment
+  docket-gits-layer: function
+  docket-gits-input: pull-request
   docket-gits-output: findings
 ---
 
@@ -10,7 +11,7 @@ metadata:
 
 Review the pull request $ARGUMENTS.
 
-1. Read it: follow `${CLAUDE_SKILL_DIR}/../read-pr/SKILL.md` (`docket-act view` for the overview, `docket-act diff` for the changes). Read the surrounding code where the change needs it.
+1. Read it with docket-act: `docket-act view` for the overview, `docket-act diff` for the changes. Read the surrounding code where the change needs it.
 2. List what should be fixed for correctness (bugs, edge cases, error handling), security, performance and readability. Leave out matters of taste.
 3. Give each finding a severity: must (breaks if not fixed), want (better fixed), imo (an opinion) or nit (minor).
 4. Give each finding its file (from the repository root) and its line on the new side of the diff, say concretely why it is a problem, and how to fix it.

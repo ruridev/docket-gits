@@ -1,9 +1,11 @@
 ---
 name: push
-description: Pushes the commits of a docket-gits run to its pull request's branch, with docket-act. An action of docket-gits, the same in every run; it works only inside a run docket-gits started.
+description: Pushes the commits of a docket-gits run to its pull request's branch, with docket-act. A function skill of docket-gits (one docket-act action, the same in every run); it works only inside a run docket-gits started.
 disable-model-invocation: true
 metadata:
-  docket-gits-kind: action
+  docket-gits-layer: function
+  docket-gits-input: act-push
+  docket-gits-output: act-result
 ---
 
 # Push the commits

@@ -1,8 +1,9 @@
 ---
 name: report
-description: Writes a short report of a review or a run for the user to read: what was found or done, what is left, what could not be checked. A judgment skill of docket-gits; a role can use another skill instead, but docket-gits checks that the answer keeps the shape below.
+description: Writes a short report of a review or a run for the user to read: what was found or done, what is left, what could not be checked. A function skill of docket-gits (one action; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: judgment
+  docket-gits-layer: function
+  docket-gits-input: flow-record
   docket-gits-output: report
 ---
 

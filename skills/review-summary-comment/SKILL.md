@@ -1,8 +1,11 @@
 ---
 name: review-summary-comment
-description: Reviews a pull request and posts the result as one comment on the whole pull request. A composite skill of docket-gits; a role can use another skill instead.
+description: Reviews a pull request and posts the result as one comment on the whole pull request. A module skill of docket-gits (function skills bundled; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: composite
+  docket-gits-layer: module
+  docket-gits-input: pull-request
+  docket-gits-output: findings
+  docket-gits-uses: review comment
 ---
 
 # Review, then one summary comment

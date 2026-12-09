@@ -1,0 +1,23 @@
+---
+name: step-code
+description: The code step of the requirements flow: fixes what the last round found first, then carries out the plan's tickets, one commit each. A step skill of docket-gits: one step of a flow, with that step's fixed input and output (declared below). A step can use another step skill that declares the same input and output.
+metadata:
+  docket-gits-layer: step
+  docket-gits-input: tickets
+  docket-gits-output: code
+  docket-gits-uses: fix-finding implement
+---
+
+# Step: Write the code for the tickets
+
+Input (tickets): $ARGUMENTS
+
+It holds the tickets in order, the requirement, the plan, the repository's rules, and what to fix first.
+
+1. When the input has something to fix first (failed tests, findings, a conflict with the base), fix each item first: follow `${CLAUDE_SKILL_DIR}/../fix-finding/SKILL.md`, one commit per item.
+2. Then carry out the tickets that are not done yet: follow `${CLAUDE_SKILL_DIR}/../implement/SKILL.md`.
+3. Don't push, merge or post: docket-gits pushes the commits and checks them.
+
+## Output (code)
+
+End the answer with the `<docket-code>` block the implement skill writes, with the commits of both parts.

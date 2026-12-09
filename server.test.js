@@ -772,9 +772,9 @@ test('buildReviewPrompt: (prompt) expands the configured prompt template', () =>
   assert.match(prompt, /<docket-findings>/);
 });
 
-test("buildReviewPrompt: calls the role's skill when the configured prompt is empty", () => {
+test("buildReviewPrompt: calls the step's skill when the configured prompt is empty", () => {
   const pr = { url: 'https://x/1', number: 1, repo: 'o/r' };
-  assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }, '  '), /^\/docket-gits:review https:\/\/x\/1\n/);
+  assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }, '  '), /^\/docket-gits:step-review https:\/\/x\/1\n/);
   assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }, '', '', false, '/my-review https://x/1'), /^\/my-review https:\/\/x\/1\n/);
   // The findings format asks how to fix each one
   assert.match(buildReviewPrompt(pr, { skill: PROMPT_SKILL }), /"fix":"How to fix it"/);
@@ -785,7 +785,7 @@ test('buildFixPlanPrompt: (prompt) expands the configured fix prompt template', 
   const prompt = buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, '{pr-url} に対応');
   assert.match(prompt, /^https:\/\/x\/3 に対応\n/);
   assert.match(prompt, /<docket-fix-plan>/);
-  assert.match(buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, ''), /^\/docket-gits:address-comments https:\/\/x\/3\n/);
+  assert.match(buildFixPlanPrompt({ repo: 'acme/api', number: 3, url: 'https://x/3' }, { fixSkill: PROMPT_SKILL }, triage, ''), /^\/docket-gits:step-fix-plan https:\/\/x\/3\n/);
 });
 
 test('apply prompts: follow the steps of the first instruction even without a skill', () => {
@@ -825,7 +825,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1931,6 +1931,65 @@ test('HTTP requirements: the start gate pins only the text the user saw, with th
     }
     assert.ok(failed, 'the check step failed (no AI here)');
     assert.equal((await call('/api/requirements/start', { id: other, seen: failed.draftHash })).status, 409);
+  } finally {
+    child.kill();
+  }
+});
+
+test('HTTP steps: a skill picked for a step must declare its input and output; old roles become steps; the settings list the layers', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-steps-'));
+  const data = path.join(dir, 'data');
+  const workdir = path.join(dir, 'work');
+  const skill = (name, meta) => {
+    fs.mkdirSync(path.join(workdir, '.claude', 'skills', name), { recursive: true });
+    fs.writeFileSync(path.join(workdir, '.claude', 'skills', name, 'SKILL.md'), ['---', `name: ${name}`, 'metadata:', ...meta.map((l) => `  ${l}`), '---', ''].join('\n'));
+  };
+  skill('zz-good-review', ['docket-gits-layer: step', 'docket-gits-input: pull-request', 'docket-gits-output: findings', 'docket-gits-uses: review']);
+  skill('zz-bad-review', ['docket-gits-layer: step', 'docket-gits-input: pull-request', 'docket-gits-output: report']);
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, PORT: String(port), PATH: '', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const session = await signUp(port, data);
+    const call = async (p, body, method = body ? 'POST' : 'GET') => {
+      const r = await fetch(`http://localhost:${port}${p}`, { method, headers: session, body: body && JSON.stringify(body) });
+      return { status: r.status, data: await r.json() };
+    };
+    assert.equal((await call('/api/config', { workdir }, 'PUT')).status, 200);
+    // A step skill whose output is not the step's: refused, with why, and nothing saved
+    const bad = await call('/api/config', { steps: { review: 'zz-bad-review' } }, 'PUT');
+    assert.equal(bad.status, 400);
+    assert.equal(bad.data.error.code, 'stepMismatch');
+    assert.match(bad.data.error.params.what, /output report; this step takes pull-request and gives findings/);
+    assert.equal((await call('/api/config', { steps: { review: 'zz-gone' } }, 'PUT')).data.error.code, 'stepNotFound');
+    // The plugin's module is not a step
+    assert.equal((await call('/api/config', { steps: { review: 'docket-gits:review-line-comments' } }, 'PUT')).data.error.code, 'stepMismatch');
+    assert.deepEqual((await call('/api/board')).data.config.steps, {});
+    // One that declares them is saved, and listed with what it uses
+    const good = await call('/api/config', { steps: { review: 'zz-good-review', show: '' } }, 'PUT');
+    assert.equal(good.status, 200);
+    assert.equal(good.data.config.steps.review, 'zz-good-review');
+    const app = (await call('/api/skills/app')).data;
+    // Every step skill of the user's is listed; the screen offers each only for the steps it fits
+    assert.deepEqual(app.user.map((s) => [s.name, s.input, s.output, s.uses]), [['zz-bad-review', 'pull-request', 'report', []], ['zz-good-review', 'pull-request', 'findings', ['review']]]);
+    assert.deepEqual(app.slots.find((s) => s.id === 'show'), { id: 'show', flow: 'requirements', input: 'flow-head', output: 'evidence', skill: 'docket-gits:step-show', off: true });
+    assert.deepEqual(app.skills.find((s) => s.name === 'step-code').uses, ['fix-finding', 'implement']);
+    assert.equal(app.skills.find((s) => s.name === 'push').fixed, true);
+    // Settings of before the layers (an older file): roles become steps; the user's own skill stays, carried over
+    const old = await call('/api/config', { roles: { fix: 'zz-old-fixer', review: 'docket-gits:review-summary-comment' } }, 'PUT');
+    assert.equal(old.status, 200);
+    assert.deepEqual(old.data.config.steps, { review: 'docket-gits:step-review-summary-comment', fixPlan: 'zz-old-fixer', fixApply: 'zz-old-fixer' });
+    assert.deepEqual(old.data.config.stepsLegacy, ['fixPlan', 'fixApply']);
+    assert.ok(!('roles' in old.data.config));
+    // A client can't mark a skill as carried over itself
+    const forged = await call('/api/config', { steps: { ...old.data.config.steps, plan: 'zz-gone' }, stepsLegacy: ['plan'] }, 'PUT');
+    assert.equal(forged.data.error.code, 'stepNotFound');
+    // Picking another skill for a carried-over step drops its mark
+    const moved = await call('/api/config', { steps: { ...old.data.config.steps, fixPlan: '' } }, 'PUT');
+    assert.deepEqual(moved.data.config.stepsLegacy, ['fixApply']);
   } finally {
     child.kill();
   }

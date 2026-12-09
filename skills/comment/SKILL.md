@@ -1,9 +1,11 @@
 ---
 name: comment
-description: Posts one comment on the whole pull request of a docket-gits run, with docket-act. An action of docket-gits, the same in every run; it works only inside a run docket-gits started.
+description: Posts one comment on the whole pull request of a docket-gits run, with docket-act. A function skill of docket-gits (one docket-act action, the same in every run); it works only inside a run docket-gits started.
 disable-model-invocation: true
 metadata:
-  docket-gits-kind: action
+  docket-gits-layer: function
+  docket-gits-input: act-comment
+  docket-gits-output: act-result
 ---
 
 # Comment on the pull request

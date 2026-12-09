@@ -1,8 +1,9 @@
 ---
 name: check-requirement
-description: Checks a requirements document against a list of checks before any work on it starts, and asks the author one question for each check it does not answer yet. A judgment skill of docket-gits; a role can use another skill instead, but docket-gits checks that the answer keeps the shape below.
+description: Checks a requirements document against a list of checks before any work on it starts, and asks the author one question for each check it does not answer yet. A function skill of docket-gits (one action; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: judgment
+  docket-gits-layer: function
+  docket-gits-input: requirement-draft
   docket-gits-output: requirement-check
 ---
 

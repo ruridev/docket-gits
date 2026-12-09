@@ -1,8 +1,11 @@
 ---
 name: review-line-comments
-description: Reviews a pull request and posts each finding as a comment on its line, and those without a line in one comment. A composite skill of docket-gits; a role can use another skill instead.
+description: Reviews a pull request and posts each finding as a comment on its line, and those without a line in one comment. A module skill of docket-gits (function skills bundled; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: composite
+  docket-gits-layer: module
+  docket-gits-input: pull-request
+  docket-gits-output: findings
+  docket-gits-uses: review line-comment comment
 ---
 
 # Review, then a comment on each line

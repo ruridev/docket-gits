@@ -47,16 +47,19 @@ const DEFAULT_CONFIG = {
   authors: [],
   // { "owner/name": { skill: "be-review", args: "{pr-number}", cwd: "", selfSkill: "", selfArgs: "", fixSkill: "", fixArgs: "", setup: "" } }
   // setup: shell command the server runs in the worktree before each run, outside the sandbox (see runSetup in workspace.js)
-  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty: the role's skill, see roles)
+  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty: the step's skill, see steps)
   repos: {},
-  // The skill each role's runs use where a repository sets none (skills.js ROLES): { review, selfReview, fix, selfFix },
-  // "docket-gits:<name>" for one of the plugin's, else a skill of the user's own. Missing: the plugin's default
-  roles: {},
-  // The user's own instructions instead of the role's skill, for review and self-review and for review comments, in
-  // repositories with no skill set or set to the prompt. Empty: the role's skill
+  // The step skill of each step an AI runs, where a repository sets none (layers.js SLOTS: review, selfReview, fixPlan,
+  // fixApply, selfFix, check, plan, code, loop, show, report): "docket-gits:<name>" for one of the plugin's, else a
+  // skill of the user's own that declares the step's input and output. Missing: the plugin's (show: off)
+  steps: {},
+  // Steps whose skill came over from the settings of before the layers (roles) and declares nothing: it still runs
+  stepsLegacy: [],
+  // The user's own instructions instead of the step's skill, for review and self-review and for review comments, in
+  // repositories with no skill set or set to the prompt. Empty: the step's skill
   reviewPrompt: '',
   fixPrompt: '',
-  // Outer limits of every AI run (a composite skill loops inside it): its turns and minutes. 0: no limit
+  // Outer limits of every AI run (module and step skills loop inside it): its turns and minutes. 0: no limit
   runMaxTurns: 200,
   runMaxMinutes: 120,
   // UI language (ja / ko / en). Sent when the page opens
@@ -176,7 +179,7 @@ const DEFAULT_CONFIG = {
 const EARLIER_DEFAULTS = new Set(['2b26042e399d8ae6', '97b7a1aacfaa5dc4', 'bf47ed1908cd2307', '63b49761b3452865', '1945959e0e32f622', 'eb1d1c9af4d1956c',
   'de6d813cda0ee3d7', '3e5cbb7d7ef01c63', '867dc63746a5b6ea', '992a0ee690e601a1', 'f12d3f825f7c31df', 'e4271b6d1739fb86']);
 const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
-// The user's own prompt for key (reviewPrompt / fixPrompt), or '': the role's skill
+// The user's own prompt for key (reviewPrompt / fixPrompt), or '': the step's skill
 function sharedPrompt(cfg, key) {
   const value = (cfg[key] || '').trim();
   return !value || EARLIER_DEFAULTS.has(hashOf(value)) ? '' : value;

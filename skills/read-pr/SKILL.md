@@ -1,9 +1,11 @@
 ---
 name: read-pr
-description: Reads the pull request of a docket-gits run with docket-act: its details, diff, changed files, comments and checks. An action of docket-gits, the same in every run; it works only inside a run docket-gits started.
+description: Reads the pull request of a docket-gits run with docket-act: its details, diff, changed files, comments and checks. A function skill of docket-gits (one docket-act action, the same in every run); it works only inside a run docket-gits started.
 disable-model-invocation: true
 metadata:
-  docket-gits-kind: action
+  docket-gits-layer: function
+  docket-gits-input: act-read
+  docket-gits-output: act-read-result
 ---
 
 # Read the pull request

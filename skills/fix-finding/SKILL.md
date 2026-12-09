@@ -1,8 +1,9 @@
 ---
 name: fix-finding
-description: Fixes one finding (a review finding or a review comment) in the code of the checked-out branch, in its own commit. A judgment skill of docket-gits; a role can use another skill instead, but docket-gits checks that the answer keeps the shape below.
+description: Fixes one finding (a review finding or a review comment) in the code of the checked-out branch, in its own commit. A function skill of docket-gits (one action; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: judgment
+  docket-gits-layer: function
+  docket-gits-input: finding
   docket-gits-output: fix
 ---
 

@@ -1296,8 +1296,10 @@ async function openSettings() {
     return (await api(`/api/skills?${new URLSearchParams(params)}`)).skills;
   };
   let skills = await fetchSkills();
-  // docket-gits' own skills (its Claude Code plugin), each role's default, and whether Claude Code has the plugin
-  let appSk = await api('/api/skills/app');
+  // docket-gits' own skills (its Claude Code plugin) with their layers, the steps with their input, output and default,
+  // the user's own step skills for the AI being edited, and whether Claude Code has the plugin
+  const fetchAppSkills = (fresh = false) => api(`/api/skills/app?${new URLSearchParams([['agent', cfg.agent || 'claude'], ...(fresh ? [['fresh', '1']] : [])])}`);
+  let appSk = await fetchAppSkills();
   let logs = await api('/api/logs');
   // A line removed from the textarea and then restored uses its settings from before removal
   const known = { ...cfg.repos };
@@ -1378,19 +1380,36 @@ async function openSettings() {
             <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td><td><input data-repo="${esc(r)}" data-field="remote" spellcheck="false" placeholder="https://github.com/${esc(r)}.git" value="${esc(cfg.repos[r].remote || '')}"></td></tr>`).join('')}</tbody>
           </table>`;
   };
-  // The skill of each role: its default (the plugin's), the plugin's other judgment and composite skills, the user's own
-  const ROLES = ['review', 'selfReview', 'fix', 'selfFix', 'check', 'plan', 'code', 'loop', 'report'];
-  const roleOptions = (role) => {
-    const def = appSk.roles[role];
-    const cur = cfg.roles?.[role] || '';
-    const mine = appSk.skills.filter((s) => s.kind !== 'action').map((s) => `docket-gits:${s.name}`).filter((r) => r !== def);
-    const list = [...new Set([...(cur && cur !== def ? [cur] : []), ...mine, ...skills])];
-    return `<option value="">${esc(tr('sk.default', { name: def }))}</option>` + list.map((s) => `<option ${s === cur ? 'selected' : ''}>${esc(s)}</option>`).join('');
+  // The skill of each step (the server's slots), by flow: the plugin's step skills and the user's own that declare the
+  // step's input and output; the cell next to it says which function and module skills the picked one uses
+  const STEP_FLOWS = ['review', 'requirements'];
+  const LAYER_ORDER = ['step', 'module', 'function'];
+  const skillOf = (ref) => (ref.startsWith('docket-gits:') ? appSk.skills.find((s) => `docket-gits:${s.name}` === ref) : appSk.user.find((s) => s.name === ref));
+  const stepOptions = (slot) => {
+    const cur = cfg.steps?.[slot.id] || '';
+    const fits = (s) => s.layer === 'step' && s.input === slot.input && s.output === slot.output;
+    const list = [...appSk.skills.filter(fits).map((s) => `docket-gits:${s.name}`).filter((r) => slot.off || r !== slot.skill), ...appSk.user.filter(fits).map((s) => s.name)];
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    return `<option value="">${esc(slot.off ? tr('sk.off') : tr('sk.default', { name: slot.skill }))}</option>` + list.map((r) => `<option ${r === cur ? 'selected' : ''}>${esc(r)}</option>`).join('');
   };
+  const usesHtml = (slot) => {
+    const ref = cfg.steps?.[slot.id] || (slot.off ? '' : slot.skill);
+    if (!ref) return '<span class="muted">—</span>';
+    const s = skillOf(ref);
+    if (!s) return (cfg.stepsLegacy || []).includes(slot.id) ? `<span class="muted">${tr('sk.legacy')}</span>` : '<span class="muted">—</span>';
+    if (!s.uses.length) return `<span class="muted">${tr('sk.usesNone')}</span>`;
+    return s.uses.map((u) => {
+      const used = appSk.skills.find((x) => x.name === u);
+      return `<code>${esc(u)}</code>${used ? ` <span class="muted">(${tr(`sk.layer.${used.layer}`)})</span>` : ''}`;
+    }).join(', ');
+  };
+  const ioHtml = (s) => `<code>${esc(s.input || '?')}</code> → <code>${esc(s.output || '?')}</code>`;
   const skillsPane = () => `
           <p class="muted">${tr('sk.help')}</p>
-          <h4>${tr('sk.roles')}</h4>
-          <table class="repos"><tbody>${ROLES.map((r) => `<tr><td>${tr(`sk.role.${r}`)}</td><td><select data-role="${r}">${roleOptions(r)}</select></td></tr>`).join('')}</tbody></table>
+          <h4>${tr('sk.steps')}</h4>
+          ${STEP_FLOWS.map((f) => `<p><b>${tr(`sk.flow.${f}`)}</b></p>
+          <table class="repos"><thead><tr><th></th><th>${tr('th.skill')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th></tr></thead>
+            <tbody>${appSk.slots.filter((slot) => slot.flow === f).map((slot) => `<tr><td>${tr(`sk.step.${slot.id}`)}</td><td><select data-step="${esc(slot.id)}">${stepOptions(slot)}</select></td><td>${ioHtml(slot)}</td><td data-uses="${esc(slot.id)}">${usesHtml(slot)}</td></tr>`).join('')}</tbody></table>`).join('')}
           <h4>${tr('sk.app')}</h4>
           <p class="muted">${tr(`sk.plugin.${appSk.plugin}`)} <button data-sk-plugin>${tr('sk.plugin.check')}</button></p>
           <p class="muted">${tr('sk.plugin.how')}</p>
@@ -1398,19 +1417,21 @@ async function openSettings() {
 /plugin install docket-gits@docket-gits</pre>
           <p class="muted">${tr('sk.copy.help', { dir: cfg.agent === 'hermes' ? tr('sk.dir.hermes') : tr('sk.dir.claude') })}</p>
           <table class="repos">
-            <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.kind')}</th><th>${tr('sk.copy')}</th></tr></thead>
-            <tbody>${appSk.skills.map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${tr(`sk.kind.${s.kind}`)}</td><td>${s.kind === 'action' ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}</tbody>
-          </table>`;
+            <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th><th>${tr('sk.copy')}</th></tr></thead>
+            <tbody>${LAYER_ORDER.map((layer) => `<tr><th colspan="4">${tr(`sk.layer.${layer}`)}</th></tr>${appSk.skills.filter((s) => s.layer === layer).map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td><td>${s.fixed ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}`).join('')}</tbody>
+          </table>
+          ${appSk.user.length ? `<h4>${tr('sk.mine')}</h4>
+          <table class="repos"><tbody>${appSk.user.map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table>` : ''}`;
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
-    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
+    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
-    'agent-prompts': ['roles', 'reviewPrompt', 'fixPrompt'],
+    'agent-prompts': ['steps', 'stepsLegacy', 'reviewPrompt', 'fixPrompt'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
     'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks'],
     refresh: ['refreshSeconds', 'pollMinutes', 'pollStartHour', 'pollEndHour'],
@@ -1699,7 +1720,14 @@ async function openSettings() {
       old.hidden = !(cfg.logKeepDays >= 1);
       old.textContent = tr('logs.clearOld', { n: esc(t.value) });
     }
-    if (t.dataset.role) cfg.roles = { ...(cfg.roles || {}), [t.dataset.role]: t.value };
+    // A step's skill: a skill picked anew is no longer one carried over from before the layers
+    if (t.dataset.step) {
+      cfg.steps = { ...(cfg.steps || {}), [t.dataset.step]: t.value };
+      cfg.stepsLegacy = (cfg.stepsLegacy || []).filter((k) => k !== t.dataset.step);
+      const slot = appSk.slots.find((x) => x.id === t.dataset.step);
+      const cell = dlg.querySelector(`[data-uses="${CSS.escape(t.dataset.step)}"]`);
+      if (slot && cell) cell.innerHTML = usesHtml(slot);
+    }
     // The requirement-source MCP: a server config that isn't JSON yet is kept as it was until it is
     if (t.dataset.mcp) {
       const m = { name: '', server: null, tools: [], ...(cfg.flowMcp || {}) };
@@ -1756,6 +1784,12 @@ async function openSettings() {
           lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.lanesOf(imported.lanes, v))]));
           lanesChanged = true;
         }
+        // A file from before the layers has roles instead of steps: the server turns them into steps when it saves
+        if (kind(imported.roles) === 'object' && !('steps' in imported)) {
+          cfg.roles = imported.roles;
+          delete cfg.steps;
+          delete cfg.stepsLegacy;
+        }
         if (LANGS[data.uiLang]) uiLang = data.uiLang;
         if (typeof data.theme === 'string') setTheme(data.theme);
         skills = await fetchSkills();
@@ -1769,6 +1803,7 @@ async function openSettings() {
     if (!['workdir', 'agent', 'hermesHome'].includes(ev.target.dataset.cfg) && ev.target.dataset.field !== 'cwd') return;
     try {
       skills = await fetchSkills();
+      appSk = await fetchAppSkills();
     } catch (e) {
       return toast(e.message);
     }
@@ -1779,12 +1814,14 @@ async function openSettings() {
     // A redraw would reformat the textarea being edited, so only toggle visibility
     if (t.dataset.themePick !== undefined) return setTheme(t.dataset.themePick);
     if (t.closest('[data-flow-settings]') && await FlowSettings.click(t, cfg)) return redrawFlow();
-    // Copy to customise: a default skill under a new name into the user's skills folder, then pick it for a role
+    // Copy to customise: a default skill of any layer under a new name into the user's skills folder (a copied step
+    // skill can then be picked for its step)
     if (t.matches('[data-sk-copy]')) {
       const as = dlg.querySelector(`[data-sk-as="${CSS.escape(t.dataset.skCopy)}"]`)?.value.trim() || '';
       try {
         const res = await api('/api/skills/copy', { method: 'POST', body: { name: t.dataset.skCopy, as } });
         skills = await fetchSkills();
+        appSk = await fetchAppSkills();
         dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
         return toast(tr('sk.copied', { name: res.name, dir: res.dir }), true);
       } catch (err) {
@@ -1792,7 +1829,7 @@ async function openSettings() {
       }
     }
     if (t.matches('[data-sk-plugin]')) {
-      appSk = await api('/api/skills/app?fresh=1');
+      appSk = await fetchAppSkills(true);
       dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
       return;
     }

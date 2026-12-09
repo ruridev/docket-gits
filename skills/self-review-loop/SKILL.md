@@ -1,8 +1,11 @@
 ---
 name: self-review-loop
-description: Reviews the user's own branch, fixes the findings one commit at a time, and reviews again until no finding asks for a change or the round limit is reached; then pushes. A composite skill of docket-gits; a role can use another skill instead.
+description: Reviews the user's own branch, fixes the findings one commit at a time, and reviews again until no finding asks for a change or the round limit is reached; then pushes. A module skill of docket-gits (function skills bundled; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: composite
+  docket-gits-layer: module
+  docket-gits-input: pull-request-rounds
+  docket-gits-output: findings
+  docket-gits-uses: review fix-finding push
 ---
 
 # Self-review until clean

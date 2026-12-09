@@ -1,8 +1,9 @@
 ---
 name: plan
-description: Plans the work for a requirement in the checked-out repository: what to change, in which order, and the tickets to do it in. A judgment skill of docket-gits; a role can use another skill instead, but docket-gits checks that the answer keeps the shape below.
+description: Plans the work for a requirement in the checked-out repository: what to change, in which order, and the tickets to do it in. A function skill of docket-gits (one action; fixed input and output, declared below).
 metadata:
-  docket-gits-kind: judgment
+  docket-gits-layer: function
+  docket-gits-input: requirement
   docket-gits-output: plan
 ---
 

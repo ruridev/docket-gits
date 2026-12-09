@@ -23,7 +23,8 @@ const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
 const { DEFAULT_CONFIG, sharedPrompt } = require('./defaults');
 const skills = require('./skills');
-const { repoTool, actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
+const layers = require('./layers');
+const { repoTool, actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, applySlot, usesStep, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
@@ -1311,8 +1312,29 @@ function remoteAddress(value) {
   return null;
 }
 
-function sanitizeConfig(body) {
+// The steps' skills as saved: a skill newly picked for a step must declare that step's layer, input and output
+// (layers.js slotProblem), else nothing is saved and the user is told why. One kept as it was is checked when it runs.
+// A skill carried over from before the layers stays marked so only while its step keeps it. → { patch } | { error }
+function stepPicks(clean) {
+  if (!('steps' in clean)) return { patch: {} };
+  const before = config.steps || {};
+  const kept = (slot) => (clean.steps[slot] || '') === (before[slot] || '');
+  const legacy = new Set([...(clean.stepsLegacy || []), ...(config.stepsLegacy || []).filter(kept)]);
+  const now = { ...config, ...clean };
+  for (const [slot, ref] of Object.entries(clean.steps)) {
+    if (!ref || legacy.has(slot) || kept(slot)) continue;
+    const p = layers.slotProblem(now, slot, ref);
+    if (p) return { error: E(p.code, p.params) };
+  }
+  return { patch: { stepsLegacy: [...legacy].filter((slot) => clean.steps[slot]) } };
+}
+
+function sanitizeConfig(input) {
   const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
+  // Settings of before the layers (an older settings file) come with roles: they become steps. Only that marks a
+  // step's skill as carried over (stepsLegacy); otherwise the server keeps the marks (stepPicks)
+  const { stepsLegacy: _legacy, ...given } = input || {};
+  const body = input && 'roles' in input ? layers.migrateRoles(input) : given;
   // Consent is recorded only via /api/consent
   const out = Object.fromEntries(Object.entries(body || {}).filter(([k, v]) => k in DEFAULT_CONFIG && k !== 'consentVersion' && k !== 'projectFields' && (kind(v) === kind(DEFAULT_CONFIG[k]) || (k === 'flowViews' && Array.isArray(v))) && !(typeof v === 'number' && !Number.isFinite(v))));
   // Where the workspace's GitHub token is found: a variable name or an account name, never anything else
@@ -1362,8 +1384,10 @@ function sanitizeConfig(body) {
   if ('flowPresets' in out) out.flowPresets = flowsettings.cleanPresets(out.flowPresets);
   // A repository's preset of rules for the requirements flow: the id of one of flowPresets
   if ('repos' in out) for (const v of Object.values(out.repos)) if (v && typeof v === 'object' && 'preset' in v && !(typeof v.preset === 'string' && /^[\w-]{0,40}$/.test(v.preset))) delete v.preset;
-  // A role's skill: one of the plugin's (docket-gits:<name>) or a skill name of the user's; empty: the default
-  if ('roles' in out) out.roles = Object.fromEntries(Object.entries(out.roles).filter(([k, v]) => k in skills.ROLES && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
+  // A step's skill: one of the plugin's (docket-gits:<name>) or a skill name of the user's; empty: the default.
+  // Whether it declares the step's input and output is checked when it is picked (stepPicks)
+  if ('steps' in out) out.steps = Object.fromEntries(Object.entries(out.steps).filter(([k, v]) => k in layers.SLOTS && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
+  if ('stepsLegacy' in out) out.stepsLegacy = out.stepsLegacy.filter((k) => k in layers.SLOTS);
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
   if ('agent' in out && !['claude', 'hermes', 'opencode'].includes(out.agent)) delete out.agent;
   if ('runMode' in out && !runmode.MODES.includes(out.runMode)) delete out.runMode;
@@ -1512,8 +1536,8 @@ async function startAgent(prompt, opts) {
   return channel ? { ...res, wrote: [...channel.wrote], queued: channel.queued.map((i) => ({ id: i.id, action: i.action })) } : res;
 }
 
-// One owner of posting per review run: a run whose skill posted with docket-act (a composite skill such as
-// review-summary-comment) has posted its review, sent or waiting in the pending list. The card then goes to the
+// One owner of posting per review run: a run whose skill posted with docket-act (a step skill such as
+// step-review-summary-comment) has posted its review, sent or waiting in the pending list. The card then goes to the
 // posted lane with nothing left for the board to post, so the same findings never go out twice.
 // wrote: what the run sent or queued (act.js openRun). The card's patch, or null when the board posts as usual
 function postedByRun(wrote) {
@@ -1660,8 +1684,8 @@ function finishReview(key, cwd, res, runId) {
   const posted = postedByRun(res.wrote);
   if (posted) return updateEntry(key, { ...posted, sessionId: res.sessionId, cwd, raw: res.result, summary: extractTagJson(res.result, 'docket-findings')?.summary || null, findings: null, error: null, reviewedAt: Date.now() });
   const parsed = extractTagJson(res.result, 'docket-findings');
-  // The judgment's answer must keep its shape (skills.js CONTRACTS): one that doesn't is shown, never posted
-  const broken = parsed ? skills.checkAnswer('findings', parsed) : null;
+  // The step's answer must keep its shape (layers.js OUTPUTS): one that doesn't is shown, never posted
+  const broken = parsed ? layers.checkAnswer('findings', parsed) : null;
   const findings = broken ? null : normalizeNos(parsed?.findings);
   updateEntry(key, {
     status: 'reviewed',
@@ -1708,13 +1732,23 @@ async function runChecks(at, ws, pr, key, { findings, headSha, cancelled = () =>
   return { results, usage };
 }
 
+// A step whose skill of the user's no longer declares the step's input and output (changed or gone since it was
+// picked) doesn't run: the card says why (layers.js stepProblem). skill, prompt: the repository's own skill and the
+// user's prompt, which come before the step's skill
+function stepBlocked(key, slot, skill, prompt) {
+  const p = usesStep(skill, prompt) ? layers.stepProblem(config, slot) : null;
+  if (p) updateEntry(key, { error: E(p.code, p.params) });
+  return Boolean(p);
+}
+
 function enqueueReview(key, hint = '') {
   const entry = state.prs[key];
   const mapping = repoTool(config.repos[entry.pr.repo]);
+  if (stepBlocked(key, 'review', mapping.skill, sharedPrompt(config, 'reviewPrompt'))) return;
   const cwd = repoCwd(entry.pr.repo);
   const runId = newRunId();
   const checks = config.reviewChecks === true;
-  const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks, skills.roleHead(config, 'review', entry.pr));
+  const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks, layers.stepHead(config, 'review', entry.pr));
   updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null, postedBy: null, runPosts: null });
   const cancelled = () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing';
   enqueue({ key, run: async () => {
@@ -1822,7 +1856,7 @@ function finishMine(key, cwd, res, runId) {
   if (!res.ok) return updateEntry(key, { status: 'idle', error: res.error || E('runFailed') });
   const parsed = extractTagJson(res.result, entry.mode === 'self' ? 'docket-findings' : 'docket-fix-plan');
   const output = entry.mode === 'self' ? 'findings' : 'fix-plan';
-  const broken = parsed ? skills.checkAnswer(output, parsed) : null;
+  const broken = parsed ? layers.checkAnswer(output, parsed) : null;
   if (broken) return updateEntry(key, { status: 'idle', sessionId: res.sessionId, cwd, raw: res.result, error: E('contractBroken', { output, what: broken }) });
   // Include the reasons from the pre-judgment as input for rebut
   // If items isn't an array, map throws and the card stays stuck running
@@ -1843,9 +1877,12 @@ const resultFile = (key) => path.join(resultsDir(), `${key.replace(/[^\w.-]+/g, 
 // The result for the board: without the clone's path
 const resultView = ({ clone, ...r }) => r;
 
-// Reads what a fix run handed back (its answer and its commits in the clone)
+// Reads what a fix run handed back (its answer and its commits in the clone). The answer is the step's output
+// (handback): one that doesn't keep its shape stops here, with what is wrong
 async function collectApply(res, run, pr) {
   if (!res.ok) return res;
+  const broken = layers.checkAnswer('handback', res.structured);
+  if (broken) return { ...res, ok: false, error: E('contractBroken', { output: 'handback', what: broken }) };
   try {
     return { ...res, collected: { ...(await withLock(run.clone, () => collectResult(res.structured, { pr, clone: run.clone, headSha: run.headSha, git, read: (endpoint) => gh(['api', endpoint]).then(JSON.parse), riskyPaths: config.riskyPaths, splitBranch: config.splitBranch }))), clone: run.clone } };
   } catch (e) {
@@ -1908,11 +1945,12 @@ function enqueueMine(key, mode, triage = null, hint = '') {
   const entry = state.mine[key];
   const mapping = repoTool(config.repos[entry.pr.repo]);
   const cwd = repoCwd(entry.pr.repo);
+  if (stepBlocked(key, mode === 'self' ? 'selfReview' : 'fixPlan', mode === 'self' ? mapping.selfSkill : mapping.fixSkill, sharedPrompt(config, mode === 'self' ? 'reviewPrompt' : 'fixPrompt'))) return;
   // A fix plan only reads the comments and the code; a self-review runs checks only when reviews do
   const checks = mode === 'self' && config.reviewChecks === true;
   const prompt = mode === 'self'
-    ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks, skills.roleHead(config, 'selfReview', entry.pr))
-    : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'), skills.roleHead(config, 'fix', entry.pr));
+    ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks, layers.stepHead(config, 'selfReview', entry.pr))
+    : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'), layers.stepHead(config, 'fixPlan', entry.pr));
   const runId = newRunId();
   updateEntry(key, { status: 'queued', mode, runId, triage, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
   enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
@@ -1925,6 +1963,8 @@ function enqueueMine(key, mode, triage = null, hint = '') {
 // Without decisions, follow the PR author's comment (fetched by the server) as instructions
 function enqueueApply(key, decisions, comment = '') {
   const entry = state.mine[key];
+  const tool = repoTool(config.repos[entry.pr.repo]);
+  if (stepBlocked(key, applySlot(entry), entry.mode === 'self' ? tool.selfSkill : tool.fixSkill, sharedPrompt(config, entry.mode === 'self' ? 'reviewPrompt' : 'fixPrompt'))) return;
   updateEntry(key, { status: 'applying', error: null, decisions, checks: null });
   // Only a run that may change code runs the tests (and the setup command they need)
   const checks = applyChecks(entry, decisions);
@@ -2087,18 +2127,21 @@ function flowDeps(whole, index = 0) {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
-      head: (role, pr) => skills.roleHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr) }),
+      head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr) }),
     ownWorktree,
     prWorktree,
     run: async (role, prompt, { ws, pr, mode, tag }) => {
       const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
+      const blocked = layers.stepProblem(config, role);
+      if (blocked) return { ok: false, error: layers.problemText(blocked) };
       // A question-and-answer step has no tools and so no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
       const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
       if (!res.ok) return { ok: false, error: res.error || 'the run failed', logName: name };
       const answer = extractTagJson(res.result, tag);
-      const broken = skills.checkAnswer(skills.ROLES[role].output, answer);
+      // The step's output (layers.js SLOTS), with the function answers in it
+      const broken = layers.checkAnswer(layers.SLOTS[role].output, answer);
       if (broken) return { ok: false, error: `the ${role} step's answer: ${broken}`, logName: name };
       return { ok: true, answer, logName: name, queued: res.queued || [] };
     },
@@ -2222,14 +2265,15 @@ function checkRequirement(id) {
     if (requirementOf(id)?.check?.runId !== runId) return;
     const name = logName(`req-${id}`, 'check');
     const ai = flowsettings.methodFor(config, 'check', req.repo);
-    const head = skills.roleHead({ ...config, agent: ai?.agent || config.agent }, 'check');
-    const res = await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, ai });
+    const blocked = layers.stepProblem(config, 'check');
+    const head = layers.stepHead({ ...config, agent: ai?.agent || config.agent }, 'check');
+    const res = blocked ? { ok: false, error: layers.problemText(blocked) } : await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, ai });
     const now = requirementOf(id);
     if (!now || now.pinned || now.check?.runId !== runId) return;
-    const fail = (error) => putRequirement({ ...now, check: { ...now.check, status: 'failed', error: String(error).slice(0, 500), log: name, runId: null } });
+    const fail = (error) => putRequirement({ ...now, check: { ...now.check, status: 'failed', error: String(error).slice(0, 500), log: blocked ? null : name, runId: null } });
     if (!res.ok) return fail(typeof res.error === 'string' ? res.error : res.error?.params?.message || res.error?.code || 'the check step failed');
     const answer = extractTagJson(res.result, CHECK_TAG);
-    const broken = skills.checkAnswer(skills.ROLES.check.output, answer);
+    const broken = layers.checkAnswer(layers.SLOTS.check.output, answer);
     if (broken) return fail(`the check step's answer: ${broken}`);
     try {
       putRequirement({ ...now, check: done(answer, name) });
@@ -2662,14 +2706,17 @@ async function handleWorkspace(req, res, url) {
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
     return send(res, 200, { skills: listSkills(roots) });
   }
-  // docket-gits' own skills (the plugin), the default skill of each role, and whether Claude Code has the plugin
-  // (fresh: ask Claude Code again, after the user installed it)
+  // docket-gits' own skills (the plugin) with their layers, the steps (slots) with their input, output and default
+  // skill, the user's own step skills (declared, for the workspace's AI; agent: the value being edited), and whether
+  // Claude Code has the plugin (fresh: ask Claude Code again, after the user installed it)
   if (req.method === 'GET' && url.pathname === '/api/skills/app') {
     if (url.searchParams.get('fresh') === '1') skills.forgetPlugin();
     const p = await skills.claudePlugin().catch(() => null);
+    const agent = url.searchParams.get('agent');
     return send(res, 200, {
-      skills: skills.appSkills().map(({ name, kind, output, description }) => ({ name, kind, output, description })),
-      roles: Object.fromEntries(Object.entries(skills.ROLES).map(([role, r]) => [role, skills.pluginRef(r.skill)])),
+      skills: skills.appSkills().map(({ name, layer, input, output, uses, description }) => ({ name, layer, input, output, uses, description, fixed: skills.isAction({ layer, input }) })),
+      slots: Object.entries(layers.SLOTS).map(([id, s]) => ({ id, flow: s.flow, input: s.input, output: s.output, skill: skills.pluginRef(s.skill), off: s.off === true })),
+      user: layers.userSteps({ ...config, ...(['claude', 'hermes', 'opencode'].includes(agent) && { agent }) }),
       plugin: !p ? 'none' : !p.enabled ? 'off' : p.same ? 'on' : 'old',
     });
   }
@@ -2686,7 +2733,7 @@ async function handleWorkspace(req, res, url) {
   }
 
   const body = await readBody(req);
-  // Copy to customise: one of the plugin's judgment or composite skills, under a new name, into the skills folder of the
+  // Copy to customise: one of the plugin's skills (any layer but docket-act's actions), under a new name, into the skills folder of the
   // workspace's AI (Claude Code's, or the Hermes home's). Only on the user's request; nothing there is written over
   if (req.method === 'POST' && url.pathname === '/api/skills/copy') {
     const dest = config.agent === 'hermes' ? path.join(hermes.hermesHome(config.hermesHome), 'skills') : skills.claudeSkillsDir();
@@ -2715,7 +2762,10 @@ async function handleWorkspace(req, res, url) {
     // Easy mode is turned on only with the user's confirmation of its warning (runmode.js)
     const refused = runmode.changeError(W().config, body);
     if (refused) return send(res, 400, { error: E(refused) });
-    setConfig(sanitizeConfig(body));
+    const clean = sanitizeConfig(body);
+    const picked = stepPicks(clean);
+    if (picked.error) return send(res, 400, { error: picked.error });
+    setConfig({ ...clean, ...picked.patch });
     pump();
     schedulePoll();
     return send(res, 200, { config: W().config });
@@ -2902,7 +2952,9 @@ function openWorkspace({ id, name }) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
   // provider / codex* were settings while Codex was supported: drop them too
-  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...saved } = readJson(path.join(dir, 'config.json'), {});
+  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...read } = readJson(path.join(dir, 'config.json'), {});
+  // roles were the skills of each run before the layers: they become the steps' skills (layers.js migrateRoles)
+  const saved = layers.migrateRoles(read);
   for (const k of workspaces.APP_KEYS) delete saved[k];
   // 30 days was the default, and saving the settings saves every value shown: such a 30 is not a choice of the
   // user's, so it gives way to the default (logs kept until deleted)
