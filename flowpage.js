@@ -56,11 +56,14 @@ const reqPrHtml = (repo, pr) => (pr.number == null ? `${esc(repo)} <code>${esc(p
 function reqChips(r, part = null) {
   const j = (part || (r.job ? reqCurrent(r) : null))?.job;
   const chip = (cls, text, title = '') => `<span class="chip${cls ? ` ${cls}` : ''}"${title ? ` title="${esc(title)}"` : ''}>${text}</span>`;
+  // Its run waits for a local-model run on this PC (localgate.js), and why
+  const wait = board.waits?.[`req:${r.id}`];
+  const waitChip = wait ? chip('hold', esc(waitText(wait))) : '';
   if (!j) {
     if (r.reading?.status === 'running') return chip('', `<span class="spin"></span> ${tr('req.reading')}`);
     if (r.reading?.status === 'failed') return chip('err', tr('rf.readFailedShort'));
     const c = r.check;
-    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}`);
+    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}`) + waitChip;
     if (c?.status === 'failed') return chip('err', tr('rf.checkFailed'));
     if (c?.status === 'done' && c.hash === r.draftHash) return c.questions.length ? chip('hold', tr('rf.questions', { n: c.questions.length })) : chip('ok', tr('rf.ready'));
     return chip('draft', tr('rf.draft'));
@@ -73,6 +76,7 @@ function reqChips(r, part = null) {
   // Together: through its checks, waiting for the other repositories before the merges
   else if (j.state === 'ready') out.push(chip('', tr('req.state.ready')));
   else if (j.merged) out.push(chip('merged', tr('rf.mergedChip')));
+  if (waitChip && !part) out.push(waitChip);
   if (j.round > 1 && j.state !== 'done') out.push(chip('', tr('req.round', { n: j.round })));
   if (j.warn && j.state !== 'done') out.push(chip('off', tr('req.warn')));
   if (!part && r.more?.length && r.job) {

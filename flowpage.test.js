@@ -174,3 +174,14 @@ test('a requirement over two repositories: its card follows the part at work, an
   p.run(`reqOpen = { id: 'm', tab: 'report', part: 0, shown: '' }; renderReqDialog()`);
   assert.match(p.el('req-dlg').innerHTML, /href="https:\/\/github.com\/alice\/shop\/pull\/7"/);
 });
+
+test('requirement cards: one whose run waits for a local-model run says why', () => {
+  const running = { status: 'running', hash: 'h', questions: [], passed: [], error: null, log: null, runId: 'r', at: 1 };
+  const p = page({ requirements: [req('a', { check: running }), req('b', { pinned, job: job({ state: 'running', step: 'code' }) }), req('c')], config: { repos: { 'alice/shop': {} } },
+    waits: { 'req:a': { kind: 'memory', free: 1.5, need: 4 }, 'req:b': { kind: 'local', limit: 1 } } });
+  p.run('renderRequirements()');
+  const html = p.el('requirements').innerHTML;
+  assert.match(html, /Waiting for memory: 1.5 GB free, 4 GB needed/);
+  assert.match(html, /Waiting for a local-model run \(at most 1 at once on this PC\)/);
+  assert.equal(html.match(/Waiting for/g).length, 2);
+});
