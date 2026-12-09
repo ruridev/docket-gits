@@ -84,18 +84,23 @@ It leaves a card to you (**Over to you**, with the reason on hover) when:
 
 ### Requirements
 
-The **Requirements** tab is docket-gits' second flow: a finished requirements document goes in, and a merged pull request and a report come out, with no human step in between unless something needs you.
+The **Requirements** tab is docket-gits' second flow: a finished requirements document goes in, and a merged pull request and a report come out, with no human step in between unless something needs you or you asked for one. Each requirement is a card in the lanes Intake, Plan, Develop, Merge, Your check and Done; a card that needs you is marked, and **Needs a look** shows only those. Click a card for its dialog: what to decide comes first, then its report, progress, pinned requirement and plan.
 
-1. Add a requirement: the repository, the branch to merge into, and the text: pasted, from a Markdown or text file, or read by the workspace's requirement-source MCP server (**Settings → Checks before publishing → Requirements flow**).
-2. Check the text, edit it if needed, and press **Start**. The text is pinned as shown (with its SHA-256); later changes to the source don't reach the flow. A changed requirement goes in as a new one.
+1. Add a requirement with **+ Requirement**: the repository, the branch to merge into, and the text: pasted, from a Markdown or text file, or read by the workspace's requirement-source MCP server (**Settings → Requirements flow**).
+2. The workspace's checks read it (**Settings → Requirements flow → Checks before the start**): a section the document must have, checked by docket-gits, or a point an AI checks the document covers, only when its condition holds. The card's dialog shows the text beside their questions. Answer them (a question that isn't required can be skipped: it is decided while planning and written in the report), edit the text if needed, and press **Start**. The text is pinned as shown, with your answers under it (with its SHA-256); later changes to the source don't reach the flow. A changed requirement goes in as a new one.
 3. The flow runs on its own:
    - **Plan**: the `plan` skill reads the repository and plans the work in tickets.
    - **Code**: the `implement` skill does the tickets with tests, one commit each, in the flow's own branch. docket-gits pushes it and opens the pull request (yours).
    - **Review and fix**: the `self-review-loop` skill reviews the pull request against the requirement, fixes what it finds and pushes.
    - **Tests**: the repository's test command, run by docket-gits in the sandbox on the pushed head. Failing tests or findings that still ask for a change start the next round from the code step.
    - **Gate**: changes to CI settings, dependencies, migrations, sign-in or permission files and the flagged paths wait for you (on by default).
-   - **Merge** of exactly the head the tests passed on, then the **report**.
-4. A job waits for you (**Waiting for you**, counted on the tab) when: the gate holds the change (**Approve and merge**), the code changes flagged files before they are pushed (**Approve and push**), a push of the review loop waits in **Approvals**, the repository has no test command or there is no sandbox for it (in safe mode; in [easy mode](#run-mode) the tests run without it), or it has gone 15 rounds (**Resume** gives it more). Past 5 rounds it goes on but asks you to take a look. **Start over** plans again on a new branch.
+   - **Merge** of exactly the head the tests passed on, then the **report**, written from what the flow kept.
+4. A job waits for you (**Waiting for you**, counted on the tab) when: the gate holds the change (**Approve and merge**), the code changes flagged files before they are pushed (**Approve and push**), a push of the review loop waits in **Approvals**, the repository has no test command or there is no sandbox for it (in safe mode; in [easy mode](#run-mode) the tests run without it), it has gone as many rounds as the settings allow (15 by default; **Resume** gives it as many more), or you asked to look after a step (**Go on**). Past 5 rounds (by default) it goes on but asks you to take a look. **Start over** plans again on a new branch.
+
+**Settings → Requirements flow** holds the rest:
+- **Waits and rounds**: the steps to wait for you after (the plan, the code before it is pushed, the review loop, the tests before the merge, the report: the card then stays in **Your check**), the gate for risky changes, and the round limits. A wait only adds you: the tests, the gate and `docket-act`'s rules apply the same after it.
+- **Which AI runs each step**: name ways to run (Claude Code, Hermes Agent or OpenCode, a model, an effort) and pick one per step, for every repository or for one. Empty: the workspace's AI. The checks and the report only answer, with no tools at all; the plan, code and review loop use tools in the sandbox.
+- **Presets**: rules per language or framework (lint rules, structure rules, other rules), picked per repository and followed by the plan, code and review loop. **Put in the repository** adds a requirement that makes its machine rules the repository's own checks.
 
 Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged. Each step's skill can be changed under **Settings → Skills**. The flow merges only through `docket-act`'s rule; see [SECURITY.md](SECURITY.md#the-requirements-flow).
 

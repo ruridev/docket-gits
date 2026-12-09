@@ -635,7 +635,7 @@ test('postLang: uses per-author language; unset or unknown falls back to the out
 });
 
 test('i18n: every language has the same keys and all server error codes are translated', () => {
-  const html = ['i18n.js', 'app.js', 'plan.js', 'main.js'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+  const html = ['i18n.js', 'app.js', 'flowpage.js', 'plan.js', 'main.js'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const I18N = new Function(`return ${/const I18N = (\{[\s\S]*?\n\});/.exec(html)[1]}`)();
   const keys = Object.keys(I18N.ja).sort();
   for (const l of ['ko', 'en']) assert.deepEqual(Object.keys(I18N[l]).sort(), keys, l);
@@ -816,7 +816,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1135,7 +1135,7 @@ test('HTTP: API needs the custom header and the session; data is private; CSP al
     assert.equal((await call('/api/auth/setup', { name: 'mallory', password: 'something long' })).status, 409);
     assert.equal((await call('/api/logs')).status, 200);
     assert.match(await (await call('/')).text(), /<title>docket-gits<\/title>/);
-    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/app.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
+    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/app.js', '/flowpage.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
     assert.equal((await call('/api/consent', {})).status, 200);
     // Inherited names are not state entries
     for (const key of ['constructor', '__proto__', 'mine:constructor']) {
@@ -1843,7 +1843,7 @@ test('postedByRun: a review run that posted with docket-act owns posting; the bo
   assert.equal(autoStep('prs', card, 1), null);
 });
 
-test('HTTP requirements: the start gate pins only the text the user saw, and a pinned text never changes', async () => {
+test('HTTP requirements: the start gate pins only the text the user saw, with the answers to its checks, and a pinned text never changes', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-req-'));
   const data = path.join(dir, 'data');
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
@@ -1855,11 +1855,14 @@ test('HTTP requirements: the start gate pins only the text the user saw, and a p
       child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
     });
     const session = await signUp(port, data);
-    const call = (p, body) => fetch(`http://localhost:${port}${p}`, { method: body ? 'POST' : 'GET', headers: session, body: body && JSON.stringify(body) });
+    const call = (p, body, method = body ? 'POST' : 'GET') => fetch(`http://localhost:${port}${p}`, { method, headers: session, body: body && JSON.stringify(body) });
     const text = '# Export\nUsers can export orders as CSV.';
     // Runs wait for the consent, like every other run
     assert.equal((await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).status, 403);
     assert.equal((await call('/api/consent', {})).status, 200);
+    // Checks a machine can do: a section the document must have (no AI run)
+    const views = [{ name: 'Done when', how: 'section', required: true }, { name: 'Background', how: 'section', required: false }];
+    assert.equal((await call('/api/config', { flowViews: views }, 'PUT')).status, 200);
     assert.equal((await call('/api/requirements', { kind: 'paste', repo: '../etc', base: 'main', text })).status, 400);
     const { id } = await (await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).json();
     const board = async () => (await (await call('/api/board')).json()).requirements.find((r) => r.id === id);
@@ -1867,16 +1870,35 @@ test('HTTP requirements: the start gate pins only the text the user saw, and a p
     // The draft changed after the user looked at it: not pinned
     assert.equal((await call('/api/requirements/draft', { id, text: `${text}\nAnd as JSON.` })).status, 200);
     assert.equal((await call('/api/requirements/start', { id, seen: requirements.hashOf(text) })).status, 400);
-    const shown = (await board()).draftHash;
-    assert.equal((await call('/api/requirements/start', { id, seen: shown })).status, 200);
+    const checked = await board();
+    assert.equal(checked.check.status, 'done');
+    assert.equal(checked.check.hash, checked.draftHash);
+    assert.deepEqual(checked.check.questions.map((q) => [q.name, q.required]), [['Done when', true], ['Background', false]]);
+    const shown = checked.draftHash;
+    const [done, background] = checked.check.questions.map((q) => q.id);
+    // A required question can't be skipped; one that isn't can
+    assert.equal((await call('/api/requirements/start', { id, seen: shown, skipped: [done, background] })).status, 400);
+    assert.equal((await call('/api/requirements/start', { id, seen: shown, answers: { [done]: 'A CSV file downloads.' }, skipped: [background], lang: 'en' })).status, 200);
     const pinned = await board();
-    assert.equal(pinned.pinned.text, `${text}\nAnd as JSON.`);
-    assert.equal(pinned.pinned.hash, shown);
+    assert.equal(pinned.pinned.text, `${text}\nAnd as JSON.\n\n## Supplement\n\n### Done when\n\nA CSV file downloads.\n\n## Skipped questions (decided while planning and written in the report)\n\n- Background\n`);
+    assert.equal(pinned.pinned.hash, requirements.hashOf(pinned.pinned.text));
+    assert.deepEqual(pinned.skipped, [background]);
     assert.ok(pinned.job);
     // Pinned: neither the draft nor a second start changes it
     assert.equal((await call('/api/requirements/draft', { id, text: 'Delete all orders.' })).status, 409);
     assert.equal((await call('/api/requirements/start', { id, seen: requirements.hashOf('Delete all orders.') })).status, 409);
-    assert.equal((await board()).pinned.text, `${text}\nAnd as JSON.`);
+    assert.equal((await board()).pinned.text, pinned.pinned.text);
+    // A content check needs the check step (an AI run, which can't start here): until it has run, nothing starts
+    assert.equal((await call('/api/config', { flowViews: [{ name: 'Permissions', how: 'content', check: 'Who may use it?', required: true }] }, 'PUT')).status, 200);
+    const other = (await (await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).json()).id;
+    let failed;
+    for (let i = 0; i < 50 && !failed; i++) {
+      const r = (await (await call('/api/board')).json()).requirements.find((x) => x.id === other);
+      if (r.check?.status === 'failed') failed = r;
+      else await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(failed, 'the check step failed (no AI here)');
+    assert.equal((await call('/api/requirements/start', { id: other, seen: failed.draftHash })).status, 409);
   } finally {
     child.kill();
   }

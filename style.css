@@ -221,9 +221,31 @@
   .pending-item .pending-body { white-space: pre-wrap; word-break: break-word; background: var(--lane); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; font: inherit; }
   .pending-item .pending-actions { display: flex; gap: 8px; margin-top: 10px; }
   .pending-acts { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .pending-item .req-del { margin-left: auto; }
   .req-draft, .req-new textarea { width: 100%; box-sizing: border-box; font: inherit; }
   .req-new .form-row input:not([type=file]), .req-new .form-row select { min-width: 16em; }
+  /* Requirements: lanes like the boards, a card's dialog with the text beside its questions */
+  #requirements { max-width: none; }
+  .req-bar { display: flex; align-items: center; gap: 8px; }
+  .req-bar h2 { margin: 0; }
+  .req-bar button.on, .req-tabs button.on { border-color: var(--accent); color: var(--accent); }
+  #requirements .req-board { padding: 8px 0 0; }
+  .req-board .lane { min-height: 40vh; }
+  .card.req-card.attn { border-left: 3px solid var(--warn); }
+  .req-dlg { width: min(1100px, calc(100vw - 32px)); }
+  .req-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .req-split .req-draft { min-height: 50vh; }
+  .req-qs { max-height: 60vh; overflow: auto; }
+  .req-q textarea { width: 100%; box-sizing: border-box; font: inherit; margin: 6px 0 2px; }
+  .req-q p { margin: 4px 0; }
+  .req-q blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid var(--border); }
+  .req-decide { border: 1px solid var(--warn); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+  .req-decide.err { border-color: var(--danger); }
+  .req-decide p { margin: 0 0 6px; }
+  .req-tabs { margin-bottom: 10px; }
+  .req-text { white-space: pre-wrap; word-break: break-word; }
+  .flow-grid select.set { border-color: var(--accent); }
+  .flow-views input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
+  @media (max-width: 800px) { .req-split { grid-template-columns: 1fr; } }
   .pending-acts td { padding: 4px 8px 4px 0; border-top: 1px solid var(--border); vertical-align: top; }
   .tip summary { cursor: pointer; font-weight: 600; }
   /* Tip illustrations. Drawn by passing fake data to the real render functions (not interactive) */

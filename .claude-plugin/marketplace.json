@@ -6,7 +6,7 @@
     {
       "name": "docket-gits",
       "source": "./",
-      "description": "The skills docket-gits runs are made of: actions on the pull request (through docket-act), judgments (review, plan, implement, fix one finding, report) and composites of them."
+      "description": "The skills docket-gits runs are made of: actions on the pull request (through docket-act), judgments (review, check a requirement, plan, implement, fix one finding, report) and composites of them."
     }
   ]
 }

@@ -1,0 +1,538 @@
+// ---------- Requirements: the second flow's board, its card dialog and its settings ----------
+// A requirement goes in pasted, from a file (read here, sent as text) or read by the workspace's MCP step. Its checks
+// run on the draft (flowsettings.js); the card's dialog shows the text on the left and the questions on the right, and
+// starting pins exactly the text shown with the answers (its hash goes with the request). After that the card moves
+// along the lanes with its job; one that waits for the user stays in its lane, marked, and the dialog says what to do.
+// Uses app.js' helpers ($, esc, tr, api, toast, load, board, confirmTwice, armedLabel, safeUrl, ago).
+
+const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'gate', 'merge', 'report', 'done'];
+const REQ_LANES = ['intake', 'plan', 'develop', 'merge', 'human', 'done'];
+const REQ_LANE_OF = { plan: 'plan', code: 'develop', push: 'develop', loop: 'develop', test: 'develop', gate: 'merge', merge: 'merge', report: 'merge', done: 'human' };
+const REQ_LANE_COLOR = { intake: 'var(--muted)', plan: 'var(--accent)', develop: 'var(--orange)', merge: 'var(--merged)', human: 'var(--warn)', done: 'var(--ok)' };
+
+let reqShown = '';
+let reqAttnOnly = false;
+let reqOpen = null; // { id, tab, shown }
+const reqDrafts = {}; // Draft text being edited, by requirement id (kept across redraws)
+const reqAnswers = {}; // Answers being written, by requirement id: { [question id]: text }
+const reqSkips = {}; // Questions the user skips, by requirement id: Set of question ids
+
+// The lane a card sits in: its job's step, the human lane while it waits after its report, done once done
+function reqLane(r) {
+  const j = r.job;
+  if (!j) return 'intake';
+  if (j.state === 'done') return 'done';
+  if (j.state === 'held' && j.hold === 'human' && j.after === 'report') return 'human';
+  return REQ_LANE_OF[j.step] || 'plan';
+}
+
+// Whether the card needs the user: something to decide or answer, or a step that failed
+function reqAttn(r) {
+  const j = r.job;
+  if (j) return j.state === 'held' || j.state === 'failed' || j.warn === true;
+  if (r.reading?.status === 'failed') return true;
+  return r.check?.status === 'failed' || (r.check?.status === 'done' && r.check.questions.length > 0 && r.check.hash === r.draftHash);
+}
+
+const reqStep = (step) => tr(`req.step.${REQ_STEPS.includes(step) ? step : 'plan'}`);
+const reqBusy = (r) => ['queued', 'running'].includes(r.job?.state) || r.reading?.status === 'running' || r.check?.status === 'running';
+
+// What the card says about where it is: one chip per fact
+function reqChips(r) {
+  const j = r.job;
+  const chip = (cls, text, title = '') => `<span class="chip${cls ? ` ${cls}` : ''}"${title ? ` title="${esc(title)}"` : ''}>${text}</span>`;
+  if (!j) {
+    if (r.reading?.status === 'running') return chip('', `<span class="spin"></span> ${tr('req.reading')}`);
+    if (r.reading?.status === 'failed') return chip('err', tr('rf.readFailedShort'));
+    const c = r.check;
+    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}`);
+    if (c?.status === 'failed') return chip('err', tr('rf.checkFailed'));
+    if (c?.status === 'done' && c.hash === r.draftHash) return c.questions.length ? chip('hold', tr('rf.questions', { n: c.questions.length })) : chip('ok', tr('rf.ready'));
+    return chip('draft', tr('rf.draft'));
+  }
+  const out = [];
+  if (j.state === 'running') out.push(chip('', `<span class="spin"></span> ${esc(reqStep(j.step))}`));
+  else if (j.state === 'queued') out.push(chip('', tr('req.state.queued')));
+  else if (j.state === 'held') out.push(chip('hold', j.hold === 'human' ? tr('rf.waitAfter', { step: esc(reqStep(j.after)) }) : tr('req.state.held'), tr(`req.hold.${j.hold}`)));
+  else if (j.state === 'failed') out.push(chip('err', tr('req.state.failed')));
+  else if (j.merged) out.push(chip('merged', tr('rf.mergedChip')));
+  if (j.round > 1 && j.state !== 'done') out.push(chip('', tr('req.round', { n: j.round })));
+  if (j.warn && j.state !== 'done') out.push(chip('off', tr('req.warn')));
+  return out.join('');
+}
+
+function reqCard(r) {
+  return `<div class="card clickable req-card${reqAttn(r) ? ' attn' : ''}" data-req-open="${esc(r.id)}" tabindex="0">
+    <div class="chips"><span class="chip">${esc(r.repo)}</span></div>
+    <div class="title">${esc(r.title)}</div>
+    <div class="chips foot">${reqChips(r)}</div>
+  </div>`;
+}
+
+function renderRequirements() {
+  const list = board.requirements || [];
+  const sig = JSON.stringify([list, lang, reqAttnOnly]);
+  if (sig !== reqShown) {
+    reqShown = sig;
+    const attn = list.filter(reqAttn).length;
+    const shown = reqAttnOnly ? list.filter(reqAttn) : list;
+    const repos = Object.keys(board.config.repos || {});
+    $('#requirements').innerHTML = `<div class="req-bar"><h2>${tr('req.head')}</h2><span class="grow"></span>
+        <button data-req-attn class="${reqAttnOnly ? 'on' : ''}" aria-pressed="${reqAttnOnly}" ${attn || reqAttnOnly ? '' : 'disabled'}>${tr('rf.attn', { n: attn })}</button></div>
+      <p class="muted">${tr('req.help')}</p>
+      <div class="board req-board">${REQ_LANES.map((l) => {
+        const cards = shown.filter((r) => reqLane(r) === l).sort((a, b) => b.createdAt - a.createdAt);
+        const add = l === 'intake' ? `<span class="grow"></span><button data-req-new ${repos.length ? '' : `disabled title="${esc(tr('req.noRepos'))}"`}>${tr('rf.add')}</button>` : '';
+        return `<section class="lane" data-req-lane="${l}"><h2><span class="dot" style="border-color:${REQ_LANE_COLOR[l]}"></span>${tr(`rf.lane.${l}`)}<span class="count">${cards.length}</span>${add}</h2>
+          ${cards.map(reqCard).join('') || `<div class="muted" style="padding:4px">${tr('none')}</div>`}</section>`;
+      }).join('')}</div>
+      ${repos.length ? '' : `<p><a href="#settings">${tr('req.noRepos')}</a></p>`}`;
+  }
+  if (reqOpen && $('#req-dlg').open) renderReqDialog();
+}
+
+// ---------- The card's dialog ----------
+
+function reqQuestion(r, q) {
+  const answer = reqAnswers[r.id]?.[q.id] ?? '';
+  const skipped = reqSkips[r.id]?.has(q.id);
+  return `<div class="finding req-q">
+    <div class="head"><b>${esc(q.name)}</b>${q.required ? `<span class="chip hold">${tr('rf.required')}</span>` : ''}</div>
+    <p>${q.how === 'section' ? tr('rf.needSection', { title: esc(q.title) }) : esc(q.text)}</p>
+    ${q.why ? `<p class="muted">${esc(q.why)}</p>` : ''}
+    ${q.quote ? `<blockquote class="muted">${esc(q.quote)}</blockquote>` : ''}
+    <textarea data-req-answer="${esc(q.id)}" rows="3" ${skipped ? 'disabled' : ''} placeholder="${esc(tr('rf.answerPh'))}">${esc(answer)}</textarea>
+    ${q.required ? '' : `<label class="muted"><input type="checkbox" data-req-skip="${esc(q.id)}" ${skipped ? 'checked' : ''}> ${tr('rf.skip')}</label>`}
+  </div>`;
+}
+
+// Before the start gate: the text on the left, the checks' questions on the right, the start at the bottom
+function reqIntakeBody(r) {
+  const reading = r.reading?.status === 'running';
+  const edited = reqDrafts[r.id] !== undefined && reqDrafts[r.id] !== r.draft;
+  const c = r.check;
+  const current = c && c.hash === r.draftHash && !edited;
+  let side;
+  if (reading || !r.draft.trim()) side = `<p class="muted">${tr('rf.noText')}</p>`;
+  else if (edited || !c) side = `<p class="muted">${tr('rf.saveToCheck')}</p>`;
+  else if (c.status === 'running') side = `<p class="muted"><span class="spin"></span> ${tr('rf.checking')}</p>`;
+  else if (c.status === 'failed') side = `<div class="banner" style="margin:0 0 8px">${tr('rf.checkFailedMsg', { msg: esc(c.error || '') })}</div>`;
+  else {
+    const qs = current ? c.questions : [];
+    side = `${qs.length ? `<p>${tr('rf.questionsHelp', { n: qs.length })}</p>${qs.map((q) => reqQuestion(r, q)).join('')}` : `<p>${tr('rf.noQuestions')}</p>`}
+      ${c.passed.length ? `<details><summary class="muted">${tr('rf.passed', { n: c.passed.length })}</summary><ul>${c.passed.map((p) => `<li>${esc(p.name)}${p.verdict === 'na' ? ` <span class="muted">${tr('rf.notApplies')}</span>` : ''}${p.note ? `<div class="muted">${esc(p.note)}</div>` : ''}</li>`).join('')}</ul></details>` : ''}`;
+  }
+  const src = r.source.kind === 'mcp' ? `MCP: ${esc(r.source.ref)}` : r.source.kind === 'file' ? `${tr('req.kind.file')}: ${esc(r.source.name)}` : tr('req.kind.paste');
+  const canStart = !reading && current && c.status === 'done' && r.draft.trim();
+  return {
+    body: `${r.reading?.status === 'failed' ? `<div class="banner" style="margin:0 0 8px">${tr('req.readFailed', { msg: esc(r.reading.error || '') })} <button data-req-read="${esc(r.id)}">${tr('req.readAgain')}</button></div>` : ''}
+      <div class="req-split">
+        <div><div class="muted">${src}</div>${reading ? `<p class="muted"><span class="spin"></span> ${tr('req.reading')}</p>` : `<textarea class="req-draft" data-req-draft="${esc(r.id)}" rows="20" spellcheck="false">${esc(reqDrafts[r.id] ?? r.draft)}</textarea>`}</div>
+        <div class="req-qs">${side}</div>
+      </div>`,
+    foot: `${reqBusy(r) ? '' : `<button data-req-del="${esc(r.id)}">${armedLabel(`req-del:${r.id}`, tr('req.delete'), tr('req.confirmDelete'))}</button>`}
+      <span style="flex:1"></span><span class="muted">${tr('req.startHelp')}</span>
+      ${reading || c?.status === 'running' ? '' : `<button data-req-check="${esc(r.id)}">${tr('rf.checkAgain')}</button>`}
+      ${reading ? '' : `<button data-req-save="${esc(r.id)}" ${edited ? '' : 'disabled'}>${tr('save')}</button>`}
+      <button class="primary" data-req-start="${esc(r.id)}" ${canStart ? '' : 'disabled'}>${tr('req.start')}</button>`,
+  };
+}
+
+// What the user decides on a card that waits for them, above everything else
+function reqDecision(r) {
+  const j = r.job;
+  if (j.state === 'failed') return `<div class="req-decide err"><p>${tr('req.failed', { msg: esc(j.error || '') })}</p><div class="pending-actions"><button class="primary" data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
+  if (j.state !== 'held') return '';
+  const risky = j.gate?.risky?.length && ['gate', 'risky_push'].includes(j.hold) ? `<p class="muted">${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}</p>` : '';
+  const approve = ['gate', 'risky_push', 'human'].includes(j.hold);
+  const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : j.hold === 'human' ? 'rf.goOn' : 'req.resume';
+  return `<div class="req-decide"><p>${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}
+    <div class="pending-actions"><button class="primary" data-req-held="${approve ? 'approve' : 'resume'}" data-req="${esc(r.id)}">${tr(label)}</button>
+    <button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
+}
+
+const REQ_TABS = ['report', 'progress', 'requirement', 'plan'];
+function reqTabBody(r, tab) {
+  const j = r.job;
+  if (tab === 'report') {
+    return `${j.merged ? `<p>${j.pr ? `<a href="${esc(safeUrl(j.pr.url))}" target="docket-viewer">${esc(r.repo)}#${esc(j.pr.number)}</a> ` : ''}${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}</p>` : ''}
+      ${j.report ? `<h4>${esc(j.report.title)}</h4><div class="pending-body req-text">${esc(j.report.body)}</div>` : `<p class="muted">${tr('rf.noReport')}</p>`}`;
+  }
+  if (tab === 'requirement') {
+    const answered = Object.keys(r.answers || {}).length;
+    return `<p class="muted">${tr('req.pinned', { hash: esc(r.pinned.hash.slice(0, 12)) })}${answered || r.skipped?.length ? ` ${tr('rf.answered', { n: answered, s: r.skipped?.length || 0 })}` : ''}</p>
+      <div class="pending-body req-text">${esc(r.pinned.text)}</div>`;
+  }
+  if (tab === 'plan') {
+    if (!j.plan) return `<p class="muted">${tr('rf.noPlan')}</p>`;
+    return `<div class="pending-body req-text">${esc(j.plan)}</div>
+      <h4>${tr('rf.tickets', { n: j.tickets.length })}</h4><ol>${j.tickets.map((t) => `<li><b>${esc(t.title)}</b><div class="muted req-text">${esc(t.body)}</div></li>`).join('')}</ol>
+      ${j.open?.length ? `<h4>${tr('rf.open')}</h4><ul>${j.open.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}`;
+  }
+  const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${esc(rd.code || '—')}</td>
+    <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>` : '—'}</td>
+    <td>${rd.findings ? rd.findings.length : '—'}</td></tr>`).join('');
+  return `<div class="form-row"><label>${tr('rf.now')}</label><div class="chips">${reqChips(r)}<span class="chip">${esc(reqStep(j.step))}</span></div></div>
+    ${j.pr ? `<div class="form-row"><label>${tr('rf.pr')}</label><a href="${esc(safeUrl(j.pr.url))}" target="docket-viewer">${esc(r.repo)}#${esc(j.pr.number)}</a></div>` : ''}
+    ${j.gate ? `<div class="form-row"><label>${tr('rf.gate')}</label><span>${j.gate.off ? tr('rf.gateOff') : j.gate.risky.length ? `${j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(' ')}${j.gate.approved ? ` <span class="chip ok">${tr('rf.approved')}</span>` : ''}` : tr('rf.gateClear')}</span></div>` : ''}
+    ${rows ? `<table class="repos req-rounds"><thead><tr><th>${tr('rf.round')}</th><th>${tr('rf.code')}</th><th>${tr('rf.tests')}</th><th>${tr('rf.findings')}</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+    ${j.logs?.length ? `<details><summary class="muted">${tr('rf.logs', { n: j.logs.length })}</summary><ul>${j.logs.map((l) => `<li><code>${esc(l)}</code></li>`).join('')}</ul></details>` : ''}`;
+}
+
+function renderReqDialog() {
+  const dlg = $('#req-dlg');
+  const r = (board.requirements || []).find((x) => x.id === reqOpen?.id);
+  if (!r) {
+    reqOpen = null;
+    return dlg.open && dlg.close();
+  }
+  const sig = JSON.stringify([r, lang, reqOpen.tab, armed?.id]);
+  // Don't redraw under the user's typing
+  if (sig === reqOpen.shown || (dlg.open && dlg.contains(document.activeElement) && document.activeElement.matches('textarea, input'))) return;
+  reqOpen.shown = sig;
+  const head = `<div class="dlg-head"><h3>${esc(r.title)}</h3><span class="chip">${esc(r.repo)}</span><span class="chip">${tr('rf.into', { base: esc(r.base) })}</span><button data-close>${tr('close')}</button></div>`;
+  if (!r.pinned) {
+    const { body, foot } = reqIntakeBody(r);
+    dlg.innerHTML = `${head}<div class="dlg-body">${body}</div><div class="dlg-foot">${foot}</div>`;
+    return;
+  }
+  const tab = REQ_TABS.includes(reqOpen.tab) ? reqOpen.tab : (r.job?.report || r.job?.state === 'done' ? 'report' : 'progress');
+  dlg.innerHTML = `${head}<div class="dlg-body">${r.job ? reqDecision(r) : ''}
+      <div class="seg req-tabs" role="tablist">${REQ_TABS.map((t) => `<button role="tab" aria-selected="${t === tab}" class="${t === tab ? 'on' : ''}" data-req-tab="${t}">${tr(`rf.tab.${t}`)}</button>`).join('')}</div>
+      <div class="req-tab">${r.job ? reqTabBody(r, tab) : ''}</div></div>
+    <div class="dlg-foot">${reqBusy(r) ? '' : `<button data-req-del="${esc(r.id)}">${armedLabel(`req-del:${r.id}`, tr('req.delete'), tr('req.confirmDelete'))}</button>`}<span style="flex:1"></span><button data-close>${tr('close')}</button></div>`;
+}
+
+function openReqDialog(id) {
+  reqOpen = { id, tab: null, shown: '' };
+  renderReqDialog();
+  if (!$('#req-dlg').open) $('#req-dlg').showModal();
+}
+
+// ---------- A new requirement ----------
+
+function openReqNew() {
+  const dlg = $('#req-new-dlg');
+  const repos = Object.keys(board.config.repos || {});
+  const mcp = board.config.flowMcp?.name && board.config.flowMcp?.server && board.config.flowMcp?.tools?.length;
+  dlg.innerHTML = `<div class="dlg-head"><h3>${tr('rf.newTitle')}</h3><button data-close>${tr('close')}</button></div>
+    <div class="dlg-body req-new">
+      <div class="form-row"><label>${tr('repo')}</label><select data-reqf="repo">${repos.map((r) => `<option>${esc(r)}</option>`).join('')}</select></div>
+      <div class="form-row"><label>${tr('req.base')}</label><input data-reqf="base" value="main" spellcheck="false"></div>
+      <div class="form-row"><label>${tr('req.title')}</label><input data-reqf="title" maxlength="200" placeholder="${esc(tr('req.titlePh'))}"></div>
+      <div class="form-row"><label>${tr('req.from')}</label><select data-reqf="kind"><option value="paste">${tr('req.kind.paste')}</option><option value="file">${tr('req.kind.file')}</option><option value="mcp" ${mcp ? '' : 'disabled'}>MCP${mcp ? ` (${esc(board.config.flowMcp.name)})` : ''}</option></select></div>
+      <div data-reqf-for="paste"><textarea data-reqf="text" rows="12" spellcheck="false" placeholder="${esc(tr('req.textPh'))}"></textarea></div>
+      <div data-reqf-for="file" hidden><input type="file" data-reqf="file" accept=".md,.markdown,.txt,text/plain,text/markdown"></div>
+      <div data-reqf-for="mcp" hidden><input data-reqf="ref" spellcheck="false" placeholder="${esc(tr('req.refPh'))}"></div>
+      <p class="muted">${tr('rf.newHelp')}</p>
+    </div>
+    <div class="dlg-foot"><span style="flex:1"></span><button data-close>${tr('cancel')}</button><button class="primary" data-req-add>${tr('req.add')}</button></div>`;
+  dlg.showModal();
+}
+
+document.addEventListener('change', (ev) => {
+  if (ev.target.matches?.('[data-reqf="kind"]')) {
+    for (const el of document.querySelectorAll('[data-reqf-for]')) el.hidden = el.dataset.reqfFor !== ev.target.value;
+  }
+  if (ev.target.matches?.('[data-req-skip]') && reqOpen) {
+    const set = (reqSkips[reqOpen.id] ||= new Set());
+    if (ev.target.checked) set.add(ev.target.dataset.reqSkip);
+    else set.delete(ev.target.dataset.reqSkip);
+    const area = ev.target.closest('.req-q')?.querySelector('textarea');
+    if (area) area.disabled = ev.target.checked;
+  }
+});
+document.addEventListener('input', (ev) => {
+  const id = ev.target.dataset?.reqDraft;
+  if (id) {
+    reqDrafts[id] = ev.target.value;
+    // Edited text has to be saved and checked again before it can start
+    const r = (board.requirements || []).find((x) => x.id === id);
+    const dlg = $('#req-dlg');
+    for (const b of dlg.querySelectorAll('[data-req-start]')) b.disabled = true;
+    for (const b of dlg.querySelectorAll('[data-req-save]')) b.disabled = reqDrafts[id] === r?.draft;
+  }
+  if (ev.target.dataset?.reqAnswer && reqOpen) (reqAnswers[reqOpen.id] ||= {})[ev.target.dataset.reqAnswer] = ev.target.value;
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && ev.target.matches?.('[data-req-open]')) openReqDialog(ev.target.dataset.reqOpen);
+});
+const readFileText = (file) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result));
+  r.onerror = () => reject(new Error(tr('req.fileFailed')));
+  r.readAsText(file);
+});
+// The hash the start gate pins: of exactly the text on screen (SHA-256 hex, as the server computes it)
+const sha256Hex = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+document.addEventListener('click', async (ev) => {
+  const t = ev.target.closest('[data-req-open], [data-req-new], [data-req-attn], [data-req-tab], #req-dlg [data-close], #req-new-dlg [data-close], [data-req-add], [data-req-start], [data-req-save], [data-req-check], [data-req-held], [data-req-restart], [data-req-del], [data-req-read]');
+  if (!t) return;
+  if (t.dataset.reqOpen) return openReqDialog(t.dataset.reqOpen);
+  if (t.matches('[data-req-new]')) return openReqNew();
+  if (t.matches('[data-req-attn]')) {
+    reqAttnOnly = !reqAttnOnly;
+    return renderRequirements();
+  }
+  if (t.dataset.reqTab) {
+    reqOpen.tab = t.dataset.reqTab;
+    return renderReqDialog();
+  }
+  if (t.matches('[data-close]')) {
+    if (t.closest('#req-dlg')) reqOpen = null;
+    return t.closest('dialog').close();
+  }
+  const call = async (path, body, ok) => {
+    t.disabled = true;
+    try {
+      const res = await api(path, { method: 'POST', body });
+      if (ok) toast(ok, true);
+      return res;
+    } catch (err) {
+      toast(err.message);
+      t.disabled = false;
+      return null;
+    } finally {
+      reqShown = '';
+      if (reqOpen) reqOpen.shown = '';
+      await load();
+    }
+  };
+  if (t.matches('[data-req-add]')) {
+    const f = (k) => document.querySelector(`#req-new-dlg [data-reqf="${k}"]`);
+    const kind = f('kind').value;
+    const body = { repo: f('repo').value, base: f('base').value.trim(), title: f('title').value.trim(), kind };
+    if (kind === 'paste') body.text = f('text').value;
+    if (kind === 'mcp') body.ref = f('ref').value.trim();
+    if (kind === 'file') {
+      const file = f('file').files?.[0];
+      if (!file) return toast(tr('req.pickFile'));
+      try {
+        body.text = await readFileText(file);
+      } catch (err) {
+        return toast(err.message);
+      }
+      body.name = file.name;
+    }
+    const made = await call('/api/requirements', body, tr('req.added'));
+    if (!made) return;
+    $('#req-new-dlg').close();
+    return openReqDialog(made.id);
+  }
+  const id = t.dataset.reqSave || t.dataset.reqStart || t.dataset.reqCheck || t.dataset.req || t.dataset.reqRestart || t.dataset.reqDel || t.dataset.reqRead;
+  if (t.dataset.reqSave) {
+    await call('/api/requirements/draft', { id, text: reqDrafts[id] ?? '' }, tr('saved'));
+    delete reqDrafts[id];
+    return;
+  }
+  if (t.dataset.reqCheck) return call('/api/requirements/check', { id });
+  if (t.dataset.reqStart) {
+    const r = (board.requirements || []).find((x) => x.id === id);
+    const qs = r?.check?.questions || [];
+    const skipped = [...(reqSkips[id] || [])].filter((q) => qs.some((x) => x.id === q && !x.required));
+    const answers = Object.fromEntries(qs.filter((q) => !skipped.includes(q.id) && reqAnswers[id]?.[q.id]?.trim()).map((q) => [q.id, reqAnswers[id][q.id]]));
+    const missing = qs.find((q) => !answers[q.id] && !skipped.includes(q.id));
+    if (missing) return toast(tr('rf.answerFirst', { name: esc(missing.name) }));
+    const seen = await sha256Hex(r?.draft ?? '');
+    if (await call('/api/requirements/start', { id, seen, answers, skipped, lang }, tr('req.started'))) {
+      delete reqAnswers[id];
+      delete reqSkips[id];
+      reqOpen = { id, tab: 'progress', shown: '' };
+    }
+    return;
+  }
+  if (t.dataset.reqHeld) return call('/api/requirements/held', { id, action: t.dataset.reqHeld });
+  if (t.dataset.reqRead) return call('/api/requirements/read', { id });
+  if (t.dataset.reqRestart) {
+    if (!confirmTwice(t, `req-restart:${id}`, tr('req.confirmRestart'))) return;
+    return call('/api/requirements/restart', { id });
+  }
+  if (t.dataset.reqDel) {
+    if (!confirmTwice(t, `req-del:${id}`, tr('req.confirmDelete'))) return;
+    await call('/api/requirements/delete', { id });
+    reqOpen = null;
+    if ($('#req-dlg').open) $('#req-dlg').close();
+  }
+});
+
+// ---------- Settings: the requirements flow's pane ----------
+// Edits the settings dialog's working copy (cfg); saved with the rest. app.js calls html() to draw the pane, and
+// input() / click() for its events: they return true when the pane must be drawn again
+
+const FLOW_AI_STEPS = ['check', 'plan', 'code', 'loop', 'report'];
+const FLOW_ASK_STEPS = ['check', 'report'];
+const FLOW_HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
+const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };
+const flowViewsOf = (cfg) => (Array.isArray(cfg.flowViews) ? cfg.flowViews : board.flow?.samples || []);
+const newFlowId = () => Math.random().toString(36).slice(2, 10);
+
+const FlowSettings = {
+  html(cfg) {
+    const views = flowViewsOf(cfg);
+    const repos = Object.keys(cfg.repos || {});
+    const methods = cfg.flowMethods || [];
+    const sm = cfg.flowStepMethods || { default: {}, repos: {} };
+    const presets = cfg.flowPresets || [];
+    const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${label}</option>`;
+    const viewRows = views.map((v, i) => `<tr>
+      <td><input data-fv="name" data-fv-i="${i}" maxlength="80" value="${esc(v.name)}" aria-label="${esc(tr('rf.s.viewName'))}"></td>
+      <td><select data-fv="how" data-fv-i="${i}" aria-label="${esc(tr('rf.s.how'))}">${['section', 'content'].map((h) => opt(h, tr(`rf.how.${h}`), v.how)).join('')}</select></td>
+      <td><input data-fv="check" data-fv-i="${i}" maxlength="500" value="${esc(v.check)}" placeholder="${esc(v.how === 'section' ? tr('rf.s.sectionPh') : '')}" aria-label="${esc(tr('rf.s.check'))}"></td>
+      <td>${v.how === 'content' ? `<input data-fv="when" data-fv-i="${i}" maxlength="300" value="${esc(v.when || '')}" placeholder="${esc(tr('rf.s.always'))}" aria-label="${esc(tr('rf.s.when'))}">` : '<span class="muted">—</span>'}</td>
+      <td><input type="checkbox" data-fv="required" data-fv-i="${i}" ${v.required ? 'checked' : ''} aria-label="${esc(tr('rf.required'))}"></td>
+      <td class="lane-btns"><button data-fv-move="-1" data-fv-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-fv-move="1" data-fv-i="${i}" ${i === views.length - 1 ? 'disabled' : ''} aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-fv-del data-fv-i="${i}">${tr('lanes.remove')}</button></td></tr>`).join('');
+    const methodRows = methods.map((m, i) => `<tr>
+      <td><input data-fm="name" data-fm-i="${i}" maxlength="80" value="${esc(m.name)}" aria-label="${esc(tr('rf.s.methodName'))}"></td>
+      <td><select data-fm="agent" data-fm-i="${i}" aria-label="AI">${['claude', 'hermes', 'opencode'].map((a) => opt(a, tr(`rf.agent.${a}`), m.agent)).join('')}</select></td>
+      <td><input data-fm="model" data-fm-i="${i}" maxlength="200" value="${esc(m.model || '')}" placeholder="${esc(tr('rf.s.wsDefault'))}" aria-label="model"></td>
+      <td>${FLOW_EFFORTS[m.agent].length > 1 ? `<select data-fm="effort" data-fm-i="${i}" aria-label="effort">${FLOW_EFFORTS[m.agent].map((e) => opt(e, e || tr('rf.s.wsDefault'), m.effort || '')).join('')}</select>` : '<span class="muted">—</span>'}</td>
+      <td><button data-fm-del data-fm-i="${i}">${tr('lanes.remove')}</button></td></tr>`).join('');
+    const cell = (row, step, first) => {
+      const cur = (row === '' ? sm.default : sm.repos?.[row])?.[step] || '';
+      return `<td><select class="${row && cur ? 'set' : ''}" data-fsm="${esc(row)}|${step}" aria-label="${esc(`${row || tr('rf.s.default')} ${tr(`rf.ai.${step}`)}`)}">${opt('', first, cur)}${methods.map((m) => opt(m.id, esc(m.name), cur)).join('')}</select></td>`;
+    };
+    const table = `<table class="repos flow-grid"><thead><tr><th></th>${FLOW_AI_STEPS.map((s) => `<th>${tr(`rf.ai.${s}`)}<div class="muted">${tr(FLOW_ASK_STEPS.includes(s) ? 'rf.s.askStep' : 'rf.s.toolStep')}</div></th>`).join('')}</tr></thead>
+      <tbody><tr><th>${tr('rf.s.default')}</th>${FLOW_AI_STEPS.map((s) => cell('', s, tr('rf.s.wsAi'))).join('')}</tr>
+      ${repos.map((r) => `<tr><th>${esc(r)}</th>${FLOW_AI_STEPS.map((s) => cell(r, s, tr('rf.s.asDefault'))).join('')}</tr>`).join('')}</tbody></table>`;
+    const presetBoxes = presets.map((p, i) => `<div class="finding check-edit">
+      <div class="form-row"><label>${tr('rf.s.presetName')}</label><input data-fp="name" data-fp-i="${i}" maxlength="80" value="${esc(p.name)}"></div>
+      ${['lint', 'structure', 'rules'].map((k) => `<div class="form-row"><label>${tr(`rf.s.preset.${k}`)}</label><textarea data-fp="${k}" data-fp-i="${i}" rows="3" spellcheck="false">${esc(p[k] || '')}</textarea></div>`).join('')}
+      <div class="form-row"><label></label><span class="lane-btns"><button data-fp-del data-fp-i="${i}">${tr('lanes.remove')}</button></span></div></div>`).join('');
+    const ruleCount = (p) => ['lint', 'structure', 'rules'].reduce((n, k) => n + String(p[k] || '').split('\n').filter((l) => l.trim()).length, 0);
+    const repoPresets = repos.length ? `<table class="repos"><thead><tr><th>${tr('repo')}</th><th>${tr('rf.s.preset')}</th><th>${tr('rf.s.rules')}</th><th>${tr('req.base')}</th><th></th></tr></thead><tbody>${repos.map((r) => {
+      const cur = cfg.repos[r]?.preset || '';
+      const p = presets.find((x) => x.id === cur);
+      return `<tr><td>${esc(r)}</td><td><select data-frp="${esc(r)}">${opt('', tr('rf.s.noPreset'), cur)}${presets.map((x) => opt(x.id, esc(x.name), cur)).join('')}</select></td>
+        <td>${p ? ruleCount(p) : '—'}</td><td><input data-frp-base="${esc(r)}" value="main" spellcheck="false" style="width:8em" aria-label="${esc(tr('req.base'))}"></td>
+        <td><button data-frp-put="${esc(r)}" ${p && board.config.repos?.[r]?.preset === cur ? '' : `disabled title="${esc(tr('rf.s.saveFirst'))}"`}>${tr('rf.s.putIn')}</button></td></tr>`;
+    }).join('')}</tbody></table>` : `<p class="muted">${tr('req.noRepos')}</p>`;
+    return `<h3>${tr('req.flow')}</h3>
+      <h4>${tr('rf.s.checks')}</h4>
+      <p class="muted">${tr('rf.s.checksHelp')}</p>
+      ${Array.isArray(cfg.flowViews) ? '' : `<p class="muted">${tr('rf.s.samples')}</p>`}
+      <table class="repos flow-views"><thead><tr><th>${tr('rf.s.viewName')}</th><th>${tr('rf.s.how')}</th><th>${tr('rf.s.check')}</th><th>${tr('rf.s.when')}</th><th>${tr('rf.required')}</th><th></th></tr></thead><tbody>${viewRows}</tbody></table>
+      <p><button data-fv-add ${views.length >= 50 ? 'disabled' : ''}>${tr('rf.s.addCheck')}</button> <button data-fv-samples ${Array.isArray(cfg.flowViews) ? '' : 'disabled'}>${tr('rf.s.useSamples')}</button></p>
+      <h4>${tr('rf.s.waits')}</h4>
+      <p class="muted">${tr('rf.s.waitsHelp')}</p>
+      ${FLOW_HUMAN_STEPS.map((s) => `<div class="form-row"><label><input type="checkbox" data-fh="${s}" ${cfg.flowHuman?.[s] ? 'checked' : ''}> ${tr(`rf.s.wait.${s}`)}</label></div>`).join('')}
+      <div class="form-row"><label><input type="checkbox" data-cfg="flowGate" ${cfg.flowGate !== false ? 'checked' : ''}> ${tr('s.flowGate')}</label></div>
+      <p class="muted">${tr('s.flowGate.help')}</p>
+      <div class="form-row"><label>${tr('rf.s.warn')}</label><input data-cfg="flowWarnRounds" type="number" min="1" max="50" value="${esc(cfg.flowWarnRounds ?? 5)}"></div>
+      <div class="form-row"><label>${tr('rf.s.stop')}</label><input data-cfg="flowStopRounds" type="number" min="1" max="50" value="${esc(cfg.flowStopRounds ?? 15)}"></div>
+      <div class="form-row"><label>${tr('rf.s.loop')}</label><input data-cfg="flowLoopRounds" type="number" min="1" max="10" value="${esc(cfg.flowLoopRounds ?? 3)}"></div>
+      <p class="muted">${tr('rf.s.roundsHelp')}</p>
+      <h4>${tr('rf.s.models')}</h4>
+      <p class="muted">${tr('rf.s.modelsHelp')}</p>
+      ${methodRows ? `<table class="repos"><thead><tr><th>${tr('rf.s.methodName')}</th><th>AI</th><th>model</th><th>effort</th><th></th></tr></thead><tbody>${methodRows}</tbody></table>` : ''}
+      <p><button data-fm-add ${methods.length >= 30 ? 'disabled' : ''}>${tr('rf.s.addMethod')}</button></p>
+      ${methods.length ? table : ''}
+      <h4>${tr('rf.s.presets')}</h4>
+      <p class="muted">${tr('rf.s.presetsHelp')}</p>
+      ${presetBoxes}
+      <p><select data-fp-sample aria-label="${esc(tr('rf.s.fromSample'))}">${opt('', tr('rf.s.blank'), '')}${(board.flow?.presets || []).map((p) => opt(p.id, esc(p.name), '')).join('')}</select> <button data-fp-add ${presets.length >= 30 ? 'disabled' : ''}>${tr('rf.s.addPreset')}</button></p>
+      ${repoPresets}
+      <h4>${tr('rf.s.source')}</h4>
+      <div class="form-row"><label>${tr('s.flowMcp.name')}</label><input data-mcp="name" spellcheck="false" placeholder="docs" value="${esc(cfg.flowMcp?.name || '')}"></div>
+      <div class="form-row"><label>${tr('s.flowMcp.server')}</label><textarea data-mcp="server" rows="4" spellcheck="false" placeholder='{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}'>${esc(cfg.flowMcp?.server ? JSON.stringify(cfg.flowMcp.server) : '')}</textarea></div>
+      <div class="form-row"><label>${tr('s.flowMcp.tools')}</label><textarea data-mcp="tools" rows="2" spellcheck="false" placeholder="get_page">${esc((cfg.flowMcp?.tools || []).join('\n'))}</textarea></div>
+      <p class="muted">${tr('s.flowMcp.help')}</p>`;
+  },
+
+  // An edit in the pane: true when it changes what the pane shows
+  input(t, cfg) {
+    if (t.dataset.fv) {
+      if (!Array.isArray(cfg.flowViews)) cfg.flowViews = structuredClone(flowViewsOf(cfg));
+      const v = cfg.flowViews[Number(t.dataset.fvI)];
+      v[t.dataset.fv] = t.type === 'checkbox' ? t.checked : t.value;
+      return t.dataset.fv === 'how';
+    }
+    if (t.dataset.fh) {
+      cfg.flowHuman = { ...(cfg.flowHuman || {}), [t.dataset.fh]: t.checked };
+      return false;
+    }
+    if (t.dataset.fm) {
+      const m = cfg.flowMethods[Number(t.dataset.fmI)];
+      m[t.dataset.fm] = t.value;
+      if (t.dataset.fm === 'agent') m.effort = '';
+      return t.dataset.fm === 'agent' || t.dataset.fm === 'name';
+    }
+    if (t.dataset.fsm !== undefined) {
+      const [row, step] = t.dataset.fsm.split('|');
+      const sm = structuredClone(cfg.flowStepMethods || { default: {}, repos: {} });
+      sm.repos ||= {};
+      const cells = row ? (sm.repos[row] ||= {}) : (sm.default ||= {});
+      if (t.value) cells[step] = t.value;
+      else delete cells[step];
+      cfg.flowStepMethods = sm;
+      t.classList.toggle('set', Boolean(row && t.value));
+      return false;
+    }
+    if (t.dataset.fp) {
+      cfg.flowPresets[Number(t.dataset.fpI)][t.dataset.fp] = t.value;
+      return false;
+    }
+    if (t.dataset.frp) {
+      cfg.repos[t.dataset.frp] = { ...cfg.repos[t.dataset.frp], preset: t.value };
+      return true;
+    }
+    return false;
+  },
+
+  // A button in the pane: true when it was one of the pane's (and the pane must be drawn again)
+  async click(t, cfg) {
+    const i = Number(t.dataset.fvI ?? t.dataset.fmI ?? t.dataset.fpI);
+    if (t.dataset.fvMove || t.matches('[data-fv-del], [data-fv-add]')) {
+      if (!Array.isArray(cfg.flowViews)) cfg.flowViews = structuredClone(flowViewsOf(cfg));
+      const v = cfg.flowViews;
+      if (t.dataset.fvMove) {
+        const j = i + Number(t.dataset.fvMove);
+        if (j >= 0 && j < v.length) [v[i], v[j]] = [v[j], v[i]];
+      } else if (t.matches('[data-fv-del]')) v.splice(i, 1);
+      else v.push({ id: newFlowId(), name: tr('rf.s.newCheck'), how: 'content', check: '', when: '', required: false });
+      return true;
+    }
+    if (t.matches('[data-fv-samples]')) {
+      cfg.flowViews = null;
+      return true;
+    }
+    if (t.matches('[data-fm-add]')) {
+      cfg.flowMethods = [...(cfg.flowMethods || []), { id: newFlowId(), name: tr('rf.s.newMethod'), agent: 'claude', model: '', effort: '' }];
+      return true;
+    }
+    if (t.matches('[data-fm-del]')) {
+      const [gone] = cfg.flowMethods.splice(i, 1);
+      // Its cells empty: those steps go back to the default row, or the workspace's AI
+      const sm = structuredClone(cfg.flowStepMethods || { default: {}, repos: {} });
+      for (const row of [sm.default || {}, ...Object.values(sm.repos || {})]) for (const [s, id] of Object.entries(row)) if (id === gone.id) delete row[s];
+      cfg.flowStepMethods = sm;
+      return true;
+    }
+    if (t.matches('[data-fp-add]')) {
+      const sample = (board.flow?.presets || []).find((p) => p.id === t.parentElement.querySelector('[data-fp-sample]')?.value);
+      cfg.flowPresets = [...(cfg.flowPresets || []), { ...(sample || { name: tr('rf.s.newPreset'), lint: '', structure: '', rules: '' }), id: newFlowId() }];
+      return true;
+    }
+    if (t.matches('[data-fp-del]')) {
+      const [gone] = cfg.flowPresets.splice(i, 1);
+      for (const r of Object.values(cfg.repos || {})) if (r?.preset === gone.id) r.preset = '';
+      return true;
+    }
+    if (t.dataset.frpPut) {
+      const repo = t.dataset.frpPut;
+      const base = t.closest('tr').querySelector('[data-frp-base]').value.trim();
+      t.disabled = true;
+      try {
+        const made = await api('/api/requirements/preset', { method: 'POST', body: { repo, base } });
+        toast(tr('rf.s.put', { repo: esc(repo) }), true);
+        reqShown = '';
+        await load();
+        return { req: made.id };
+      } catch (err) {
+        toast(err.message);
+        t.disabled = false;
+      }
+      return false;
+    }
+    return false;
+  },
+};

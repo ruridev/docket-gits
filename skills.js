@@ -37,8 +37,9 @@ const ROLES = {
   fix: { skill: 'address-comments', output: 'fix-plan' },
   // Fixing the self-review findings the user agreed with
   selfFix: { skill: 'fix-finding', output: null },
-  // The requirements flow (flow.js): the plan and its tickets, the code, the loop of self-review and fixes on the
-  // flow's own pull request, and the report for the user
+  // The requirements flow (flow.js): the checks on a requirement before it starts (questions for its author), the
+  // plan and its tickets, the code, the loop of self-review and fixes on the flow's own pull request, and the report
+  check: { skill: 'check-requirement', output: 'requirement-check' },
   plan: { skill: 'plan', output: 'plan' },
   code: { skill: 'implement', output: 'code' },
   loop: { skill: 'self-review-loop', output: 'findings' },
@@ -289,6 +290,16 @@ const CONTRACTS = {
   code(a) {
     if (!a || typeof a !== 'object') return 'no <docket-code> block with a JSON object';
     if (!isText(a.summary)) return 'summary is not text';
+    return null;
+  },
+  'requirement-check'(a) {
+    if (!a || typeof a !== 'object') return 'no <docket-requirement-check> block with a JSON object';
+    if (!Array.isArray(a.results)) return 'results is not a list';
+    for (const [i, r] of a.results.entries()) {
+      if (!r || typeof r !== 'object' || !isText(r.id) || !r.id.trim()) return `result ${i + 1} has no id`;
+      if (typeof r.applies !== 'boolean' || typeof r.covered !== 'boolean') return `result ${i + 1}'s applies or covered is not true or false`;
+      if (r.applies && !r.covered && !(isText(r.question) && r.question.trim())) return `result ${i + 1} is not covered but asks no question`;
+    }
     return null;
   },
   report(a) {

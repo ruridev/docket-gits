@@ -144,6 +144,17 @@ const DEFAULT_CONFIG = {
   // --mcp-config takes it, with ${VAR} for secrets kept in the environment, tools: the read tools it may use })
   flowGate: true,
   flowMcp: { name: '', server: null, tools: [] },
+  // The checks a requirement goes through before the start gate, the waits for the user after steps, the round
+  // limits, which AI runs each step per repository, and the presets of rules: see flowsettings.js. flowViews null:
+  // the samples, in the language of the screen, until the user edits the list
+  flowViews: null,
+  flowHuman: {},
+  flowWarnRounds: 5,
+  flowStopRounds: 15,
+  flowLoopRounds: 3,
+  flowMethods: [],
+  flowStepMethods: { default: {}, repos: {} },
+  flowPresets: [],
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes
