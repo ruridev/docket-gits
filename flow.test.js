@@ -295,3 +295,72 @@ test('runFlow: with issues on, the tickets become issues after the plan; the rep
   assert.equal(j.issueError, 'gh: 403');
   assert.equal(f.log.some((l) => l[0] === 'close'), false);
 });
+
+// A requirement over alice/api then alice/web, each part in a world of its own; order records every part's runs and merges
+function twoRepos(mergeMode, opts = [{}, {}]) {
+  const { partView } = require('./flow');
+  const text = '# Greeting\nThe API says hello; the page shows it.';
+  const made = requirements.create({ kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/web', base: 'develop' }], text });
+  const req = { ...requirements.pin(made, requirements.hashOf(text)), job: newJob(), mergeMode };
+  req.more[0].job = newJob();
+  const order = [];
+  const worlds = [0, 1].map((i) => world(partView(req, i), opts[i]));
+  const depsOf = (i) => ({
+    ...worlds[i].deps,
+    run: (role, prompt, o) => (order.push([i, role]), worlds[i].deps.run(role, prompt, o)),
+    // docket-act's rule asks about the whole requirement: the part whose pull request this is
+    merge: (p, s) => (order.push([i, 'merge']), mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s,
+      { hosting: { merge: async (t) => t.url }, mergeOpen: (t) => mergeOpen(req, t), record: () => {} })),
+  });
+  return { req, order, worlds, depsOf };
+}
+
+test('runRequirement: together, every repository is through its checks and gate before any merges, then each in order', async () => {
+  const { runRequirement } = require('./flow');
+  const w = twoRepos('together');
+  const job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`), ['0:plan', '0:code', '0:loop', '1:plan', '1:code', '1:loop', '0:merge', '0:report', '1:merge', '1:report']);
+  assert.equal(w.req.job.state, 'done');
+  assert.equal(w.req.more[0].job.merged.sha, SHA('1'));
+  // The second part was planned knowing the first part's plan, and only for its own repository
+  const plan = w.worlds[1].prompts.find((p) => p[0] === 'plan')[1];
+  assert.match(plan, /spans 2 repositories, worked and merged in this order: alice\/api \(into main\), alice\/web \(into develop\)/);
+  assert.match(plan, /### alice\/api\nAdd \/hello/);
+  assert.match(plan, /for the repository alice\/web \(base branch develop\)/);
+});
+
+test('runRequirement: together, a part held at its gate keeps every part from merging until the user approves', async () => {
+  const { runRequirement, decideHeld } = require('./flow');
+  const w = twoRepos('together', [{}, { risky: ['package.json'] }]);
+  let job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.hold, 'gate');
+  assert.equal(w.order.some(([, s]) => s === 'merge'), false);
+  assert.deepEqual([w.req.job.state, w.req.job.step], ['ready', 'merge']);
+  // Ready isn't open: docket-act still merges only at the merge step with its checks, and the gate held part not at all
+  assert.equal(mergeOpen(w.req, { repo: 'alice/web', number: 12, mine: true, flow: w.req.id, headSha: SHA('1') }), false);
+  w.req.more[0].job = decideHeld(w.req.more[0].job, 'approve');
+  job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.order.filter(([, s]) => s === 'merge').map(([i]) => i), [0, 1]);
+});
+
+test('runRequirement: each, a repository merges as soon as it is through; a later one that fails leaves it merged', async () => {
+  const { runRequirement } = require('./flow');
+  const w = twoRepos('each', [{}, { tests: [false], stop: 1 }]);
+  const job = await runRequirement(w.req, w.depsOf);
+  assert.deepEqual([job.state, job.hold], ['held', 'limit']);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`).slice(0, 7), ['0:plan', '0:code', '0:loop', '0:merge', '0:report', '1:plan', '1:code']);
+  assert.equal(w.req.job.state, 'done');
+  assert.equal(w.order.filter(([, s]) => s === 'merge').length, 1);
+});
+
+test('requirements: further repositories come in order, each once, with a branch to merge into', () => {
+  const base = { kind: 'paste', repo: 'alice/api', base: 'main', text: 'x' };
+  assert.deepEqual(requirements.create({ ...base, more: [{ repo: 'alice/web', base: 'develop' }] }).more, [{ repo: 'alice/web', base: 'develop', job: null }]);
+  assert.deepEqual(requirements.create(base).more, []);
+  assert.throws(() => requirements.create({ ...base, more: [{ repo: 'Alice/API', base: 'main' }] }), /only once/);
+  assert.throws(() => requirements.create({ ...base, more: [{ repo: '../x', base: 'main' }] }), /owner\/name/);
+  assert.throws(() => requirements.create({ ...base, more: [{ repo: 'alice/web', base: '--force' }] }), /branch name/);
+  assert.throws(() => requirements.create({ ...base, more: 'alice/web' }), /list/);
+});

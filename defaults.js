@@ -151,6 +151,9 @@ const DEFAULT_CONFIG = {
   // The requirements flow's tickets as issues of the repository, the report commented on them and the issues closed
   // (off: they stay on the card). Only where the hosting has issues (not git only)
   flowIssues: false,
+  // A requirement over several repositories: 'together' merges none until every one passed its checks and gate, then
+  // all in order; 'each' merges each as soon as it passed (flow.js runRequirement). Pinned when the requirement starts
+  flowMergeMode: 'together',
   // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
   checks: [],
   // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes

@@ -260,7 +260,7 @@ function render() {
     const v = a.dataset.view;
     if (v === 'plan') return a.classList.toggle('on', v === view());
     if (v === 'requirements') {
-      const n = (board.requirements || []).filter((r) => r.job?.state === 'held').length;
+      const n = (board.requirements || []).filter((r) => [r.job, ...(r.more || []).map((m) => m.job)].some((j) => j?.state === 'held')).length;
       a.querySelector('.badges').innerHTML = n ? `<span class="badge" style="background:var(--warn)" title="${esc(tr('req.held'))}">${n}</span>` : '';
       return a.classList.toggle('on', v === view());
     }
@@ -755,6 +755,25 @@ document.addEventListener('click', async (ev) => {
 let reqShown = '';
 const reqDrafts = {}; // Draft text being edited, by requirement id (kept across redraws)
 const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'gate', 'merge', 'report', 'done'];
+// Every repository's job of a requirement, its own first
+const reqJobs = (r) => [r.job, ...(r.more || []).map((m) => m.job)];
+// The further repositories of a requirement, each with its job (the first one's is the card above): state, pull request,
+// why it waits and what the user can do about it
+function reqPartsHtml(r) {
+  if (!r.more?.length) return '';
+  const row = (m, i) => {
+    const j = m.job;
+    if (!j) return `<li>${esc(m.repo)} → ${esc(m.base)}</li>`;
+    const held = j.state === 'held';
+    const pr = j.pr ? (j.pr.number == null ? ` <code>${esc(j.pr.head || '')}</code>` : ` <a href="${esc(safeUrl(j.pr.url))}" target="docket-viewer">#${esc(j.pr.number)}</a>`) : '';
+    const risky = j.gate?.risky?.length ? ` ${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}` : '';
+    return `<li><b>${esc(m.repo)}</b> → ${esc(m.base)}${pr} <span class="chip">${tr(`req.state.${j.state}`)}</span> <span class="muted">${tr('req.step', { step: tr(`req.step.${REQ_STEPS.includes(j.step) ? j.step : 'plan'}`), n: j.round })}</span>${j.merged ? ` · ${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}` : ''}
+      ${held ? `<div class="banner" style="margin:6px 0">${tr(`req.hold.${j.hold}`)}${risky}</div>` : ''}${j.state === 'failed' ? `<div class="banner" style="margin:6px 0">${tr('req.failed', { msg: esc(j.error || '') })}</div>` : ''}
+      ${j.report ? `<details><summary>${esc(j.report.title)}</summary><pre class="pending-body">${esc(j.report.body)}</pre></details>` : ''}
+      ${held ? `<button class="primary" data-req-held="${['gate', 'risky_push'].includes(j.hold) ? 'approve' : 'resume'}" data-req="${esc(r.id)}" data-req-part="${i + 1}">${tr(j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : 'req.resume')}</button>` : ''}</li>`;
+  };
+  return `<div><b>${tr('req.parts')}</b> <span class="muted">${tr(`req.mergeMode.${r.mergeMode === 'each' ? 'each' : 'together'}`)}</span><ol start="2">${r.more.map(row).join('')}</ol></div>`;
+}
 function requirementHtml(r) {
   const j = r.job;
   const src = r.source.kind === 'mcp' ? `MCP · ${esc(r.source.ref)}` : r.source.kind === 'file' ? `${tr('req.kind.file')} · ${esc(r.source.name)}` : tr('req.kind.paste');
@@ -779,15 +798,16 @@ function requirementHtml(r) {
       ${j?.issues?.length ? `<div>${tr('req.issues', { list: j.issues.map((i) => `<a href="${esc(safeUrl(i.url))}" target="docket-viewer">#${esc(i.number)}</a>`).join(', ') })}</div>` : ''}
       ${j?.issueError ? `<div class="muted">${tr('req.issueError', { msg: esc(j.issueError) })}</div>` : ''}
       ${j?.logs?.length ? `<div class="muted">${tr('req.logs', { list: j.logs.map(esc).join(', ') })}</div>` : ''}
+      ${reqPartsHtml(r)}
       <div class="pending-actions">
         ${held && ['gate', 'risky_push'].includes(j.hold) ? `<button class="primary" data-req-held="approve" data-req="${esc(r.id)}">${tr(j.hold === 'gate' ? 'req.approveMerge' : 'req.approvePush')}</button>` : ''}
         ${held && !['gate', 'risky_push'].includes(j.hold) ? `<button class="primary" data-req-held="resume" data-req="${esc(r.id)}">${tr('req.resume')}</button>` : ''}
-        ${j && ['failed', 'held'].includes(j.state) ? `<button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button>` : ''}
+        ${j && reqJobs(r).some((x) => ['failed', 'held'].includes(x?.state)) && !reqJobs(r).some((x) => x?.state === 'running') ? `<button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button>` : ''}
       </div>`;
   }
-  const busy = ['queued', 'running'].includes(j?.state) || r.reading?.status === 'running';
+  const busy = reqJobs(r).some((x) => x?.state === 'running') || (j?.state === 'queued' && !reqJobs(r).some((x) => ['held', 'failed'].includes(x?.state))) || r.reading?.status === 'running';
   return `<section class="finding pending-item" data-requirement="${esc(r.id)}">
-    <div class="pending-head"><b>${esc(r.title)}</b> <span class="muted">${esc(r.repo)} → ${esc(r.base)} · ${src} · ${esc(ago(new Date(r.createdAt).toISOString()))}</span> ${state}
+    <div class="pending-head"><b>${esc(r.title)}</b> <span class="muted">${[r, ...(r.more || [])].map((p) => `${esc(p.repo)} → ${esc(p.base)}`).join(', ')} · ${src} · ${esc(ago(new Date(r.createdAt).toISOString()))}</span> ${state}
       ${busy ? '' : `<button class="req-del" data-req-del="${esc(r.id)}" title="${esc(tr('req.delete'))}">×</button>`}</div>
     ${body}
   </section>`;
@@ -805,6 +825,7 @@ function renderRequirements() {
     <section class="finding req-new">
       <div class="form-row"><label>${tr('repo')}</label><select data-reqf="repo">${repos.map((r) => `<option>${esc(r)}</option>`).join('')}</select></div>
       <div class="form-row"><label>${tr('req.base')}</label><input data-reqf="base" value="main" spellcheck="false"></div>
+      <div class="form-row"><label>${tr('req.more')}</label><textarea data-reqf="more" rows="2" spellcheck="false" placeholder="${esc(tr('req.morePh'))}"></textarea></div>
       <div class="form-row"><label>${tr('req.title')}</label><input data-reqf="title" maxlength="200" placeholder="${esc(tr('req.titlePh'))}"></div>
       <div class="form-row"><label>${tr('req.from')}</label><select data-reqf="kind"><option value="paste">${tr('req.kind.paste')}</option><option value="file">${tr('req.kind.file')}</option><option value="mcp" ${mcp ? '' : 'disabled'}>MCP${mcp ? ` (${esc(board.config.flowMcp.name)})` : ''}</option></select></div>
       <div data-reqf-for="paste"><textarea data-reqf="text" rows="8" spellcheck="false" placeholder="${esc(tr('req.textPh'))}"></textarea></div>
@@ -849,6 +870,9 @@ document.addEventListener('click', async (ev) => {
     const f = (k) => document.querySelector(`[data-reqf="${k}"]`);
     const kind = f('kind').value;
     const body = { repo: f('repo').value, base: f('base').value.trim(), title: f('title').value.trim(), kind };
+    // Further repositories, one a line: owner/name and the branch to merge into (main when left out)
+    const more = f('more').value.split('\n').map((l) => l.trim().split(/\s+/)).filter((w) => w[0]).map(([repo, base]) => ({ repo, base: base || 'main' }));
+    if (more.length) body.more = more;
     if (kind === 'paste') body.text = f('text').value;
     if (kind === 'mcp') body.ref = f('ref').value.trim();
     if (kind === 'file') {
@@ -879,7 +903,7 @@ document.addEventListener('click', async (ev) => {
     delete reqDrafts[id];
     return call('/api/requirements/start', { id, seen }, tr('req.started'));
   }
-  if (t.dataset.reqHeld) return call('/api/requirements/held', { id: t.dataset.req, action: t.dataset.reqHeld });
+  if (t.dataset.reqHeld) return call('/api/requirements/held', { id: t.dataset.req, action: t.dataset.reqHeld, ...(t.dataset.reqPart && { part: Number(t.dataset.reqPart) }) });
   if (t.dataset.reqRead) return call('/api/requirements/read', { id: t.dataset.reqRead });
   if (t.dataset.reqRestart) {
     if (!confirmTwice(t, `req-restart:${t.dataset.reqRestart}`, tr('req.confirmRestart'))) return;
@@ -1547,7 +1571,7 @@ async function openSettings() {
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
-    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowIssues', 'flowMcp'],
+    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1742,6 +1766,8 @@ async function openSettings() {
           <p class="muted">${tr('s.flowGate.help')}</p>
           <div class="form-row"><label><input type="checkbox" data-cfg="flowIssues" ${cfg.flowIssues === true ? 'checked' : ''} ${cfg.hosting === 'git' ? 'disabled' : ''}> ${tr('s.flowIssues')}</label></div>
           <p class="muted">${tr('s.flowIssues.help')}</p>
+          <div class="form-row"><label>${tr('s.flowMergeMode')}</label><select data-cfg="flowMergeMode">${['together', 'each'].map((m) => `<option value="${m}" ${(cfg.flowMergeMode || 'together') === m ? 'selected' : ''}>${tr(`req.mergeMode.${m}`)}</option>`).join('')}</select></div>
+          <p class="muted">${tr('s.flowMergeMode.help')}</p>
           <div class="form-row"><label>${tr('s.flowMcp.name')}</label><input data-mcp="name" spellcheck="false" placeholder="docs" value="${esc(cfg.flowMcp?.name || '')}"></div>
           <div class="form-row"><label>${tr('s.flowMcp.server')}</label><textarea data-mcp="server" rows="4" spellcheck="false" placeholder='{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}'>${esc(cfg.flowMcp?.server ? JSON.stringify(cfg.flowMcp.server) : '')}</textarea></div>
           <div class="form-row"><label>${tr('s.flowMcp.tools')}</label><textarea data-mcp="tools" rows="2" spellcheck="false" placeholder="get_page">${esc((cfg.flowMcp?.tools || []).join('\n'))}</textarea></div>

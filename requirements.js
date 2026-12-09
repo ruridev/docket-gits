@@ -10,8 +10,11 @@
 // requirement goes in as a new one.
 //
 // Data shapes
-//   Requirement: { id, title, repo: 'owner/name', base: the branch to merge into, source, draft, pinned, reading,
-//     job, createdAt }
+//   Requirement: { id, title, repo: 'owner/name', base: the branch to merge into, more, mergeMode, source, draft,
+//     pinned, reading, job, createdAt }
+//     more: further repositories the requirement spans, in the order they are worked and merged after repo:
+//       [{ repo, base, job }] (job: that part's job, flow.js); empty for one repository
+//     mergeMode: 'together' | 'each' (flow.js runRequirement), set from the settings when the user starts it
 //     source: { kind: 'paste' | 'file' | 'mcp', name: a file's name or the MCP server's, ref: what the MCP step reads }
 //     draft: the text while it can still change (before the start gate)
 //     pinned: null, or { text, hash: SHA-256 hex of text, at } once the user started it; never changed after
@@ -22,6 +25,7 @@ const crypto = require('node:crypto');
 
 const MAX_TEXT = 200 * 1024;
 const MAX_TITLE = 200;
+const MAX_MORE = 9;
 const KINDS = ['paste', 'file', 'mcp'];
 const REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 // A branch name git accepts, without anything a command line could take for an option
@@ -46,8 +50,18 @@ function create(input = {}, now = Date.now()) {
   const ref = clip(input.ref, 2000).trim();
   if (kind === 'mcp' && !ref) fail('say what the MCP step reads');
   const title = clip(input.title, MAX_TITLE).trim() || firstLine(text) || ref.slice(0, MAX_TITLE) || 'Requirement';
+  // Further repositories, in order: each once, with a branch to merge into
+  if (input.more !== undefined && !Array.isArray(input.more)) fail('more must be a list of repositories');
+  if ((input.more || []).length > MAX_MORE) fail(`at most ${MAX_MORE + 1} repositories`);
+  const more = (input.more || []).map((m) => {
+    const r = typeof m?.repo === 'string' && REPO.test(m.repo.trim()) ? m.repo.trim() : fail('each further repository must be owner/name');
+    const b = typeof m?.base === 'string' && BRANCH.test(m.base.trim()) ? m.base.trim() : fail(`the branch to merge ${r} into must be a branch name`);
+    return { repo: r, base: b, job: null };
+  });
+  const names = [repo, ...more.map((m) => m.repo)].map((r) => r.toLowerCase());
+  if (new Set(names).size !== names.length) fail('each repository may be named only once');
   return {
-    id: newId(), title, repo, base,
+    id: newId(), title, repo, base, more, mergeMode: null,
     source: { kind, name: clip(input.name, 200).trim(), ref: kind === 'mcp' ? ref : '' },
     draft: kind === 'mcp' ? '' : text, pinned: null, reading: null, job: null, createdAt: now,
   };
@@ -89,6 +103,7 @@ function fromReading(req, answer) {
 }
 
 // The list as the board shows it: everything but the job's internal paths
-const view = (r) => ({ ...r, draftHash: r.draft ? hashOf(r.draft) : null, job: r.job && { ...r.job, ws: undefined } });
+const view = (r) => ({ ...r, draftHash: r.draft ? hashOf(r.draft) : null, job: r.job && { ...r.job, ws: undefined },
+  more: (r.more || []).map((m) => ({ ...m, job: m.job && { ...m.job, ws: undefined } })) });
 
 module.exports = { MAX_TEXT, KINDS, hashOf, create, pin, editDraft, fromReading, firstLine, view, BRANCH };

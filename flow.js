@@ -23,11 +23,16 @@
 // merge moves the base branch to exactly the checked head (hosting.js gitOnly), never forced. With issues on (flowIssues,
 // on a hosting that has them), the plan's tickets become issues of the repository (act.issueChecked: only the flow's own);
 // the report goes on each and closes it. Writing them failing doesn't stop the flow: issueError says why.
+// A requirement can span several repositories (requirements.js more), worked one after another in the order the user
+// gave (runRequirement): each a part with its own job, branch and pull request, planned knowing the plans before it.
+// Merge mode "together" (the default, pinned with the text when it starts) merges none until every part is through its
+// update and gate, then merges them in order; "each" merges each part as soon as it is through, then starts the next.
 // The job can stop and go on: held waits for the user (resume goes on from the same step), failed needs a new start.
 // docket-gits never deletes a run's record; the job keeps the names of its runs' logs.
 //
 // Data shapes
-//   Job: { state: 'queued' | 'running' | 'held' | 'failed' | 'done', step: one of STEPS, round, warn, attempt,
+//   Job: { state: 'queued' | 'running' | 'ready' | 'held' | 'failed' | 'done', step: one of STEPS, round, warn, attempt,
+//     ready: waiting for the requirement's other parts (merge mode together), at the step it stopped before,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
 //     issues: [{ number, url, title, closed }] the tickets' issues, issueError: why writing them failed,
 //     rounds: [{ round, code, findings: [{ severity, title, path, line }], tests: { pass, command, output, sha } }],
@@ -39,6 +44,7 @@
 //     error, startedAt, endedAt }
 
 const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'gate', 'merge', 'report', 'done'];
+const MERGE_MODES = ['together', 'each'];
 // Why a job waits for the user
 const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit'];
 // Rounds of code, loop and test: past WARN the card asks for a look and goes on; at STOP it waits for the user
@@ -72,10 +78,51 @@ const gateClear = (job, sha) => Boolean(job?.gate && job.gate.sha === sha && (jo
  * merged (target.headSha). Anything else, in particular someone else's pull request, is never opened.
  */
 function mergeOpen(req, target) {
-  const job = req?.job;
-  if (!req?.pinned || !job?.pr || !target?.mine || target.flow !== req.id) return false;
-  if (String(target.repo).toLowerCase() !== String(req.repo).toLowerCase() || target.number !== job.pr.number) return false;
+  if (!req?.pinned || !target?.mine || target.flow !== req.id) return false;
+  const part = partsOf(req).find((p) => p.job?.pr && String(target.repo).toLowerCase() === String(p.repo).toLowerCase() && target.number === p.job.pr.number);
+  const job = part?.job;
+  if (!job) return false;
   return job.step === 'merge' && job.checks?.pass === true && job.checks.sha === target.headSha && gateClear(job, target.headSha);
+}
+
+// ---------- Several repositories ----------
+
+// A requirement's parts in order: its repository, then the further ones (more), each with its own job
+const partsOf = (req) => [{ index: 0, repo: req.repo, base: req.base, job: req.job }, ...(req.more || []).map((m, i) => ({ index: i + 1, repo: m.repo, base: m.base, job: m.job }))];
+
+// One part as the flow of a single repository sees a requirement: the same requirement, that repository and its job.
+// span: every part, with the plans made so far, for the plan step
+function partView(req, index) {
+  const parts = partsOf(req);
+  const p = parts[index];
+  return { ...req, repo: p.repo, base: p.base, job: p.job, part: index, span: parts.length > 1 ? parts.map((x) => ({ repo: x.repo, base: x.base, plan: x.job?.plan || null })) : null };
+}
+
+// The requirement with part index's job replaced
+const withPartJob = (req, index, job) => (index === 0 ? { ...req, job } : { ...req, more: req.more.map((m, i) => (i === index - 1 ? { ...m, job } : m)) });
+
+/**
+ * Runs a requirement's parts in order (runFlow for each; one part is just runFlow). depsOf(index) gives the deps of
+ * that part. Merge mode together: every part goes up to its update step, then each through update and gate up to its
+ * merge (state 'ready' while it waits for the others), then each merges and reports, in order. Each: every part runs
+ * to its end before the next one starts. Stops at the first part that is held or failed; resuming goes on from there.
+ * Resolves to that part's job, or the last one's.
+ */
+async function runRequirement(req, depsOf, now = () => Date.now()) {
+  const parts = partsOf(req);
+  if (parts.length === 1) return runFlow(req, depsOf(0), now);
+  const order = (step) => STEPS.indexOf(step);
+  for (const until of (req.mergeMode === 'each' ? [null] : ['update', 'merge', null])) {
+    for (const p of parts) {
+      const job = p.job;
+      if (!job || job.state === 'done') continue;
+      if (until && job.state === 'ready' && order(job.step) >= order(until)) continue;
+      if (job.state === 'held' || job.state === 'failed') return job;
+      const out = await runFlow(partView(req, p.index), depsOf(p.index), now, { until });
+      if (out.state !== 'ready' && out.state !== 'done') return out;
+    }
+  }
+  return parts[parts.length - 1].job;
 }
 
 // ---------- Prompts ----------
@@ -92,7 +139,13 @@ const ticketsText = (job) => job.tickets.map((t, i) => `${i + 1}. ${t.title}\n${
 
 const prompts = {
   plan: (head, req) => `${head} the requirement below, for the repository ${req.repo} (base branch ${req.base})
-
+${req.span ? `
+## Several repositories
+This requirement spans ${req.span.length} repositories, worked and merged in this order: ${req.span.map((p) => `${p.repo} (into ${p.base})`).join(', ')}. This run plans only the part in ${req.repo}; each repository gets its own branch and pull request. Keep to what the parts before agreed (an API's shape, for example):
+${req.span.slice(0, req.part).map((p) => `
+### ${p.repo}
+${p.plan || '(no plan yet)'}`).join('\n') || '\n(this is the first part)'}
+` : ''}
 ${requirementBlock(req)}`,
   code: (head, req, job) => `${head} the tickets below, for the requirement below
 
@@ -151,7 +204,8 @@ ${requirementBlock(req)}`,
  *   openIssues(req, tickets) → { issues, error }   the tickets as issues (settings().issues only)
  *   closeIssues(req, issues, text) → { issues, error }   the report on each, then closed
  */
-async function runFlow(req, deps, now = () => Date.now()) {
+// until: a step to stop before (state 'ready'), for runRequirement's merge mode together
+async function runFlow(req, deps, now = () => Date.now(), { until = null } = {}) {
   const job = req.job;
   const s = { gate: true, warn: WARN_ROUNDS, stop: STOP_ROUNDS, ...deps.settings() };
   const set = (patch) => {
@@ -171,6 +225,10 @@ async function runFlow(req, deps, now = () => Date.now()) {
 
   try {
     for (;;) {
+      if (until && job.step !== 'done' && STEPS.indexOf(job.step) >= STEPS.indexOf(until)) {
+        set({ state: 'ready' });
+        return job;
+      }
       switch (job.step) {
         case 'plan': {
           const ws = await deps.ownWorktree(req, job.branch, null);
@@ -331,4 +389,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { STEPS, HOLDS, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld };
+module.exports = { STEPS, HOLDS, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld };

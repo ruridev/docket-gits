@@ -1102,9 +1102,9 @@ function recordAct(entry) {
 const mergeOpen = (target) => flow.mergeOpen(W().requirements.find((r) => r.id === target.flow), target);
 
 // The requirement whose flow opened pr, if flowId names one: a run's target is the flow's only when both agree
-// (with git only, pr is the flow's branch: number null, head the branch)
-const flowOf = (flowId, pr) => (flowId ? W().requirements.find((r) => r.id === flowId && r.job?.pr && r.job.pr.number === pr.number && (pr.number != null || r.job.pr.head === pr.head)
-  && r.repo.toLowerCase() === pr.repo.toLowerCase()) || null : null);
+// (with git only, pr is the flow's branch: number null, head the branch). Any of its repositories' parts
+const flowOf = (flowId, pr) => (flowId ? W().requirements.find((r) => r.id === flowId && r.job && flow.partsOf(r).some((p) => p.job?.pr && p.job.pr.number === pr.number
+  && (pr.number != null || p.job.pr.head === pr.head) && p.repo.toLowerCase() === pr.repo.toLowerCase())) || null : null);
 
 // The pinned target of a run on pr in its worktree ws. Mine: the pull request's author is the workspace's own account.
 // flowId: the run is a step of that requirement's flow (its target is the flow's own pull request)
@@ -1333,6 +1333,7 @@ function sanitizeConfig(body) {
     }));
   }
   if ('hosting' in out && !['github', 'git'].includes(out.hosting)) delete out.hosting;
+  if ('flowMergeMode' in out && !flow.MERGE_MODES.includes(out.flowMergeMode)) delete out.flowMergeMode;
   // The requirement-source MCP: a name, the server's config as Claude Code takes it, and the read tools it may use
   if ('flowMcp' in out) {
     const m = out.flowMcp;
@@ -2037,8 +2038,10 @@ async function pushFlow(ws, tip, branch, pr, repo) {
   recordAct({ run: 'flow', repo, number: pr?.number || null, action: 'push', mine: true, outcome: 'sent' });
 }
 
-// What the flow (flow.js runFlow) needs from the server, for one requirement
-function flowDeps(req) {
+// What the flow (flow.js runFlow) needs from the server, for one part of a requirement (index: 0 for its repository,
+// 1.. for the further ones). req below is that part's view; the whole requirement is what is kept
+function flowDeps(whole, index = 0) {
+  const req = flow.partView(whole, index);
   const workdir = repoCwd(req.repo);
   const unsafe = cwdError(workdir);
   const ownWorktree = async (r, branch, pr, { keep = false } = {}) => {
@@ -2056,12 +2059,12 @@ function flowDeps(req) {
     return ws;
   };
   return {
-    save: () => putRequirement(req),
+    save: () => putRequirement(whole),
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), head: (role, pr) => skills.roleHead(config, role, pr) }),
     ownWorktree,
     prWorktree,
     run: async (role, prompt, { ws, pr, mode, tag }) => {
-      const name = logName(`req-${req.id}`, role);
+      const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
       const res = await runForTag(tag, prompt, { key: null, ws, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode === 'read', mode: mode === 'code' ? 'code' : undefined, checks: mode !== 'read', logName: name, flow: req.id });
       if (!res.ok) return { ok: false, error: res.error || 'the run failed', logName: name };
@@ -2144,14 +2147,30 @@ function flowDeps(req) {
 
 // Queues a requirement's job (its state 'queued'). It runs one step after another in the queue, one per repository
 // at a time like runs that test
+// A requirement over several repositories runs its parts in order (flow.js runRequirement); one whose parts wait for each
+// other (ready) goes on too
+// other (ready) goes on too. A part left queued behind one that stopped is only waiting its turn: what is in the run queue
+// or running is flowActive (by workspace and requirement)
+const flowWaiting = (r) => flow.partsOf(r).some((p) => ['queued', 'ready'].includes(p.job?.state));
+const flowActive = new Map();
+const flowBusy = (r) => (flowActive.get(`${W().id}:${r.id}`) || 0) > 0;
 function enqueueFlow(id) {
   const req = requirementOf(id);
-  if (!req?.job || req.job.state !== 'queued') return;
+  if (!req?.job || !flowWaiting(req)) return;
+  const active = `${W().id}:${id}`;
+  flowActive.set(active, (flowActive.get(active) || 0) + 1);
   enqueue({ key: `req:${id}`, repo: req.repo, run: async () => {
-    const r = requirementOf(id);
-    if (!r?.job || r.job.state !== 'queued') return;
-    const job = await flow.runFlow(r, flowDeps(r));
-    if (job.state === 'done') await removeFlowBranch(r, {}).catch((e) => console.error(`flow ${id}: ${e.message}`));
+    try {
+      const r = requirementOf(id);
+      if (!r?.job || !flowWaiting(r)) return;
+      await flow.runRequirement(r, (i) => flowDeps(r, i));
+      for (const p of flow.partsOf(r)) {
+        if (p.job?.state === 'done') await removeFlowBranch(flow.partView(r, p.index), {}).catch((e) => console.error(`flow ${id}: ${e.message}`));
+      }
+    } finally {
+      if (flowActive.get(active) > 1) flowActive.set(active, flowActive.get(active) - 1);
+      else flowActive.delete(active);
+    }
   } });
   pump();
 }
@@ -2344,20 +2363,30 @@ async function handleRequirements(req, res, url, body) {
       readByMcp(r.id);
     } else if (url.pathname === '/api/requirements/start') {
       if (r.job) return fail(409, 'requirementState');
-      putRequirement({ ...requirements.pin(r, String(body.seen || '')), job: flow.newJob(null) });
+      // Every repository gets its job; the merge mode is pinned with the text
+      putRequirement({ ...requirements.pin(r, String(body.seen || '')), job: flow.newJob(null), more: (r.more || []).map((m) => ({ ...m, job: flow.newJob(null) })),
+        mergeMode: flow.MERGE_MODES.includes(config.flowMergeMode) ? config.flowMergeMode : 'together' });
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/held') {
-      putRequirement({ ...r, job: flow.decideHeld(r.job, body.action) });
+      // part: which repository's job (0: the requirement's own)
+      const part = Number.isInteger(body.part) && body.part >= 0 && body.part <= (r.more || []).length ? body.part : 0;
+      putRequirement(flow.withPartJob(r, part, flow.decideHeld(flow.partsOf(r)[part].job, body.action)));
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/restart') {
-      // A new attempt from the plan, on a branch of its own; the pinned text stays
-      if (!r.job || !['failed', 'held'].includes(r.job.state)) return fail(409, 'requirementState');
-      await removeFlowBranch(r, {}).catch(() => {});
-      putRequirement({ ...r, job: flow.newJob(r.job) });
+      // A new attempt from the plan, on a branch of its own, for every repository not merged yet; the pinned text stays
+      const parts = flow.partsOf(r);
+      if (!r.job || flowBusy(r) || !parts.some((p) => ['failed', 'held'].includes(p.job?.state))) return fail(409, 'requirementState');
+      let next = r;
+      for (const p of parts.filter((x) => x.job?.state !== 'done')) {
+        await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
+        next = flow.withPartJob(next, p.index, flow.newJob(p.job));
+      }
+      putRequirement(next);
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/delete') {
       // The runs' records stay where they are; only the card goes
-      if (['queued', 'running'].includes(r.job?.state) || r.reading?.status === 'running') return fail(409, 'running');
+      if (flowBusy(r) || r.reading?.status === 'running') return fail(409, 'running');
+      for (const p of flow.partsOf(r).slice(1)) await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
       await removeFlowBranch(r, {}).catch(() => {});
       W().requirements = W().requirements.filter((x) => x.id !== r.id);
       saveRequirements();
@@ -2873,10 +2902,9 @@ function startWorkspace() {
   if (interrupted.length) savePending();
   // Jobs of the requirements flow go on from the step they were at; an MCP reading step that was running is read again
   for (const r of w.requirements) {
-    if (r.job && ['queued', 'running'].includes(r.job.state)) {
-      r.job.state = 'queued';
-      enqueueFlow(r.id);
-    }
+    const parts = r.job ? flow.partsOf(r) : [];
+    for (const p of parts) if (p.job?.state === 'running') p.job.state = 'queued';
+    if (parts.some((p) => ['queued', 'ready'].includes(p.job?.state))) enqueueFlow(r.id);
     if (r.reading?.status === 'running') readByMcp(r.id);
   }
 }

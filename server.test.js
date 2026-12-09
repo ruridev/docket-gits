@@ -1886,6 +1886,25 @@ test('HTTP requirements: the start gate pins only the text the user saw, and a p
     assert.equal((await call('/api/requirements/draft', { id, text: 'Delete all orders.' })).status, 409);
     assert.equal((await call('/api/requirements/start', { id, seen: requirements.hashOf('Delete all orders.') })).status, 409);
     assert.equal((await board()).pinned.text, `${text}\nAnd as JSON.`);
+
+    // Over two repositories: each gets its job when it starts, and the merge mode of the settings is pinned with it
+    assert.equal((await call('/api/requirements', { kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/api', base: 'dev' }], text })).status, 400);
+    const two = (await (await call('/api/requirements', { kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/web', base: 'develop' }], text })).json()).id;
+    const twoOf = async () => (await (await call('/api/board')).json()).requirements.find((r) => r.id === two);
+    assert.equal((await call('/api/requirements/start', { id: two, seen: (await twoOf()).draftHash })).status, 200);
+    let r2 = await twoOf();
+    for (let i = 0; i < 50 && r2.job.state !== 'failed'; i++) {
+      await new Promise((done) => setTimeout(done, 100));
+      r2 = await twoOf();
+    }
+    // The first repository stopped (no working directory); the second waits its turn, and was never started
+    assert.equal(r2.mergeMode, 'together');
+    assert.deepEqual([r2.job.state, r2.more[0].repo, r2.more[0].job.state, r2.more[0].job.step], ['failed', 'alice/web', 'queued', 'plan']);
+    // Nothing of the second is waiting for the user; the requirement can start over, every repository on a new branch
+    assert.equal((await call('/api/requirements/held', { id: two, part: 1, action: 'resume' })).status, 409);
+    assert.equal((await call('/api/requirements/restart', { id: two })).status, 200);
+    r2 = await twoOf();
+    assert.deepEqual([r2.job.attempt, r2.more[0].job.attempt], [2, 2]);
   } finally {
     child.kill();
   }
