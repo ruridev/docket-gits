@@ -149,6 +149,28 @@ test('flow settings pane: samples until edited, waits per step, the step × repo
   assert.deepEqual(JSON.parse(JSON.stringify(p.ctx.cfg.flowStepMethods)), { default: {}, repos: { 'alice/web': {} } });
 });
 
+test("flow settings pane: each repository's merge target with the AI's suggestion (used only when picked), merge method and commit rules", async () => {
+  const p = page({ requirements: [], config: { repos: {} } });
+  p.ctx.api = async (url) => (url === '/api/repos/base-suggestions' ? { suggestions: {
+    'alice/shop': { status: 'done', base: 'develop', why: 'Most merges <b>went</b> there' }, 'alice/web': { status: 'running' }, 'alice/bad': { status: 'failed', error: 'no branches' } } } : {});
+  p.ctx.cfg = { repos: { 'alice/shop': { mergeMethod: 'squash', commitPattern: '^feat: ' }, 'alice/web': {}, 'alice/bad': {}, 'alice/new': {} } };
+  await p.run('FlowSettings.loadSuggestions()');
+  const html = p.run('FlowSettings.html(cfg)');
+  assert.match(html, /AI suggests <b>develop<\/b> \(Most merges &lt;b&gt;went&lt;\/b&gt; there\) <button data-frm-use="alice\/shop">Use it<\/button>/);
+  assert.match(html, /data-frm="base" data-frm-repo="alice\/web" value=""[^>]*>[\s\S]{0,40}An AI is reading the branches/);
+  assert.match(html, /No suggestion: no branches <button data-frm-ask="alice\/bad">Ask AI<\/button>/);
+  assert.match(html, /<button data-frm-ask="alice\/new">Ask AI<\/button>/);
+  assert.match(html, /data-frm="mergeMethod" data-frm-repo="alice\/shop"[^>]*><option value="merge" >Merge commit<\/option><option value="squash" selected>Squash/);
+  assert.match(html, /data-frm="commitPattern" data-frm-repo="alice\/shop" value="\^feat: "/);
+  // Nothing is taken until the user picks it; then the merge target is what is saved with the rest
+  assert.equal(p.ctx.cfg.repos['alice/shop'].base, undefined);
+  await p.run('FlowSettings.click({ dataset: { frmUse: "alice/shop" }, matches: () => false }, cfg)');
+  assert.equal(p.ctx.cfg.repos['alice/shop'].base, 'develop');
+  assert.doesNotMatch(p.run('FlowSettings.html(cfg)'), /data-frm-use="alice\/shop"/);
+  p.run('FlowSettings.input({ dataset: { frm: "branchPattern", frmRepo: "alice/web" }, value: "feature/{id}" }, cfg)');
+  assert.equal(p.ctx.cfg.repos['alice/web'].branchPattern, 'feature/{id}');
+});
+
 test('a requirement over two repositories: its card follows the part at work, and the dialog shows each part and its branch', () => {
   const two = req('m', {
     pinned, mergeMode: 'together',

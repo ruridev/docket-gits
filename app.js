@@ -1289,6 +1289,7 @@ async function openSettings() {
   // the user's own step skills for the AI being edited, and whether Claude Code has the plugin
   const fetchAppSkills = (fresh = false) => api(`/api/skills/app?${new URLSearchParams([['agent', cfg.agent || 'claude'], ...(fresh ? [['fresh', '1']] : [])])}`);
   let appSk = await fetchAppSkills();
+  await FlowSettings.loadSuggestions().catch(() => {});
   let logs = await api('/api/logs');
   // A line removed from the textarea and then restored uses its settings from before removal
   const known = { ...cfg.repos };
