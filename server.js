@@ -34,6 +34,7 @@ const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
 const hermes = require('./hermes');
 const opencode = require('./opencode');
+const opencodeUser = require('./opencode-user');
 const localgate = require('./localgate');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
@@ -1496,6 +1497,8 @@ function sanitizeConfig(body) {
   if ('opencodeBaseUrl' in out && out.opencodeBaseUrl.trim() && !hermes.localBase(out.opencodeBaseUrl)) delete out.opencodeBaseUrl;
   if ('opencodeBin' in out && (/[\r\n]/.test(out.opencodeBin) || out.opencodeBin.length > 300)) delete out.opencodeBin;
   if ('opencodeModel' in out && (/[\r\n]/.test(out.opencodeModel) || out.opencodeModel.length > 200)) delete out.opencodeModel;
+  // What happened to the older model server and model settings (opencode-user.js migrateOld): written by the server
+  delete out.opencodeMoved;
   if ('opencodeRuns' in out && out.opencodeRuns.trim() && !denyPath(out.opencodeRuns)) delete out.opencodeRuns;
   else if ('opencodeRuns' in out) out.opencodeRuns = denyPath(out.opencodeRuns) || '';
   if ('lanes' in out) {
@@ -1549,7 +1552,15 @@ let running = 0;
 // PC's local-model runs are at their limit; a requirement's job is not marked (its steps may use different AIs) and
 // its local steps wait inside the run instead
 const enqueue = (job) => queue.push({ local: false, ...job, ws: W() });
-const localJob = (agent = config.agent) => localgate.usesLocalModel(agent);
+const localJob = (agent = config.agent) => usesLocalModel(agent);
+// Whether runs of agent use a model on this PC: always for Hermes; for OpenCode when every endpoint of the model the
+// user's OpenCode uses is on this PC (a cloud provider's runs don't take a place of the PC's local-model limit)
+function usesLocalModel(agent, stepModel = '') {
+  if (agent !== 'opencode') return localgate.usesLocalModel(agent);
+  const u = opencodeUser.read({ opencodeBin: config.opencodeBin });
+  const p = opencodeUser.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings: config, stepModel });
+  return !p.problem && p.remote.length === 0 && p.local.length > 0;
+}
 // The PC-wide limit of local-model runs and the free memory one needs (workspaces.APP_KEYS)
 const localLimit = () => localgate.limitOf(app.localMax ?? DEFAULT_CONFIG.localMax);
 const localGate = localgate.createGate({
@@ -1636,7 +1647,7 @@ async function startAgent(prompt, opts) {
   const toolless = ['compose', 'ask'].includes(opts.mode);
   const step = runmode.stepOf(config, { toolless: toolless && !['hermes', 'opencode'].includes(agent) });
   if (step.blocked) return { ok: false, error: E(step.blocked) };
-  if (!localgate.usesLocalModel(agent)) return startAgentNow(prompt, opts, agent, toolless, step);
+  if (!usesLocalModel(agent, opts.ai?.model)) return startAgentNow(prompt, opts, agent, toolless, step);
   // A local-model run first waits for its place on this PC and for enough free memory (localgate.js); its card says
   // why meanwhile (localWaits). One cancelled while it waits never starts. The gate looks again from any workspace's
   // request or run, so whether this one is still wanted is asked in its own workspace
@@ -1696,9 +1707,11 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
     onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, [agent]: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
   };
-  // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from Claude Code's, as Claude runs do
+  // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from the user's OpenCode skill
+  // folders and Claude Code's. OpenCode runs the user's own setup (opencode-user.js): the override of older settings,
+  // if kept, and a step's own model are all docket-gits gives it of the model
   const started = agent === 'opencode'
-    ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: ai?.model || config.opencodeModel, runs: config.opencodeRuns },
+    ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns }, stepModel: ai?.model || '',
       skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] })
     : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: ai?.model || config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
       skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
@@ -2543,8 +2556,8 @@ End the answer with this block:
 // ---------- Skill candidates ----------
 
 // roots: also include working dirs being edited (unsaved) in settings
-function listSkills(roots) {
-  const dirs = new Set([...roots.filter(Boolean), os.homedir()].map((root) => path.join(root, '.claude', 'skills')));
+function listSkills(roots, extra = []) {
+  const dirs = new Set([...[...roots.filter(Boolean), os.homedir()].map((root) => path.join(root, '.claude', 'skills')), ...extra]);
   const names = new Set();
   for (const dir of dirs) {
     let entries = [];
@@ -2905,13 +2918,19 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { running: !!run, lines: logLines(text) });
   }
   if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
-  // The models of a model server for Hermes or OpenCode (only one on this PC; docket-gits only reads the list)
+  // The models of a model server for Hermes (only one on this PC; docket-gits only reads the list)
   if (req.method === 'GET' && url.pathname === '/api/hermes/models') {
     try {
       return send(res, 200, { models: await hermes.listModels(url.searchParams.get('url') || config.hermesBaseUrl) });
     } catch (e) {
       return send(res, 502, { error: e.message });
     }
+  }
+  // The user's own OpenCode as a run would use it (opencode-user.js describe): where it is, its version, its model and
+  // where runs would connect. Read only; never a key. bin: the path being edited (unsaved) in the settings
+  if (req.method === 'GET' && url.pathname === '/api/opencode') {
+    const bin = url.searchParams.has('bin') ? url.searchParams.get('bin') : config.opencodeBin;
+    return send(res, 200, await opencodeUser.describe({ ...config, opencodeBin: bin }));
   }
   if (req.method === 'GET' && url.pathname === '/api/skills') {
     // Hermes runs take their skills from the user's Hermes skills folder, Claude runs from Claude's. agent and
@@ -2921,7 +2940,9 @@ async function handleWorkspace(req, res, url) {
       return send(res, 200, { skills: hermes.listSkills(path.join(hermes.hermesHome(home), 'skills')) });
     }
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
-    return send(res, 200, { skills: listSkills(roots) });
+    // OpenCode runs see the user's OpenCode skill folders too
+    const extra = (url.searchParams.get('agent') || config.agent) === 'opencode' ? opencodeUser.skillDirs(opencodeUser.userConfig().config) : [];
+    return send(res, 200, { skills: listSkills(roots, extra) });
   }
   // docket-gits' own skills (the plugin) with their layers, the steps (slots) with their input, output and default
   // skill, the user's own step skills (declared, for the workspace's AI; agent: the value being edited), and whether
@@ -3201,6 +3222,15 @@ function openWorkspace({ id, name }) {
   if (moved.changed) {
     writeJson(path.join(dir, 'config.json'), saved);
     if (moved.failed.length) console.error(`settings: could not move ${moved.failed.join(', ')} onto the steps; kept as they were`);
+  }
+  // The model server and model OpenCode had in older settings: dropped when they are what the user's own OpenCode
+  // uses already, else kept as an override (opencode-user.js migrateOld). Once, saved right away; the settings say which
+  if (saved.opencodeMoved === undefined && (saved.opencodeBaseUrl || saved.opencodeModel)) {
+    const m = opencodeUser.migrateOld(saved, opencodeUser.read(saved));
+    Object.assign(saved, m.saved);
+    if (!m.saved.opencodeBaseUrl) for (const k of ['opencodeBaseUrl', 'opencodeModel']) delete saved[k];
+    writeJson(path.join(dir, 'config.json'), saved);
+    console.log(`settings: OpenCode's earlier model server and model were ${m.moved === 'kept' ? 'kept as an override' : 'dropped: your OpenCode uses them already'}`);
   }
   for (const k of workspaces.APP_KEYS) delete saved[k];
   // 30 days was the default, and saving the settings saves every value shown: such a 30 is not a choice of the

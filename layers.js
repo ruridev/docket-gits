@@ -18,6 +18,7 @@ const os = require('node:os');
 const path = require('node:path');
 const skills = require('./skills');
 const hermes = require('./hermes');
+const opencodeUser = require('./opencode-user');
 
 // What each layer may use
 const USES = { function: [], module: ['function'], step: ['function', 'module'] };
@@ -177,11 +178,13 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const pluginSkill = (name) => skills.appSkills().find((s) => s.name === name) || null;
 
 // Where a skill of the user's own is found for the workspace's AI: Hermes' skills folder for Hermes; else the Claude
-// Code skills folders (the user's, the shared working directory's and each repository's), which OpenCode runs use too
+// Code skills folders (the user's, the shared working directory's and each repository's), which OpenCode runs use too,
+// after the user's own OpenCode skill folders for OpenCode (its config folder's, ~/.agents/skills, its skills.paths)
 function userSkillDirs(cfg = {}) {
   if (cfg.agent === 'hermes') return [path.join(hermes.hermesHome(cfg.hermesHome), 'skills')];
   const roots = [cfg.workdir, ...Object.values(cfg.repos || {}).map((m) => m?.cwd)].filter(Boolean);
-  return [...new Set([skills.claudeSkillsDir(), path.join(os.homedir(), '.claude', 'skills'), ...roots.map((r) => path.join(r, '.claude', 'skills'))])];
+  const own = cfg.agent === 'opencode' ? opencodeUser.skillDirs(opencodeUser.userConfig().config) : [];
+  return [...new Set([...own, skills.claudeSkillsDir(), path.join(os.homedir(), '.claude', 'skills'), ...roots.map((r) => path.join(r, '.claude', 'skills'))])];
 }
 
 // A skill of the user's own, by name: { name, dir, decl (null: it declares no layer) }, or null when it is not there

@@ -135,9 +135,11 @@ const DEFAULT_CONFIG = {
   // Where the record of each Hermes run (its stream-json events, one jsonl file per run) is kept, never deleted by
   // docket-gits. Empty: runs/docket-gits in the Hermes home above
   hermesRuns: '',
-  // OpenCode (agent: opencode, the other way to a local model; opencode.js): its command, the model server on this PC
-  // it calls, the model, and where the record of each run (its --format json events, one jsonl file per run) is kept,
-  // never deleted by docket-gits. Empty: runs/docket-gits in OpenCode's data folder (~/.local/share/opencode)
+  // OpenCode (agent: opencode; opencode.js): the user's own, run with their own config (opencode-user.js). Its command
+  // (a name on PATH or a path), and where the record of each run (its --format json events, one jsonl file per run) is
+  // kept, never deleted by docket-gits. Empty: runs/docket-gits in OpenCode's data folder (~/.local/share/opencode).
+  // opencodeBaseUrl and opencodeModel: a model server on this PC and its model, only as the override kept from older
+  // settings (no field sets them; the settings can remove them)
   opencodeBin: 'opencode',
   opencodeBaseUrl: '',
   opencodeModel: '',

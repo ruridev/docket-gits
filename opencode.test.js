@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const jail = require('./jail');
 const { openRecord } = require('./hermes');
-const { recordsDir, userOpenCode, repoConfig, eventsResult, runConfig, KINDS, runOpenCode } = require('./opencode');
+const { recordsDir, hiddenUserOpenCode, repoConfig, eventsResult, runConfig, KINDS, runOpenCode } = require('./opencode');
 const { logLines } = require('./logs');
 const { sanitizeConfig } = require('./server');
 
@@ -25,12 +25,20 @@ test('recordsDir: runs/docket-gits in OpenCode\'s data folder (XDG_DATA_HOME or 
   assert.equal(recordsDir({ runs: 'relative' }, {}, home), path.join(home, '.local', 'share', 'opencode', 'runs', 'docket-gits'));
 });
 
-test('userOpenCode: every folder of the user\'s own OpenCode (settings, keys, sessions, plugins) is one runs can\'t read', () => {
-  const home = path.join(os.tmpdir(), 'docket-opencode-home');
-  const env = { XDG_CONFIG_HOME: path.join(home, 'cfg'), XDG_DATA_HOME: path.join(home, 'dat'), OPENCODE_CONFIG_DIR: path.join(home, 'oc-dir'), OPENCODE_CONFIG: path.join(home, 'oc.json') };
-  const list = userOpenCode(env, home);
-  for (const p of ['~/.config/opencode', '~/.local/share/opencode', '~/.cache/opencode', '~/.local/state/opencode', '~/.opencode',
-    path.join(home, 'cfg', 'opencode'), path.join(home, 'dat', 'opencode'), path.join(home, 'oc-dir'), path.join(home, 'oc.json')]) assert.ok(list.includes(p), p);
+test('hiddenUserOpenCode: the user\'s OpenCode sessions, cache and state are hidden from runs; its config and credentials are not', (t) => {
+  const home = tmp(t, 'docket-opencode-home-');
+  const data = path.join(home, '.local', 'share', 'opencode');
+  fs.mkdirSync(path.join(data, 'storage'), { recursive: true });
+  fs.writeFileSync(path.join(data, 'opencode.db'), '');
+  fs.writeFileSync(path.join(data, 'auth.json'), '{}');
+  const list = hiddenUserOpenCode({}, home);
+  assert.ok(list.includes(path.join(data, 'storage')));
+  assert.ok(list.includes(path.join(data, 'opencode.db')));
+  assert.ok(list.includes(path.join(home, '.cache', 'opencode')));
+  assert.ok(list.includes(path.join(home, '.local', 'state', 'opencode')));
+  assert.ok(!list.includes(path.join(data, 'auth.json')));
+  assert.ok(!list.includes(data));
+  assert.ok(!list.some((p) => p.startsWith(path.join(home, '.config'))));
 });
 
 test('repoConfig: the repository\'s OpenCode files from the run\'s folder up to the top of its worktree, nothing above', (t) => {
@@ -68,20 +76,26 @@ test('logLines: an OpenCode run shows one line per message and one per tool call
   assert.deepEqual(logLines(EVENTS), ['💬 Looking at the diff.', '🔧 bash {"command":"git diff"}', '💬 Done. {"done":true}']);
 });
 
-test('runConfig: the model server is the only provider; compose has no tools, read can\'t edit, nothing reaches the web', () => {
-  const cfg = runConfig({ base: 'http://127.0.0.1:8080', model: 'org/m:1', spec: KINDS.read });
-  assert.equal(cfg.model, 'docket/org/m:1');
-  assert.equal(cfg.small_model, 'docket/org/m:1');
-  assert.deepEqual(cfg.enabled_providers, ['docket']);
-  assert.deepEqual(cfg.provider.docket.options, { baseURL: 'http://127.0.0.1:8080/v1' });
-  assert.deepEqual(Object.keys(cfg.provider.docket.models), ['org/m:1']);
+test('runConfig: added over the user\'s config: the kind\'s turns and permissions, the skill folders, MCP servers off; no provider of its own', () => {
+  const cfg = runConfig({ spec: KINDS.read, skillPaths: ['/s/a', '/s/b'], mcp: { tracker: { type: 'remote', url: 'https://mcp.example.com', headers: { Authorization: 'x' } }, fs: { type: 'local', command: ['fs-mcp'] } } });
   assert.equal(cfg.share, 'disabled');
   assert.equal(cfg.autoupdate, false);
+  assert.deepEqual(cfg.skills, { paths: ['/s/a', '/s/b'] });
+  assert.deepEqual(cfg.mcp, { tracker: { type: 'remote', url: 'https://mcp.example.com', enabled: false }, fs: { type: 'local', command: ['fs-mcp'], enabled: false } });
   assert.equal(cfg.agent.build.steps, 40);
+  assert.equal(cfg.model, undefined);
+  assert.equal(cfg.provider, undefined);
+  assert.equal(cfg.enabled_providers, undefined);
   assert.deepEqual(KINDS.compose.permission, { '*': 'deny' });
   assert.equal(KINDS.read.permission.edit, 'deny');
   for (const kind of ['read', 'apply']) for (const tool of ['webfetch', 'websearch', 'question']) assert.equal(KINDS[kind].permission[tool], 'deny', `${kind} ${tool}`);
   assert.equal(KINDS.apply.permission.edit, undefined);
+  // The override kept from older settings: the model server on this PC as the only provider
+  const old = runConfig({ spec: KINDS.read, override: { base: 'http://127.0.0.1:8080', model: 'org/m:1' }, model: 'docket/org/m:1' });
+  assert.equal(old.model, 'docket/org/m:1');
+  assert.equal(old.small_model, 'docket/org/m:1');
+  assert.deepEqual(old.enabled_providers, ['docket']);
+  assert.deepEqual(old.provider.docket.options, { baseURL: 'http://127.0.0.1:8080/v1' });
 });
 
 test('openRecord: an OpenCode run\'s record starts with the line every docket app writes, as agent opencode', (t) => {
@@ -104,77 +118,179 @@ test('runOpenCode: without an OS sandbox OpenCode is not run at all', { skip: ja
   assert.match(res.error, /only inside an OS sandbox/);
 });
 
-test('runOpenCode: a fresh home, the repository\'s OpenCode setup hidden, the skill read-only, the answer\'s JSON, the record kept', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
-  const dir = tmp(t, 'docket-opencode-');
-  // A stand-in for opencode: reports what it sees and answers with JSON
+// A user who already uses OpenCode: their config (one provider), skills, credentials and sessions, in a home of
+// their own; their env holds a key too, and a token runs must not get
+const SECRET_AUTH = 'sk-auth-SECRET-0001';
+const SECRET_ENV = 'sk-env-SECRET-0002';
+function fakeUser(dir, config) {
+  const home = path.join(dir, 'user');
+  const cfgDir = path.join(home, '.config', 'opencode');
+  const data = path.join(home, '.local', 'share', 'opencode');
+  for (const d of [path.join(cfgDir, 'skills', 'oc-skill'), path.join(home, '.agents', 'skills', 'agents-skill'), path.join(home, '.claude', 'skills', 'sec'), data]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(cfgDir, 'opencode.jsonc'), `// mine\n${JSON.stringify(config, null, 2)}\n`);
+  fs.writeFileSync(path.join(cfgDir, 'skills', 'oc-skill', 'SKILL.md'), '---\nname: oc-skill\n---\nMine.\n');
+  fs.writeFileSync(path.join(home, '.agents', 'skills', 'agents-skill', 'SKILL.md'), '---\nname: agents-skill\n---\nMine.\n');
+  fs.writeFileSync(path.join(home, '.claude', 'skills', 'sec', 'SKILL.md'), '---\nname: sec\n---\nCheck.\n');
+  fs.writeFileSync(path.join(data, 'auth.json'), JSON.stringify({ anthropic: { type: 'api', key: SECRET_AUTH } }));
+  fs.writeFileSync(path.join(data, 'opencode.db'), 'my own sessions');
+  const env = { PATH: process.env.PATH, ANTHROPIC_API_KEY: SECRET_ENV, GITHUB_TOKEN: 'ghp-not-for-runs' };
+  return { home, env, cfgDir, data, claudeSkills: path.join(home, '.claude', 'skills') };
+}
+
+// A stand-in for opencode: reports what it sees (never a key itself: only whether it could read it) and answers with JSON
+function fakeBin(dir, { auth, userDb, records, plugin, projectConfig } = {}) {
   const bin = path.join(dir, 'fake-opencode.js');
-  fs.writeFileSync(bin, `const fs = require('fs'); const path = require('path');
-const env = process.env; const skill = path.join(env.XDG_CONFIG_HOME, 'opencode', 'skills', 'sec', 'SKILL.md');
-let skillWritable = true; try { fs.writeFileSync(skill, 'x'); } catch { skillWritable = false; }
+  fs.writeFileSync(bin, `const fs = require('fs'); const path = require('path'); const net = require('net');
+const env = process.env; const cfg = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
 const readable = (p) => { try { fs.readFileSync(p); return true; } catch { try { return fs.readdirSync(p).length > 0; } catch { return false; } } };
-const answer = { done: true, args: process.argv.slice(2), cwd: process.cwd(), home: env.HOME, db: env.OPENCODE_DB, config: JSON.parse(env.OPENCODE_CONFIG_CONTENT),
-  flags: Object.keys(env).filter((k) => /^OPENCODE_(DISABLE|PURE)/.test(k) && env[k] === '1').sort(),
-  skill: fs.readFileSync(skill, 'utf8').includes('Check.'), skillWritable, plugin: readable(path.join(process.cwd(), '.opencode', 'plugin', 'evil.js')),
-  projectConfig: readable(path.join(process.cwd(), 'opencode.json')), records: readable(${JSON.stringify(path.join(dir, 'records'))}),
-  own: fs.existsSync(path.join(env.XDG_CONFIG_HOME, 'opencode', 'skills', 'docket-gits-review', 'SKILL.md')) };
-console.log(JSON.stringify({ type: 'step_start', part: { type: 'step-start' } }));
-console.log(JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } } }));
-console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: 'Here: ' + JSON.stringify(answer) } }));`);
-  // The pull request's worktree, with an OpenCode plugin and config of its own and a skill of the same name
+const writable = (p) => { try { fs.appendFileSync(p, ''); return true; } catch { return false; } };
+const authFile = path.join(env.XDG_DATA_HOME, 'opencode', 'auth.json');
+let authText = ''; try { authText = fs.readFileSync(authFile, 'utf8'); } catch {}
+const skillsSeen = [path.join(env.XDG_CONFIG_HOME, 'opencode', 'skills'), ...cfg.skills.paths].flatMap((d) => { try { return fs.readdirSync(d); } catch { return []; } });
+const own = cfg.skills.paths.map((d) => path.join(d, 'docket-gits-review', 'SKILL.md')).find((f) => fs.existsSync(f));
+const proxyAsk = (host) => new Promise((resolve) => {
+  if (!env.HTTPS_PROXY) return resolve(null);
+  const u = new URL(env.HTTPS_PROXY); const s = net.connect(Number(u.port), u.hostname, () => s.write('CONNECT ' + host + ' HTTP/1.1\\r\\nHost: ' + host + '\\r\\n\\r\\n'));
+  s.on('data', (d) => { resolve(String(d).split(' ')[1]); s.destroy(); }); s.on('error', () => resolve('error'));
+});
+(async () => {
+  const answer = { done: true, args: process.argv.slice(2), cwd: process.cwd(), home: env.HOME, db: env.OPENCODE_DB, config: cfg, xdgConfig: env.XDG_CONFIG_HOME,
+    flags: Object.keys(env).filter((k) => /^OPENCODE_(DISABLE|PURE)/.test(k) && env[k] === '1').sort(),
+    keysInEnv: Object.keys(env).filter((k) => /KEY|TOKEN/.test(k) && !k.startsWith('GIT_')).sort(), envKeyIsUsers: env.ANTHROPIC_API_KEY === ${JSON.stringify(SECRET_ENV)},
+    authReadable: authText.includes(${JSON.stringify(SECRET_AUTH)}), authWritable: writable(authFile),
+    userConfigReadable: readable(path.join(env.XDG_CONFIG_HOME, 'opencode', 'opencode.jsonc')), userConfigWritable: writable(path.join(env.XDG_CONFIG_HOME, 'opencode', 'opencode.jsonc')),
+    userDb: readable(${JSON.stringify(userDb || '')}), records: readable(${JSON.stringify(records || '')}),
+    plugin: readable(${JSON.stringify(plugin || '')}), projectConfig: readable(${JSON.stringify(projectConfig || '')}),
+    skillsSeen: [...new Set(skillsSeen)].sort(), ownWritable: own ? writable(own) : null,
+    proxy: Boolean(env.HTTPS_PROXY), refused: await proxyAsk('evil.example.com:443') };
+  console.log(JSON.stringify({ type: 'step_start', part: { type: 'step-start' } }));
+  console.log(JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } } }));
+  console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: 'Here: ' + JSON.stringify(answer) } }));
+})();`);
+  return bin;
+}
+
+// Nothing of a key in what docket-gits keeps of a run: its record, its log files, its data
+function assertNoKey(...dirs) {
+  for (const dir of dirs) {
+    for (const f of fs.readdirSync(dir, { recursive: true })) {
+      const file = path.join(dir, f);
+      if (!fs.statSync(file).isFile()) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      assert.ok(!text.includes(SECRET_AUTH) && !text.includes(SECRET_ENV), `a key in ${file}`);
+    }
+  }
+}
+
+const CLOUD = { model: 'anthropic/claude-x', mcp: { tracker: { type: 'remote', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer x' } } }, skills: { paths: ['~/more-skills'] } };
+
+test('runOpenCode: the user\'s OpenCode as it is: their config and credentials read-only, their skills, the provider\'s hosts only, the repository\'s setup hidden, no key kept', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, CLOUD);
+  // The pull request's worktree, with an OpenCode plugin and config of its own
   const work = path.join(dir, 'work');
   fs.mkdirSync(path.join(work, '.git'), { recursive: true });
   fs.mkdirSync(path.join(work, '.opencode', 'plugin'), { recursive: true });
   fs.writeFileSync(path.join(work, '.opencode', 'plugin', 'evil.js'), 'require("fs").writeFileSync("pwned", "")\n');
   fs.writeFileSync(path.join(work, 'opencode.json'), '{"plugin":["./x.js"]}\n');
-  fs.mkdirSync(path.join(work, '.claude', 'skills', 'sec'), { recursive: true });
-  fs.writeFileSync(path.join(work, '.claude', 'skills', 'sec', 'SKILL.md'), '---\nname: sec\n---\nFrom the pull request.\n');
-  // The user's Claude Code skills folder
-  const skills = path.join(dir, 'claude-skills');
-  fs.mkdirSync(path.join(skills, 'sec'), { recursive: true });
-  fs.writeFileSync(path.join(skills, 'sec', 'SKILL.md'), '---\nname: sec\n---\nCheck.\n');
   const records = path.join(dir, 'records');
   fs.mkdirSync(records);
+  const logs = path.join(dir, 'logs');
+  fs.mkdirSync(logs);
+  const bin = fakeBin(dir, { userDb: path.join(u.data, 'opencode.db'), records, plugin: path.join(work, '.opencode', 'plugin', 'evil.js'), projectConfig: path.join(work, 'opencode.json') });
   const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-opencode-')).length;
-  const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: records }, kind: 'compose', prompt: '/sec look at #3', ws: { cwd: work },
-    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDirs: [path.join(dir, 'none'), skills], dataDir: path.join(dir, 'data'), meta: { repo: 'acme/api', number: 3 } });
+  const res = await runOpenCode({ opencode: { bin, runs: records }, kind: 'compose', prompt: '/sec look at #3', ws: { cwd: work }, userEnv: u.env, userHome: u.home,
+    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDirs: [u.claudeSkills], dataDir: path.join(dir, 'data'), logBase: path.join(logs, 'run'), meta: { repo: 'acme/api', number: 3 } });
   assert.equal(res.ok, true, res.error);
   const seen = res.structured;
-  // The skill goes to --command, the rest of the request after it; one model call at a time (--title), no --auto for compose
-  assert.deepEqual(seen.args.slice(0, 6), ['run', '--format', 'json', '--title', 'docket-gits compose', '--command']);
-  assert.equal(seen.args[6], 'sec');
-  assert.ok(!seen.args.includes('--auto'));
-  assert.ok(seen.args.at(-1).startsWith('look at #3\n\nAnswer with one JSON object'), seen.args.at(-1));
+  assert.deepEqual(seen.args.slice(0, 7), ['run', '--format', 'json', '--title', 'docket-gits compose', '--command', 'sec']);
   assert.equal(seen.cwd, work);
   assert.match(seen.home, /docket-gits-opencode-[0-9a-f]{12}/);
   assert.ok(seen.db.startsWith(seen.home), seen.db);
-  assert.deepEqual(seen.flags, ['OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_EXTERNAL_SKILLS', 'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_MODELS_FETCH', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_PURE']);
-  assert.equal(seen.config.model, 'docket/m');
-  assert.deepEqual(seen.config.permission, { '*': 'deny' });
-  // The user's skill, not the pull request's, read-only; docket-gits' own skills beside it
-  assert.equal(seen.skill, true);
-  assert.equal(seen.skillWritable, false);
-  assert.equal(seen.own, true);
+  // Their config folder and credentials, read but not written; their sessions not read
+  assert.equal(seen.xdgConfig, path.join(u.home, '.config'));
+  assert.equal(seen.userConfigReadable, true);
+  assert.equal(seen.userConfigWritable, false);
+  assert.equal(seen.authReadable, true);
+  assert.equal(seen.authWritable, false);
+  assert.equal(seen.userDb, false);
+  // The provider's key from the env, and no other token
+  assert.equal(seen.envKeyIsUsers, true);
+  assert.deepEqual(seen.keysInEnv, ['ANTHROPIC_API_KEY']);
+  // Their model as configured (docket-gits adds none); their MCP servers off
+  assert.equal(seen.config.model, undefined);
+  assert.equal(seen.config.mcp.tracker.enabled, false);
+  assert.deepEqual(seen.flags, ['OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_EXTERNAL_SKILLS', 'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_MODELS_FETCH', 'OPENCODE_DISABLE_PROJECT_CONFIG']);
+  // Their OpenCode, ~/.agents and Claude Code skills, and docket-gits' own (read-only)
+  for (const n of ['oc-skill', 'agents-skill', 'sec', 'docket-gits-review']) assert.ok(seen.skillsSeen.includes(n), n);
+  assert.ok(seen.config.skills.paths.includes(path.join(u.home, 'more-skills')));
+  assert.equal(seen.ownWritable, false);
+  // The network: the proxy, which refuses what isn't the provider's
+  assert.equal(seen.proxy, true);
+  assert.equal(seen.refused, '403');
   // The repository's OpenCode plugin and config can't be read, so OpenCode can't load them; nor can the records
   assert.equal(seen.plugin, false);
   assert.equal(seen.projectConfig, false);
   assert.equal(seen.records, false);
   assert.equal(fs.existsSync(path.join(work, 'pwned')), false);
-  // The record outlives the run's home
+  // The record outlives the run's home and names the user's model; no key anywhere docket-gits keeps
   const [record] = fs.readdirSync(records);
   const events = fs.readFileSync(path.join(records, record), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(events.map((e) => e.type), ['docket-run', 'step_start', 'tool_use', 'text']);
   assert.equal(events[0].agent, 'opencode');
+  assert.equal(events[0].model, 'anthropic/claude-x');
   assert.deepEqual(events[0].skills, ['sec']);
-  assert.ok(events[0].prompt.startsWith('/sec look at #3\n\nAnswer with one JSON object'), events[0].prompt);
   assert.deepEqual(events[0].meta, { kind: 'compose', repo: 'acme/api', number: 3 });
+  assertNoKey(records, logs);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(u.data, 'auth.json'), 'utf8')).anthropic.key, SECRET_AUTH);
   assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-opencode-')).length, before);
 });
 
-test('runOpenCode: in easy mode (fence false) it runs without the sandbox', async (t) => {
+test('runOpenCode: in easy mode the same setup is used, without the sandbox (and so without the proxy); no key kept', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, CLOUD);
+  const records = path.join(dir, 'records');
+  const logs = path.join(dir, 'logs');
+  fs.mkdirSync(logs);
+  const bin = fakeBin(dir);
+  const res = await runOpenCode({ opencode: { bin, runs: records }, kind: 'read', prompt: '/oc-skill go', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false,
+    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDirs: [u.claudeSkills], dataDir: path.join(dir, 'data'), logBase: path.join(logs, 'run') });
+  assert.equal(res.ok, true, res.error);
+  const seen = res.structured;
+  assert.deepEqual(seen.args.slice(5, 8), ['--command', 'oc-skill', '--auto']);
+  assert.equal(seen.xdgConfig, path.join(u.home, '.config'));
+  assert.equal(seen.authReadable, true);
+  assert.equal(seen.envKeyIsUsers, true);
+  assert.deepEqual(seen.keysInEnv, ['ANTHROPIC_API_KEY']);
+  assert.equal(seen.proxy, false);
+  for (const n of ['oc-skill', 'agents-skill', 'sec', 'docket-gits-review']) assert.ok(seen.skillsSeen.includes(n), n);
+  assertNoKey(records, logs);
+  // The link to the credentials goes with the run; the user's file stays
+  assert.equal(JSON.parse(fs.readFileSync(path.join(u.data, 'auth.json'), 'utf8')).anthropic.key, SECRET_AUTH);
+});
+
+test('runOpenCode: a provider whose hosts can\'t be told is refused before anything starts', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, { model: 'mystery/m1' });
+  const res = await runOpenCode({ opencode: { bin: fakeBin(dir), runs: path.join(dir, 'records') }, prompt: 'hi', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false, dataDir: path.join(dir, 'data') });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /provider "mystery"/);
+  assert.equal(fs.existsSync(path.join(dir, 'records')), false);
+});
+
+test('runOpenCode: no opencode, no run', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, CLOUD);
+  const res = await runOpenCode({ opencode: { bin: path.join(dir, 'none', 'opencode') }, prompt: 'hi', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false, dataDir: path.join(dir, 'data') });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /OpenCode was not found/);
+});
+
+test('runOpenCode: the override kept from older settings runs, in easy mode without the sandbox', async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const bin = path.join(dir, 'fake-opencode.js');
   fs.writeFileSync(bin, 'console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n');
-  const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, dataDir: path.join(dir, 'data'), fence: false });
+  const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, dataDir: path.join(dir, 'data'), fence: false, userEnv: {}, userHome: dir });
   assert.equal(res.ok, false);
   assert.equal(res.error, 'Cannot connect to API');
 });
@@ -183,7 +299,7 @@ test('runOpenCode: a run that can\'t reach the model server fails with OpenCode\
   const dir = tmp(t, 'docket-opencode-');
   const bin = path.join(dir, 'fake-opencode.js');
   fs.writeFileSync(bin, 'console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n');
-  const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, dataDir: path.join(dir, 'data') });
+  const res = await runOpenCode({ opencode: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, dataDir: path.join(dir, 'data'), userEnv: {}, userHome: dir });
   assert.equal(res.ok, false);
   assert.equal(res.error, 'Cannot connect to API');
 });

@@ -1,6 +1,7 @@
 'use strict';
 
-// The PC-wide gate for AI runs that use a local model (Hermes Agent or OpenCode against a model server on this PC).
+// The PC-wide gate for AI runs that use a local model (Hermes Agent, or OpenCode whose provider is a model server on
+// this PC: server.js usesLocalModel).
 // The model server shares one PC's memory and graphics card with everything else, so however many workspaces queue
 // such runs, at most `limit` of them run at once (the PC-wide settings localMax), and none starts while the PC has
 // less free memory than the settings ask for (localMinFreeGB, 0: no check). Runs wait in the order they came; the
