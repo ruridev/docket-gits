@@ -4,10 +4,11 @@
 
 - Node.js 22 or later
 - macOS or Linux; on Windows, Docker (see [Windows](#windows)). On Linux the repository setup command and the browser for Playwright need `bubblewrap` (for example `sudo apt install bubblewrap`); without it they are off. Where unprivileged user namespaces are turned off (some systems do this with AppArmor, as Ubuntu 24.04 can), bubblewrap can't start and they stay off; Claude Code's sandbox needs them too
-- [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`
-- `claude` (Claude Code), logged in. AI runs use its [sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing), which is built in on macOS and needs `bubblewrap` and `socat` on Linux; runs refuse to start without it
-- Optional: [Hermes Agent](https://github.com/NousResearch/hermes-agent) (`hermes` on `PATH`) and a model server on this PC, for workspaces that use a local model. It needs the OS sandbox (macOS, or `bubblewrap` on Linux)
-- Optional, for the same: [OpenCode](https://opencode.ai) 1.19.6 (`npm install -g opencode-ai@1.19.6`, `opencode` on `PATH`) and `ripgrep` (`rg` on `PATH`; without it OpenCode tries to download it, which the sandbox blocks). It needs the OS sandbox too. Use that version: how docket-gits keeps a repository's own OpenCode plugins out was checked with it ([SECURITY.md](SECURITY.md#opencode))
+- [GitHub CLI](https://cli.github.com/), logged in with `gh auth login` (not needed for a workspace whose repositories are on git only)
+- Your AI agent, one of:
+  - **OpenCode, the one you already use.** docket-gits runs your `opencode` (on `PATH`, or the path you give in the settings) with your own setup: the config in `~/.config/opencode` (its `model`, providers and skills), the keys of `opencode auth login` (`~/.local/share/opencode/auth.json`) or of your provider's environment variable. Any provider works whose hosts docket-gits can tell: a model server on this PC, a built-in provider such as Anthropic, OpenAI or OpenRouter, or one with a `baseURL` in your config. Your config must name a `model` (`"model": "provider/model"`). Also install `ripgrep` (`rg` on `PATH`; without it OpenCode tries to download it, which the sandbox blocks). It runs only inside the OS sandbox (macOS, or `bubblewrap` on Linux). docket-gits was checked with OpenCode 1.19.6; another version runs too, and the settings show a notice for it
+  - **Claude Code** (`claude`), logged in. Its runs use its [sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing), which is built in on macOS and needs `bubblewrap` and `socat` on Linux; runs refuse to start without it. It is also what reads a requirement from an MCP source
+  - **Hermes Agent** (`hermes` on `PATH`) and a model server on this PC. It needs the OS sandbox (macOS, or `bubblewrap` on Linux)
 - `git`. AI runs work in a git worktree of the pull request; tests that need a database or other service use the one you already run on `localhost` (turn on **Let AI runs use local ports** in Claude settings for that). Tests that start containers themselves (for example `docker compose run`) can't run inside the sandbox: start the services first
 
 ## Windows
@@ -23,7 +24,7 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [R
    | `DOCKET_GITS_AGENT` | What it has |
    | --- | --- |
    | `base` (default) | Node.js, git, gh, bubblewrap, ripgrep, Claude Code |
-   | `opencode` | `base` and OpenCode (a fixed version) |
+   | `opencode` | `base` and OpenCode (the latest when built; `OPENCODE_VERSION` in `.env` picks one, for example the one you use on Windows) |
    | `hermes` | `base` and Hermes Agent (a fixed release, with its own Python) |
 
    To use another agent later, change `DOCKET_GITS_AGENT` and start again with `--build`.
@@ -36,7 +37,7 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [R
    GH_TOKEN=<what `gh auth token` prints>
    ```
 
-   The container can't read Claude Code's or gh's sign-in on Windows, so it gets them as these two variables; they are never written into the image. `claude setup-token` makes a token for this use (valid for a year).
+   The container can't read Claude Code's or gh's sign-in on Windows, so it gets them as these two variables; they are never written into the image. `claude setup-token` makes a token for this use (valid for a year). With the `opencode` image you need no Claude token: the container uses your OpenCode's config and sign-ins from Windows, read-only (below). If your provider's key is in an environment variable rather than in `opencode auth login`, add that variable to `.env` and to `environment:` in `compose.yaml`.
 
 3. Start it:
 
@@ -53,7 +54,8 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [R
 4. Open http://127.0.0.1:4649, create your account, and in **Settings**:
    - **GitHub login**: put `GH_TOKEN` in **Token environment variable**.
    - **Working directory**: `/work`. It is the folder `work` next to `compose.yaml` (set `DOCKET_GITS_WORKDIR` in `.env` to use another folder of yours).
-   - A local model (OpenCode or Hermes, with a model server on this PC: llama-server, Ollama, LM Studio, ...): add its port to `.env` as `DOCKET_RELAY=8080` (several: `8080,11434`) and start again. Inside the container the server is then at `http://127.0.0.1:8080`, which is the address to put in the settings.
+   - A model server on this PC (llama-server, Ollama, LM Studio, ...) for OpenCode or Hermes: add its port to `.env` as `DOCKET_RELAY=8080` (several: `8080,11434`) and start again. Inside the container the server is then at `http://127.0.0.1:8080`, the same address your OpenCode config uses on Windows. For Hermes, put that address in the settings.
+   - OpenCode: **Settings → This workspace → AI** shows the `opencode` of the image, its version, the model your config names and the hosts runs may reach. A cloud provider needs no relay: runs reach its hosts through docket-gits' allow-list proxy.
 
 What the container sees of your PC:
 
@@ -61,13 +63,15 @@ What the container sees of your PC:
 | --- | --- | --- |
 | `%USERPROFILE%\.claude\projects` | `~/.claude/projects` | Claude Code's records of runs, next to your other sessions |
 | `%USERPROFILE%\.claude\skills`, `plugins` | `~/.claude/skills`, `plugins` | read-only. Your sign-in and `settings.json` are not mounted |
-| `%USERPROFILE%\.local\share\opencode\runs\docket-gits` | the same under `~` | OpenCode's records of runs |
+| `%USERPROFILE%\.config\opencode` | `~/.config/opencode` | read-only. Your OpenCode config, skills, agents and commands. `DOCKET_GITS_OPENCODE_CONFIG` picks another folder |
+| `%USERPROFILE%\.local\share\opencode` | `~/.local/share/opencode` | read-only. Its `auth.json` (your OpenCode sign-ins) is what runs use; your sessions in it are hidden from runs. `DOCKET_GITS_OPENCODE_DATA` picks another folder |
+| `%USERPROFILE%\.local\share\opencode\runs\docket-gits` | the same under `~` | OpenCode's records of runs (writable) |
 | `%LOCALAPPDATA%\hermes\skills` | `~/.hermes/skills` | read-only. Nothing else of your Hermes home (no `.env`, no keys). `DOCKET_GITS_HERMES_HOME` picks another Hermes home |
 | `%LOCALAPPDATA%\hermes\runs\docket-gits` | `~/.hermes/runs/docket-gits` | Hermes' records of runs |
 | `work` next to `compose.yaml` | `/work` | the working directory |
 | the volume `docket-gits` | `/var/lib/docket-gits` | settings, state, logs, clones and worktrees |
 
-Folders that don't exist yet are made empty when the container starts. Your skills folders are mounted read-only, so **Copy to customise** fails in Docker: make the copy on Windows, in `%USERPROFILE%\.claude\skills` (or `%LOCALAPPDATA%\hermes\skills` for Hermes), and the container sees it. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
+Folders that don't exist yet are made empty when the container starts. Your skills folders are mounted read-only, so **Copy to customise** fails in Docker: make the copy on Windows, in `%USERPROFILE%\.claude\skills` (or `%LOCALAPPDATA%\hermes\skills` for Hermes), and the container sees it. OpenCode in the container is a Linux build of its own, so a plugin of your config that it would install from npm can't be installed there (runs have no registry); a plugin file in your config folder is used as it is. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
 
 The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes it). What the container is allowed beyond Docker's defaults, and why, is in [SECURITY.md](SECURITY.md#docker). To stop it: `docker compose down` (your data stays in the volume; `docker compose down -v` deletes it).
 
@@ -85,9 +89,12 @@ The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes 
 
 2. Open http://127.0.0.1:4649 and create your account (see [Signing in](usage.md#signing-in)).
 3. Read the notice about the risks and agree to it. Nothing that starts `claude` works until you do.
-4. Open **Settings** from the account menu at the top right, then under **Agent settings**:
-   - **Work targets**: set the working directory where your skills live, and the repositories to watch (`owner/name`, one per line). Runs refuse to start until a working directory is set, and never run in your home directory or `/`.
-   - **Claude settings**: pick a review skill per repository, or use the built-in review prompt. You can also choose whether AI runs may use local ports (for test databases) and which repositories' runs may reach package registries to install dependencies (none by default); see [Security](SECURITY.md#local-ports-and-package-registries).
+4. Open **Settings** from the account menu at the top right. What a new workspace needs:
+   - **This workspace**: its name; **Run mode** (shown only where there is no OS sandbox, see [Windows](#windows)); **Git hosting** (GitHub, or git only) and the GitHub login; **AI**: OpenCode, Claude Code or Hermes Agent. For OpenCode it shows the `opencode` found, its version (a notice if docket-gits wasn't checked with it), the model your OpenCode config names and the hosts runs may reach, and nothing to fill in: only a path if `opencode` is not on `PATH`. Also who AI runs commit as.
+   - **Agent settings → Work targets**: the working directory and the repositories to watch (`owner/name`, one per line). Runs refuse to start until a working directory is set, and never run in your home directory or `/`.
+   - **Agent settings → Skills**: the skill of each step of a run (review, self-review, fix, post, the steps of the requirements flow). docket-gits' own skills are the default; pick a skill of yours for a step, for the workspace or per repository. The lists show your OpenCode and Claude Code skills (Hermes' for Hermes) that declare a step's layer, input and output.
+   - **Agent settings → Claude settings**: each repository's setup and test commands (the requirements flow merges nothing without a test command) and, for git only, its remote; whether AI runs may use local ports (for test databases) and which repositories' runs may reach package registries (none by default; see [Security](SECURITY.md#local-ports-and-package-registries)). They apply to every AI, not only Claude.
+   - **Agent settings → Requirements flow → Merge and commits**: per repository, the branch to merge into and the merge method (merge commit, squash or rebase).
 5. Press **Refresh** in the left sidebar. Review requests show up under **Requested**.
 
 ## Environment variables
@@ -99,6 +106,7 @@ The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes 
 | `DOCKET_HOME` | `~/.docket-gits` | docket-gits' clones of your repositories, the worktree of each pull request, and the package cache of AI runs (other workspaces than the first under `workspaces/`) |
 | `DOCKET_HOST` | `127.0.0.1` | Address to listen on. The Docker image sets `0.0.0.0` inside the container, and `compose.yaml` publishes the port on the host's `127.0.0.1` only. Don't change it elsewhere |
 | `DOCKET_RELAY` | | Docker only: ports of model servers on the host, comma-separated, reached at the container's `127.0.0.1` |
+| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` | | Where your OpenCode keeps its config and sign-ins, as OpenCode reads them; docket-gits looks in the same places |
 | `DOCKET_RELAY_HOST` | `host.docker.internal` | Docker only: where `DOCKET_RELAY` connects to |
 | `DOCKET_FRAME_ANCESTORS` | `'self' http://localhost:4600 http://127.0.0.1:4600` | Pages allowed to embed docket-gits in a frame (`Content-Security-Policy: frame-ancestors`). Set `"'self'"` to allow no other page |
 

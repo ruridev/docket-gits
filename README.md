@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://github.com/ruridev/docket-gits/releases/latest"><img src="https://img.shields.io/github/v/release/ruridev/docket-gits" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/ruridev/docket-gits" alt="License: MIT"></a></p>
 
-docket-gits is a local web app for code review with an AI agent. It collects the GitHub pull requests waiting on you into a kanban board, lets [Claude Code](https://claude.com/claude-code) (or [OpenCode](https://opencode.ai) or [Hermes Agent](https://github.com/NousResearch/hermes-agent) with a local model) do the review, and posts to GitHub only what you agreed to, one finding at a time.
+docket-gits is a local web app for code review with an AI agent. It collects the GitHub pull requests waiting on you into a kanban board, lets the AI agent you already use do the review, and posts to GitHub only what you agreed to, one finding at a time. The agent is [OpenCode](https://opencode.ai), run as you set it up (any provider: a model server on your PC, OpenRouter, Anthropic, ...), [Claude Code](https://claude.com/claude-code), or [Hermes Agent](https://github.com/NousResearch/hermes-agent) with a local model.
 
 - **Review**: pull requests where your review is requested. The AI reviews; you agree or disagree with each finding before anything is posted.
 - **Get reviewed**: your own open pull requests. Run a self-review, or triage the comments you received and let the AI plan and fix; you check the result before docket-gits pushes and replies.
@@ -20,7 +20,11 @@ Everything runs on your machine. There are no dependencies to install, and state
 
 ## Getting started
 
-Needs Node.js 22+, macOS or Linux (on Windows, `docker compose up`: see [Windows](docs/setup.md#windows)), and a logged-in [GitHub CLI](https://cli.github.com/) and [Claude Code](https://claude.com/claude-code).
+Needs Node.js 22+, macOS or Linux (on Windows, `docker compose up`: see [Windows](docs/setup.md#windows)), a logged-in [GitHub CLI](https://cli.github.com/) (unless your repositories are on git only), and your AI agent:
+
+- **You already use OpenCode**: nothing to set up. docket-gits finds your `opencode` and runs it with your own config, provider, model and keys; it gives it only the skills and the work folder. Settings show which `opencode`, its version, the model it will use and the hosts its runs may reach.
+- **Claude Code**: logged in, as you use it.
+- **Hermes Agent**: with a model server on your PC.
 
 ```bash
 git clone https://github.com/ruridev/docket-gits.git
@@ -45,9 +49,10 @@ flowchart TB
     GK["docket-act<br/>the run's pull request only, adds your token,<br/>holds writes for your approval"]
     SP["Setup proxy<br/>own CA, GET and HEAD only"]
     EP["Browser egress proxy<br/>loopback hosts only"]
+    MP["Model proxy (OpenCode)<br/>your provider's hosts only"]
   end
   subgraph J["Sandboxed: no credentials, no docket-gits data"]
-    RUN["AI run, claude -p<br/>Claude Code sandbox, no token"]
+    RUN["AI run: claude -p in Claude Code's sandbox,<br/>or opencode in sandbox-exec / bubblewrap"]
     SET["Setup command<br/>sandbox-exec / bubblewrap"]
     PW["Browser for Playwright<br/>sandbox-exec / bubblewrap"]
   end
@@ -56,6 +61,7 @@ flowchart TB
   RUN -->|docket-act over the run's own socket| GK --> GH
   SET --> SP --> REG
   PW --> EP
+  RUN -.->|OpenCode: its provider's API| MP
   RUN -.->|only repositories you allow| REG
 ```
 
