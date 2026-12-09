@@ -73,8 +73,14 @@ const ghDirOf = (home) => path.join(home, 'gh-none');
 // Where the docket-act command for runs is (act.js writeShim): put first on their PATH, written only by the server
 const actBinOf = (home = homeNow()) => path.join(home, 'bin');
 
-// Absolute paths in permission rules start with //
-const abs = (p) => (p.startsWith('~') ? p : `/${p}`);
+// Absolute paths in permission rules start with //. Claude Code matches a Windows path in its POSIX form (C:\x as
+// /c/x): a rule with the drive letter as written never matches there
+function ruleAbs(p, platform = process.platform) {
+  if (p.startsWith('~')) return p;
+  const drive = platform === 'win32' && /^([A-Za-z]):[\\/]/.exec(p);
+  return `/${drive ? `/${drive[1].toLowerCase()}${p.slice(2).replaceAll('\\', '/')}` : p}`;
+}
+const abs = (p) => ruleAbs(p);
 
 // The user's env vars for runs (settings, KEY=VALUE per line), e.g. the password of a local database tests use.
 // The run's commands (the pull request's code) can read them, so they are for local development values only
@@ -578,4 +584,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const jail = require('./jail');
-const { agentEnv, runEnv, runTmpOf, agentSettings, agentArgs, findClone, prepareWorkspace, removeWorkspace, workspaceNote, runSetup } = require('./workspace');
+const { agentEnv, runEnv, runTmpOf, agentSettings, agentArgs, ruleAbs, findClone, prepareWorkspace, removeWorkspace, workspaceNote, runSetup } = require('./workspace');
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd, encoding: 'utf8' }).trim();
 const tmpdir = (t) => {
@@ -117,6 +117,19 @@ test('agentSettings / agentArgs: what a commit needs is writable; config, hooks 
   assert.equal(args[args.indexOf('--add-dir') + 1], '/w');
   assert.ok(args.includes('--strict-mcp-config'));
   for (const r of ['Read(~/.ssh/**)', 'Read(//data/**)', 'Edit(//w/**)', 'WebFetch', 'Write']) assert.ok(args[args.indexOf('--disallowedTools') + 1].split(',').includes(r), r);
+});
+
+test('permission rules name a Windows path the way Claude Code matches it (C:\\x is //c/x), so they take effect there', () => {
+  assert.equal(ruleAbs('C:\\Users\\alice\\docket\\data', 'win32'), '//c/Users/alice/docket/data');
+  assert.equal(ruleAbs('D:/work/skills', 'win32'), '//d/work/skills');
+  assert.equal(ruleAbs('~/.ssh', 'win32'), '~/.ssh');
+  assert.equal(ruleAbs('/data', 'linux'), '//data');
+  assert.equal(ruleAbs('/data', 'win32'), '//data');
+  if (process.platform !== 'win32') return;
+  const args = agentArgs({ ws: { cwd: 'C:\\wt' }, workdir: 'C:\\Users\\alice\\work', dataDir: 'C:\\Users\\alice\\data', network: { allowLocal: false, domains: [] }, skills: { dir: null, skills: 'C:\\plugin\\skills' }, fence: false });
+  const deny = args[args.indexOf('--disallowedTools') + 1].split(',');
+  for (const r of ['Read(//c/Users/alice/data/**)', 'Edit(//c/Users/alice/work/**)']) assert.ok(deny.includes(r), r);
+  assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow, ['Read(//c/plugin/skills/**)']);
 });
 
 test('findClone: the clone whose remote is the repository, wherever it is under the working directory', (t) => {
