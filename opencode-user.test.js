@@ -44,7 +44,7 @@ test('userConfig: the global config as OpenCode merges it, OPENCODE_CONFIG last;
 
 test('plan: a model server on this PC is reached on its port as it is, with no proxy and no key', () => {
   const p = u.plan({ config: { model: 'llama/qwen3', provider: { llama: { npm: '@ai-sdk/openai-compatible', options: { baseURL: 'http://127.0.0.1:8080/v1' } } } } });
-  assert.deepEqual(p, { local: [8080], remote: [], env: [], model: 'llama/qwen3', override: false });
+  assert.deepEqual(p, { local: [8080], remote: [], env: [], model: 'llama/qwen3', defaultModel: false, providers: ['llama'], override: false });
 });
 
 test('plan: a cloud provider: its API host only, and the env variable it takes its key from', () => {
@@ -67,7 +67,7 @@ test('plan: an address in the config wins, with {env:} filled in; one read from 
   assert.deepEqual(u.plan({ config: { model: 'openai/gpt', provider: { openai: { options: { baseURL: 'https://proxy.example/v1' } } } } }).remote, [{ host: 'proxy.example', port: 443 }]);
   assert.match(u.plan({ config: { model: 'corp/m', provider: { corp: { options: { baseURL: '{file:~/url.txt}' } } } } }).problem, /read from a file/);
   assert.match(u.plan({ config: { model: 'mystery/m' } }).problem, /provider "mystery"/);
-  assert.match(u.plan({ config: {} }).problem, /names no model/);
+  assert.match(u.plan({ config: {}, env: { OPENCODE_DISABLE_FREE_MODELS: '1' } }).problem, /names no model/);
   assert.match(u.plan({ config: { model: 'no-slash' } }).problem, /provider\/model/);
   assert.deepEqual(u.plan({ config: { model: 'azure/gpt', provider: { azure: { options: { resourceName: 'acme' } } } } }).remote, [{ host: 'acme.openai.azure.com', port: 443 }]);
   assert.match(u.plan({ config: { model: 'azure/gpt' } }).problem, /provider "azure"/);
@@ -103,18 +103,19 @@ test('migrateOld: the old model server and model go when the user\'s OpenCode us
 });
 
 test('findBin and describe: the opencode found, its version (unchecked ones flagged), its model and hosts; nothing of a key', async (t) => {
-  const h = home(t, { 'opencode.json': JSON.stringify({ model: 'openrouter/x/y' }) }, { openrouter: { type: 'api', key: 'SECRET-OR' } });
+  const h = home(t, { 'opencode.json': JSON.stringify({ model: 'openrouter/x/y', mcp: { servers: { 'tracker-mcp': { type: 'local', command: ['x'] } } }, plugin: ['my-plugin'] }) }, { openrouter: { type: 'api', key: 'SECRET-OR' } });
   const bin = path.join(h, 'bin', 'opencode.js');
   fs.mkdirSync(path.dirname(bin));
-  fs.writeFileSync(bin, 'console.log("1.99.0")\n');
+  fs.writeFileSync(bin, 'console.log(process.argv.includes("--help") ? "  --format json\\n  --file" : "1.99.0")\n');
   assert.equal(u.findBin(bin), bin);
   assert.equal(u.findBin(path.join(h, 'none')), null);
   const d = await u.describe({ opencodeBin: bin }, { PATH: '' }, h);
   assert.deepEqual({ ...d, bin: undefined }, { bin: undefined, found: true, version: '1.99.0', checked: u.CHECKED, verified: false, files: ['~/.config/opencode/opencode.json'], errors: [],
-    model: 'openrouter/x/y', override: false, providers: ['openrouter'], local: [], remote: ['openrouter.ai'], problem: null });
+    model: 'openrouter/x/y', defaultModel: false, override: false, providers: ['openrouter'], local: [], remote: ['openrouter.ai'],
+    mcp: ['tracker-mcp'], plugins: ['my-plugin'], noTitle: true, problem: null });
   assert.ok(!JSON.stringify(d).includes('SECRET'));
   const ok = path.join(h, 'bin', 'checked.js');
-  fs.writeFileSync(ok, `console.log("opencode ${u.CHECKED[0]}")\n`);
+  fs.writeFileSync(ok, `console.log(process.argv.includes("--help") ? "  --format json" : "opencode ${u.CHECKED[0]}")\n`);
   assert.equal((await u.describe({ opencodeBin: ok }, { PATH: '' }, h)).verified, true);
   assert.equal((await u.describe({}, { PATH: '' }, h)).found, false);
 });
@@ -122,4 +123,41 @@ test('findBin and describe: the opencode found, its version (unchecked ones flag
 test('skillDirs: the config folder\'s skills, ~/.agents/skills and the config\'s skills.paths', () => {
   const h = path.join(os.tmpdir(), 'docket-ocuser-none');
   assert.deepEqual(u.skillDirs({ skills: { paths: ['~/more', 'rel'] } }, {}, h), [path.join(h, '.config', 'opencode', 'skills'), path.join(h, '.agents', 'skills'), path.join(h, 'more'), path.join(h, '.config', 'opencode', 'rel')]);
+});
+
+test('parseRunHelp and capabilityProblem: what a version of opencode run offers, and a refusal the user can act on', () => {
+  const oldHelp = 'Options:\n      --command   the command to run\n      --format    [choices: "default", "json"]\n  -f, --file  files\n      --title  title\n      --auto';
+  const newHelp = 'FLAGS\n  --format choice  (choices: default, json)\n  --file, -f string\n  --title string\n  --auto\nGLOBAL FLAGS\n  --standalone  Run with a private server instead of the background service\n  --server string';
+  assert.deepEqual(u.parseRunHelp(oldHelp), { format: true, standalone: false, server: false, command: true, title: true, file: true, auto: true });
+  assert.deepEqual(u.parseRunHelp(newHelp), { format: true, standalone: true, server: true, command: false, title: true, file: true, auto: true });
+  assert.equal(u.capabilityProblem(u.parseRunHelp(oldHelp), '1.19.6'), null);
+  assert.equal(u.capabilityProblem(u.parseRunHelp(newHelp), '2.5.1'), null);
+  assert.match(u.capabilityProblem(u.parseRunHelp('--title'), '0.9.0'), /^OpenCode 0\.9\.0 lacks `opencode run --format json`/);
+  assert.match(u.capabilityProblem(u.parseRunHelp(newHelp.replace(/--standalone.*\n/, '')), '3.0.0'), /background service/);
+  assert.match(u.capabilityProblem(null, null), /did not answer/);
+});
+
+test('plan: with no model in the config, OpenCode picks its own default: a run may reach any provider it could pick', () => {
+  const p = u.plan({ config: { mcp: { servers: {} } }, auth: { anthropic: 'api' }, env: {} });
+  assert.equal(p.model, null);
+  assert.equal(p.defaultModel, true);
+  assert.deepEqual(p.providers.sort(), ['anthropic', 'opencode']);
+  assert.deepEqual(p.remote.map((r) => r.host).sort(), ['api.anthropic.com', 'opencode.ai']);
+  // Free models off and nothing signed in: nothing to pin, refused
+  assert.match(u.plan({ config: {}, env: { OPENCODE_DISABLE_FREE_MODELS: '1' } }).problem, /names no model/);
+});
+
+test('findBin: OpenCode Desktop\'s bundled CLI when there is no opencode on PATH; MCP servers and plugins in either config shape', (t) => {
+  const h = tmp(t, 'docket-ocdesk-');
+  const cli = path.join(h, 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe');
+  fs.mkdirSync(path.dirname(cli), { recursive: true });
+  fs.writeFileSync(cli, '');
+  assert.equal(u.findBin('', { PATH: '', LOCALAPPDATA: h }, h, 'win32'), cli);
+  // A path the user set that isn't there is not replaced by another
+  assert.equal(u.findBin(path.join(h, 'none.exe'), { PATH: '', LOCALAPPDATA: h }, h, 'win32'), null);
+  assert.equal(u.desktopBins({}, '/home/a', 'darwin')[0], '/Applications/OpenCode.app/Contents/Resources/opencode-cli');
+  assert.deepEqual(Object.keys(u.mcpServers({ mcp: { servers: { a: { type: 'local' } } } }).servers), ['a']);
+  assert.equal(u.mcpServers({ mcp: { servers: { a: {} } } }).nested, true);
+  assert.deepEqual(Object.keys(u.mcpServers({ mcp: { b: { type: 'remote' } } }).servers), ['b']);
+  assert.deepEqual(u.pluginsOf({ plugin: ['x', 'file:///y.js'], plugins: [{ name: 'z' }] }), ['x', 'file:///y.js', 'z']);
 });

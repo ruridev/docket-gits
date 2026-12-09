@@ -18,7 +18,7 @@ const { execFile } = require('node:child_process');
 
 // The OpenCode versions docket-gits was checked with (the hiding of a repository's OpenCode files is the OS sandbox's,
 // so it doesn't depend on the version). Another version still runs; the settings say it wasn't checked
-const CHECKED = ['1.19.6'];
+const CHECKED = ['1.19.6', '2.5.1'];
 
 // Built-in providers (models.dev ids) that need no address in the config: the hosts they call and the env variables
 // they take a key from. oauth: more hosts when the user signed in with an account instead of a key
@@ -170,11 +170,47 @@ function endpointOf(url) {
 
 const MODEL_REF = /^[\w.@-]+\/\S{1,200}$/;
 
+// Where provider id connects, from the user's config or what docket-gits knows of it: { endpoints, env, problem }
+function providerEndpoints(id, config = {}, auth = {}, env = process.env) {
+  const own = isObj(config.provider?.[id]) ? config.provider[id] : {};
+  const opts = isObj(own.options) ? own.options : {};
+  const known = PROVIDERS[id];
+  const names = [...envNames(own), ...(known?.env || []), ...(Array.isArray(own.env) ? own.env.filter((n) => typeof n === 'string' && /^[A-Za-z_]\w*$/.test(n)) : [])];
+  const done = (endpoints, problem = null) => ({ endpoints, env: [...new Set(names)], problem });
+  const set = opts.baseURL ?? own.api;
+  if (set !== undefined) {
+    const url = substitute(set, env);
+    const e = url && endpointOf(url);
+    return e ? done([e]) : done([], `The address of provider "${id}" in your OpenCode config can't be pinned to one host (${url === null ? 'it is read from a file' : 'not an http(s) address'}), so docket-gits won't run it.`);
+  }
+  if (known?.base) return done([endpointOf(known.base)]);
+  if (known?.hosts) return done([...known.hosts, ...(auth[id] === 'oauth' ? known.oauth || [] : [])].map((h) => ({ host: h, port: 443 })));
+  if (known?.hostOf) {
+    const hosts = known.hostOf(opts, env);
+    return hosts ? done(hosts.map((h) => ({ host: h, port: 443 }))) : done([], `docket-gits can't tell which host provider "${id}" connects to; set its options.baseURL (or its region / resource name) in your OpenCode config.`);
+  }
+  return done([], `docket-gits doesn't know which hosts provider "${id}" connects to; set its options.baseURL in your OpenCode config to run it here.`);
+}
+
+// The providers OpenCode may pick its own default model from when the config names none: those the user signed in
+// to or has a key for in the env, those the config sets up, and OpenCode's own free models (provider opencode) unless
+// turned off. docket-gits doesn't guess which one OpenCode picks: a run may reach any of them
+function defaultProviders(config = {}, auth = {}, env = process.env) {
+  const ids = new Set(Object.keys(auth).filter((id) => !/^https?:/.test(id)));
+  for (const [id, p] of Object.entries(PROVIDERS)) if (p.env.some((n) => env[n])) ids.add(id);
+  for (const id of Object.keys(isObj(config.provider) ? config.provider : {})) ids.add(id);
+  if (!env.OPENCODE_DISABLE_FREE_MODELS) ids.add('opencode');
+  const off = new Set(Array.isArray(config.disabled_providers) ? config.disabled_providers : []);
+  const only = Array.isArray(config.enabled_providers) ? new Set(config.enabled_providers) : null;
+  return [...ids].filter((id) => !off.has(id) && (!only || only.has(id)));
+}
+
 /**
  * What a run uses: the model and where its providers connect, from the user's config. settings: the workspace's
  * ({ opencodeBaseUrl, opencodeModel }: the override kept from older settings, used instead when both are set).
  * stepModel: a step's own model (provider/model in the user's config, or a model of the override's server).
- * Returns { model, override, local: [ports], remote: [{ host, port }], env: [names], problem } (problem: why it can't run).
+ * Returns { model, defaultModel, providers, override, local: [ports], remote: [{ host, port }], env: [names], problem }.
+ * model null with defaultModel: the config names none, and OpenCode picks its own default among providers.
  */
 function plan({ config = {}, auth = {}, wellknown = [], settings = {}, stepModel = '', env = process.env } = {}) {
   const local = new Set();
@@ -194,43 +230,98 @@ function plan({ config = {}, auth = {}, wellknown = [], settings = {}, stepModel
     return out({ model: `docket/${model || settings.opencodeModel}`, override: true, base: settings.opencodeBaseUrl });
   }
   model = model || (typeof config.model === 'string' ? config.model.trim() : '');
-  if (!model) return out({ problem: 'Your OpenCode config names no model ("model": "provider/model"), so docket-gits can\'t tell what a run would use or where it would connect.' });
-  if (!MODEL_REF.test(model)) return out({ model, problem: `"${model}" is not a model of the form provider/model.` });
+  if (model && !MODEL_REF.test(model)) return out({ model, problem: `"${model}" is not a model of the form provider/model.` });
   const small = typeof config.small_model === 'string' && MODEL_REF.test(config.small_model.trim()) ? config.small_model.trim() : null;
-  for (const ref of [model, ...(small && small !== model ? [small] : [])]) {
-    const id = ref.slice(0, ref.indexOf('/'));
-    const own = isObj(config.provider?.[id]) ? config.provider[id] : {};
-    const opts = isObj(own.options) ? own.options : {};
-    for (const n of envNames(own)) names.add(n);
-    const known = PROVIDERS[id];
-    for (const n of known?.env || []) names.add(n);
-    if (Array.isArray(own.env)) for (const n of own.env) if (typeof n === 'string' && /^[A-Za-z_]\w*$/.test(n)) names.add(n);
-    const set = opts.baseURL ?? own.api;
-    if (set !== undefined) {
-      const url = substitute(set, env);
-      const e = url && endpointOf(url);
-      if (!e) return out({ model, problem: `The address of provider "${id}" in your OpenCode config can't be pinned to one host (${url === null ? 'it is read from a file' : 'not an http(s) address'}), so docket-gits won't run it.` });
-      add(e);
-      continue;
-    }
-    if (known?.base) add(endpointOf(known.base));
-    else if (known?.hosts) for (const h of [...known.hosts, ...(auth[id] === 'oauth' ? known.oauth || [] : [])]) add({ host: h, port: 443 });
-    else if (known?.hostOf) {
-      const hosts = known.hostOf(opts, env);
-      if (!hosts) return out({ model, problem: `docket-gits can't tell which host provider "${id}" connects to; set its options.baseURL (or its region / resource name) in your OpenCode config.` });
-      for (const h of hosts) add({ host: h, port: 443 });
-    } else return out({ model, problem: `docket-gits doesn't know which hosts provider "${id}" connects to; set its options.baseURL in your OpenCode config to run it here.` });
+  let ids;
+  if (model) ids = [...new Set([model, ...(small ? [small] : [])].map((ref) => ref.slice(0, ref.indexOf('/'))))];
+  else {
+    // No model in the config: whichever of the possible defaults' providers can be pinned to hosts
+    ids = defaultProviders(config, auth, env).filter((id) => !providerEndpoints(id, config, auth, env).problem);
+    if (!ids.length) return out({ model: null, defaultModel: true, problem: 'Your OpenCode config names no model and has no provider docket-gits can pin to hosts; set "model": "provider/model" in it.' });
+  }
+  for (const id of ids) {
+    const p = providerEndpoints(id, config, auth, env);
+    if (p.problem) return out({ model, problem: p.problem });
+    for (const e of p.endpoints) add(e);
+    for (const n of p.env) names.add(n);
   }
   // An organization's remote config, which OpenCode fetches when it starts
   for (const u of wellknown) add(endpointOf(u.href) || { host: u.hostname, port: 443 });
-  return out({ model, override: false });
+  return out({ model: model || null, defaultModel: !model, providers: ids, override: false });
 }
 
-// The opencode to run: the settings' (a path, or a name looked up on PATH), else `opencode` on PATH. null: not found
-function findBin(setting = '', env = process.env) {
+// The user's MCP servers by name, in either shape of OpenCode's config (mcp: { name: {...} }, or mcp.servers in newer
+// versions), and the plugins it lists. Both are off in docket-gits' runs
+function mcpServers(config = {}) {
+  const m = isObj(config.mcp) ? config.mcp : {};
+  const servers = isObj(m.servers) ? m.servers : Object.fromEntries(Object.entries(m).filter(([, v]) => isObj(v)));
+  return { servers, nested: isObj(m.servers) };
+}
+const pluginsOf = (config = {}) => [...(Array.isArray(config.plugin) ? config.plugin : []), ...(Array.isArray(config.plugins) ? config.plugins : [])]
+  .map((p) => (typeof p === 'string' ? p : isObj(p) ? String(p.name || p.package || p.path || '') : '')).filter(Boolean);
+
+// What a version of `opencode run` offers, from its own --help (asked once per binary and change). docket-gits uses
+// only the stable core and adapts to the rest:
+//   format   --format json: the events docket-gits reads. Needed
+//   standalone   a private server for the run; where the CLI has a background service (--server) the run must have
+//                its own, or its tools would run in that service, outside docket-gits' sandbox. Needed there
+//   command  a skill by name; without it the skill's text goes into the message
+//   title    no second model call to name the session; without it OpenCode may make one
+//   file     an attached file, for a request too long for one argument
+//   auto     approve what the config doesn't deny (the run's permissions allow what the kind may do anyway)
+function parseRunHelp(text) {
+  const t = String(text || '');
+  const has = (flag) => new RegExp(`(^|[\\s,])--${flag}(?![\\w-])`, 'm').test(t);
+  return { format: has('format') && /\bjson\b/.test(t), standalone: has('standalone'), server: has('server'), command: has('command'), title: has('title'), file: has('file'), auto: has('auto') };
+}
+
+// Why this OpenCode can't run docket-gits' runs, as the user can act on it, or null
+function capabilityProblem(caps, version) {
+  const v = version ? `OpenCode ${version}` : 'This OpenCode';
+  if (!caps) return `${v} did not answer \`opencode run --help\`, so docket-gits can't tell how to run it. Update OpenCode (opencode upgrade), or set the path of a working one.`;
+  if (!caps.format) return `${v} lacks \`opencode run --format json\`, the events docket-gits reads a run from. Update OpenCode to 1.19.6 or later.`;
+  if (caps.server && !caps.standalone) return `${v} runs through a background service docket-gits can't fence, and lacks \`opencode run --standalone\`. Update OpenCode to a version that has it.`;
+  return null;
+}
+
+const helps = new Map();
+function runHelp(bin) {
+  if (!bin) return Promise.resolve(null);
+  let mtime = 0;
+  try {
+    mtime = fs.statSync(bin).mtimeMs;
+  } catch {}
+  const key = `${bin}\0${mtime}`;
+  if (helps.has(key)) return helps.get(key);
+  const [cmd, args] = bin.endsWith('.js') ? [process.execPath, [bin, 'run', '--help']] : [bin, ['run', '--help']];
+  const p = new Promise((resolve) => execFile(cmd, args, { timeout: 30000, windowsHide: true, env: { ...process.env, NO_COLOR: '1' } }, (err, stdout, stderr) => {
+    const text = `${stdout || ''}\n${stderr || ''}`;
+    resolve(/--[a-z]/.test(text) ? parseRunHelp(text) : null);
+  }));
+  helps.set(key, p);
+  return p;
+}
+
+/** What a run needs to know of the binary: { version, caps, problem }. */
+async function capabilities(bin) {
+  const [v, caps] = await Promise.all([version(bin), runHelp(bin)]);
+  return { version: v, caps, problem: capabilityProblem(caps, v) };
+}
+
+// Where OpenCode Desktop keeps the CLI it bundles (resources/opencode-cli of the Electron app). Windows as installed;
+// macOS and Linux by the same layout of Electron apps (not checked on those systems)
+function desktopBins(env = process.env, home = os.homedir(), platform = process.platform) {
+  if (platform === 'win32') return env.LOCALAPPDATA ? [path.join(env.LOCALAPPDATA, 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe')] : [];
+  if (platform === 'darwin') return ['/Applications/OpenCode.app/Contents/Resources/opencode-cli', path.join(home, 'Applications', 'OpenCode.app', 'Contents', 'Resources', 'opencode-cli')];
+  return ['/opt/OpenCode/resources/opencode-cli'];
+}
+
+// The opencode to run: the settings' (a path, or a name looked up on PATH), else `opencode` on PATH, else the CLI of
+// OpenCode Desktop. null: not found
+function findBin(setting = '', env = process.env, home = os.homedir(), platform = process.platform) {
   const want = String(setting || '').trim() || 'opencode';
   if (path.isAbsolute(want) || want.includes('/') || want.includes('\\')) return fs.existsSync(want) ? path.resolve(want) : null;
-  const exts = process.platform === 'win32' ? (env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean) : [''];
+  const exts = platform === 'win32' ? (env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean) : [''];
   for (const dir of String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean)) {
     for (const ext of ['', ...exts]) {
       const p = path.join(dir, want + ext);
@@ -239,7 +330,8 @@ function findBin(setting = '', env = process.env) {
       } catch {}
     }
   }
-  return null;
+  if (String(setting || '').trim()) return null;
+  return desktopBins(env, home, platform).find((p) => fs.existsSync(p)) || null;
 }
 
 // What `opencode --version` says (asked once per binary and change, for a few minutes)
@@ -278,13 +370,16 @@ function read(settings = {}, env = process.env, home = os.homedir()) {
 /** For the settings: what will run, shown to the user. Never a key, nor a path beyond the user's own home as ~. */
 async function describe(settings = {}, env = process.env, home = os.homedir()) {
   const u = read(settings, env, home);
-  const v = await version(u.bin);
+  const c = await capabilities(u.bin);
   const p = plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings, env });
+  const v = c.version;
   const tilde = (f) => (f && f.startsWith(home) ? `~${f.slice(home.length).replaceAll('\\', '/')}` : f);
   return {
     bin: tilde(u.bin), found: Boolean(u.bin), version: v, checked: CHECKED, verified: Boolean(v && CHECKED.includes(v)),
-    files: u.files.map(tilde), errors: u.errors.map(tilde), model: p.model || null, override: Boolean(p.override),
-    providers: Object.keys(u.auth), local: p.local, remote: p.remote.map((r) => `${r.host}${r.port === 443 ? '' : `:${r.port}`}`), problem: p.problem || null,
+    files: u.files.map(tilde), errors: u.errors.map(tilde), model: p.model || null, defaultModel: Boolean(p.defaultModel), override: Boolean(p.override),
+    providers: Object.keys(u.auth), local: p.local, remote: p.remote.map((r) => `${r.host}${r.port === 443 ? '' : `:${r.port}`}`),
+    mcp: Object.keys(mcpServers(u.config).servers), plugins: pluginsOf(u.config),
+    noTitle: Boolean(c.caps && !c.caps.title), problem: (u.bin && c.problem) || p.problem || null,
   };
 }
 
@@ -311,4 +406,4 @@ function migrateOld(saved, u) {
   return { saved: { ...saved, opencodeMoved: 'kept' }, moved: 'kept' };
 }
 
-module.exports = { CHECKED, PROVIDERS, configBase, configDir, dataDir, cacheDir, stateDir, authFile, parseJsonc, userConfig, authKinds, wellknownHosts, endpointOf, plan, findBin, version, skillDirs, read, describe, migrateOld };
+module.exports = { CHECKED, desktopBins, parseRunHelp, capabilityProblem, capabilities, mcpServers, pluginsOf, defaultProviders, providerEndpoints, PROVIDERS, configBase, configDir, dataDir, cacheDir, stateDir, authFile, parseJsonc, userConfig, authKinds, wellknownHosts, endpointOf, plan, findBin, version, skillDirs, read, describe, migrateOld };
