@@ -2089,7 +2089,10 @@ End the answer with this block:
     const res = await new Promise((resolve) => {
       const out = fs.openSync(`${base}.out`, 'w', 0o600);
       const err = fs.openSync(`${base}.err`, 'w', 0o600);
-      const child = spawn('claude', args, { cwd, env: agentEnv(process.env, { extra: runEnv(config.runEnv) }), stdio: ['ignore', out, err] });
+      // The MCP server's own secrets: only the environment variables its config names (${VAR}), for this run alone
+      const named = [...JSON.stringify(mcp.server).matchAll(/\$\{(\w+)\}/g)].map((m) => m[1]).filter((k) => k in process.env);
+      const env = { ...agentEnv(process.env, { extra: runEnv(config.runEnv) }), ...Object.fromEntries(named.map((k) => [k, process.env[k]])) };
+      const child = spawn('claude', args, { cwd, env, stdio: ['ignore', out, err] });
       fs.closeSync(out);
       fs.closeSync(err);
       child.on('error', (e) => resolve({ ok: false, error: e.message }));
