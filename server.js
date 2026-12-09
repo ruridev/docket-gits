@@ -24,7 +24,7 @@ const workspaces = require('./workspaces');
 const { DEFAULT_CONFIG, sharedPrompt } = require('./defaults');
 const skills = require('./skills');
 const layers = require('./layers');
-const { repoTool, actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, applySlot, usesStep, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
+const { actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, postable, buildComposePrompt, POST_SCHEMA, reviewPayload, triageFrom, triageTargets, prAuthor, buildFixPlanPrompt, latestAuthorComment, applyChecks, applyRun, applySlot, withOutputLang, postLang, extractTagJson, withAutoNote } = require('./prompts');
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
@@ -153,7 +153,7 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
   } catch (e) {
     return { ok: false, error: E('workspaceFailed', { message: e.message }) };
   }
-  const command = withSetup ? repoTool(config.repos[pr.repo]).setup : '';
+  const command = withSetup ? repoOf(pr.repo).setup : '';
   let sandbox = null;
   try {
     sandbox = command?.trim() ? await setupSandbox(pr.repo) : null;
@@ -1312,29 +1312,57 @@ function remoteAddress(value) {
   return null;
 }
 
-// The steps' skills as saved: a skill newly picked for a step must declare that step's layer, input and output
-// (layers.js slotProblem), else nothing is saved and the user is told why. One kept as it was is checked when it runs.
-// A skill carried over from before the layers stays marked so only while its step keeps it. → { patch } | { error }
+// The steps' skills as saved, the workspace's and each repository's: a skill newly picked for a step must declare that
+// step's layer, input and output (layers.js slotProblem), else nothing is saved and the user is told why. One kept as
+// it was is checked when it runs. A skill carried over from older settings stays marked so only while its step keeps
+// it (marks come only from moving older settings, never from the page). → { patch } | { error }
 function stepPicks(clean) {
-  if (!('steps' in clean)) return { patch: {} };
-  const before = config.steps || {};
-  const kept = (slot) => (clean.steps[slot] || '') === (before[slot] || '');
-  const legacy = new Set([...(clean.stepsLegacy || []), ...(config.stepsLegacy || []).filter(kept)]);
   const now = { ...config, ...clean };
-  for (const [slot, ref] of Object.entries(clean.steps)) {
-    if (!ref || legacy.has(slot) || kept(slot)) continue;
-    const p = layers.slotProblem(now, slot, ref);
-    if (p) return { error: E(p.code, p.params) };
+  const check = (picks, before, given, kept0, repo) => {
+    const kept = (slot) => (picks[slot] || '') === (before[slot] || '');
+    const legacy = new Set([...(given || []), ...(kept0 || []).filter(kept)]);
+    for (const [slot, ref] of Object.entries(picks)) {
+      if (!ref || legacy.has(slot) || kept(slot)) continue;
+      const p = layers.slotProblem(now, slot, ref);
+      if (p) return { error: E(p.code, { ...p.params, ...(repo && { repo }) }) };
+    }
+    return { legacy: [...legacy].filter((slot) => picks[slot]) };
+  };
+  const patch = {};
+  if ('steps' in clean) {
+    const r = check(clean.steps, config.steps || {}, clean.stepsLegacy, config.stepsLegacy);
+    if (r.error) return r;
+    patch.stepsLegacy = r.legacy;
   }
-  return { patch: { stepsLegacy: [...legacy].filter((slot) => clean.steps[slot]) } };
+  if ('repos' in clean) {
+    const repos = {};
+    for (const [repo, m] of Object.entries(clean.repos)) {
+      if (!m || typeof m !== 'object') {
+        repos[repo] = m;
+        continue;
+      }
+      const was = config.repos?.[repo] || {};
+      const r = check(m.steps || {}, was.steps || {}, m.stepsLegacy, was.stepsLegacy, repo);
+      if (r.error) return r;
+      const { stepsLegacy: _l, ...rest } = m;
+      repos[repo] = r.legacy.length ? { ...rest, stepsLegacy: r.legacy } : rest;
+    }
+    patch.repos = repos;
+  }
+  return { patch };
 }
 
-function sanitizeConfig(input) {
+// Settings of before the layers moved onto the steps (layers.js migrateSettings), with the new skills written in the
+// workspace's skills folder. Marks of carried-over skills come only from here: the page's are dropped first
+const fromPage = (body) => {
+  const { stepsLegacy: _l, stepsNotice: _n, ...rest } = body || {};
+  if (rest.repos && typeof rest.repos === 'object') rest.repos = Object.fromEntries(Object.entries(rest.repos).map(([k, v]) => [k, v && typeof v === 'object' ? (({ stepsLegacy: _r, ...m }) => m)(v) : v]));
+  return rest;
+};
+const moveOlder = (saved) => layers.migrateSettings(saved, { promptOf: sharedPrompt });
+
+function sanitizeConfig(body) {
   const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
-  // Settings of before the layers (an older settings file) come with roles: they become steps. Only that marks a
-  // step's skill as carried over (stepsLegacy); otherwise the server keeps the marks (stepPicks)
-  const { stepsLegacy: _legacy, ...given } = input || {};
-  const body = input && 'roles' in input ? layers.migrateRoles(input) : given;
   // Consent is recorded only via /api/consent
   const out = Object.fromEntries(Object.entries(body || {}).filter(([k, v]) => k in DEFAULT_CONFIG && k !== 'consentVersion' && k !== 'projectFields' && (kind(v) === kind(DEFAULT_CONFIG[k]) || (k === 'flowViews' && Array.isArray(v))) && !(typeof v === 'number' && !Number.isFinite(v))));
   // Where the workspace's GitHub token is found: a variable name or an account name, never anything else
@@ -1388,6 +1416,19 @@ function sanitizeConfig(input) {
   // Whether it declares the step's input and output is checked when it is picked (stepPicks)
   if ('steps' in out) out.steps = Object.fromEntries(Object.entries(out.steps).filter(([k, v]) => k in layers.SLOTS && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
   if ('stepsLegacy' in out) out.stepsLegacy = out.stepsLegacy.filter((k) => k in layers.SLOTS);
+  // A repository's own step skills (before the workspace's), the same as the workspace's; the fields of before the
+  // layers (its skill, self-review and fix skills and their arguments) are gone
+  if ('repos' in out) {
+    out.repos = Object.fromEntries(Object.entries(out.repos).map(([k, v]) => {
+      if (!v || typeof v !== 'object') return [k, v];
+      const { skill: _s, args: _a, selfSkill: _ss, selfArgs: _sa, fixSkill: _fs, fixArgs: _fa, steps, stepsLegacy, ...rest } = v;
+      const picks = steps && typeof steps === 'object' ? Object.fromEntries(Object.entries(steps).filter(([slot, ref]) => slot in layers.SLOTS && typeof ref === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(ref.trim()) && ref.trim()).map(([slot, ref]) => [slot, ref.trim()])) : {};
+      const legacy = Array.isArray(stepsLegacy) ? stepsLegacy.filter((slot) => picks[slot]) : [];
+      return [k, { ...rest, ...(Object.keys(picks).length && { steps: picks }), ...(legacy.length && { stepsLegacy: legacy }) }];
+    }));
+  }
+  // What moved from older settings is written by the server only (the PUT handler)
+  delete out.stepsNotice;
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
   if ('agent' in out && !['claude', 'hermes', 'opencode'].includes(out.agent)) delete out.agent;
   if ('runMode' in out && !runmode.MODES.includes(out.runMode)) delete out.runMode;
@@ -1642,7 +1683,9 @@ async function runForTag(tag, prompt, opts, run = runAgent) {
 }
 
 // The folder a repository's runs start from: its own working directory, else the shared one
-const repoCwd = (repo) => repoTool(config.repos[repo]).cwd || config.workdir;
+// A repository's settings (working directory, setup and test commands, its own step skills), {} when it has none
+const repoOf = (repo) => (config.repos[repo] && typeof config.repos[repo] === 'object' ? config.repos[repo] : {});
+const repoCwd = (repo) => repoOf(repo).cwd || config.workdir;
 // The last line of a command's error (gh prints the reason last)
 const lastLine = (text) => text.trim().split('\n').pop();
 
@@ -1733,22 +1776,20 @@ async function runChecks(at, ws, pr, key, { findings, headSha, cancelled = () =>
 }
 
 // A step whose skill of the user's no longer declares the step's input and output (changed or gone since it was
-// picked) doesn't run: the card says why (layers.js stepProblem). skill, prompt: the repository's own skill and the
-// user's prompt, which come before the step's skill
-function stepBlocked(key, slot, skill, prompt) {
-  const p = usesStep(skill, prompt) ? layers.stepProblem(config, slot) : null;
+// picked) doesn't run: the card says why (layers.js stepProblem). repo: the pull request's, whose own pick comes first
+function stepBlocked(key, slot, repo) {
+  const p = layers.stepProblem(config, slot, repo);
   if (p) updateEntry(key, { error: E(p.code, p.params) });
   return Boolean(p);
 }
 
 function enqueueReview(key, hint = '') {
   const entry = state.prs[key];
-  const mapping = repoTool(config.repos[entry.pr.repo]);
-  if (stepBlocked(key, 'review', mapping.skill, sharedPrompt(config, 'reviewPrompt'))) return;
+  if (stepBlocked(key, 'review', entry.pr.repo)) return;
   const cwd = repoCwd(entry.pr.repo);
   const runId = newRunId();
   const checks = config.reviewChecks === true;
-  const prompt = buildReviewPrompt(entry.pr, mapping, sharedPrompt(config, 'reviewPrompt'), hint, checks, layers.stepHead(config, 'review', entry.pr));
+  const prompt = buildReviewPrompt(entry.pr, hint, checks, layers.stepHead(config, 'review', entry.pr));
   updateEntry(key, { status: 'queued', runId, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null, checks: null, postedBy: null, runPosts: null });
   const cancelled = () => state.prs[key]?.runId !== runId || state.prs[key]?.status !== 'reviewing';
   enqueue({ key, run: async () => {
@@ -1769,8 +1810,7 @@ function enqueueReview(key, hint = '') {
 // run: the card keeps its result while this runs, and reviews of it wait (see the API)
 function enqueueSetupSuggestion(key) {
   const entry = mapOf(key)[key];
-  const mapping = repoTool(config.repos[entry.pr.repo]);
-  const current = mapping.setup || '';
+  const current = repoOf(entry.pr.repo).setup || '';
   updateEntry(key, { setupSuggestion: { status: 'queued', current } });
   enqueue({ key, run: async () => {
     updateEntry(key, { setupSuggestion: { status: 'running', current } });
@@ -1943,14 +1983,13 @@ function skipThreads(key, triage) {
 // mode: 'self' (self-review) / 'fix' (plan for handling comments; triage: human pre-judgment)
 function enqueueMine(key, mode, triage = null, hint = '') {
   const entry = state.mine[key];
-  const mapping = repoTool(config.repos[entry.pr.repo]);
   const cwd = repoCwd(entry.pr.repo);
-  if (stepBlocked(key, mode === 'self' ? 'selfReview' : 'fixPlan', mode === 'self' ? mapping.selfSkill : mapping.fixSkill, sharedPrompt(config, mode === 'self' ? 'reviewPrompt' : 'fixPrompt'))) return;
+  if (stepBlocked(key, mode === 'self' ? 'selfReview' : 'fixPlan', entry.pr.repo)) return;
   // A fix plan only reads the comments and the code; a self-review runs checks only when reviews do
   const checks = mode === 'self' && config.reviewChecks === true;
   const prompt = mode === 'self'
-    ? buildReviewPrompt(entry.pr, { skill: mapping.selfSkill, args: mapping.selfArgs }, sharedPrompt(config, 'reviewPrompt'), hint, checks, layers.stepHead(config, 'selfReview', entry.pr))
-    : buildFixPlanPrompt(entry.pr, mapping, triage, sharedPrompt(config, 'fixPrompt'), layers.stepHead(config, 'fixPlan', entry.pr));
+    ? buildReviewPrompt(entry.pr, hint, checks, layers.stepHead(config, 'selfReview', entry.pr))
+    : buildFixPlanPrompt(entry.pr, triage, layers.stepHead(config, 'fixPlan', entry.pr));
   const runId = newRunId();
   updateEntry(key, { status: 'queued', mode, runId, triage, error: null, findings: null, summary: null, raw: null, decisions: {}, unverified: null, setupSuggestion: null });
   enqueue({ key, repo: checks ? entry.pr.repo : null, run: async () => {
@@ -1963,8 +2002,7 @@ function enqueueMine(key, mode, triage = null, hint = '') {
 // Without decisions, follow the PR author's comment (fetched by the server) as instructions
 function enqueueApply(key, decisions, comment = '') {
   const entry = state.mine[key];
-  const tool = repoTool(config.repos[entry.pr.repo]);
-  if (stepBlocked(key, applySlot(entry), entry.mode === 'self' ? tool.selfSkill : tool.fixSkill, sharedPrompt(config, entry.mode === 'self' ? 'reviewPrompt' : 'fixPrompt'))) return;
+  if (stepBlocked(key, applySlot(entry), entry.pr.repo)) return;
   updateEntry(key, { status: 'applying', error: null, decisions, checks: null });
   // Only a run that may change code runs the tests (and the setup command they need)
   const checks = applyChecks(entry, decisions);
@@ -2086,7 +2124,7 @@ const flowPr = (req) => req.job?.pr && { repo: req.repo, number: req.job.pr.numb
 
 // A worktree's setup command (the repository's, through setup-proxy for its registries), as withWorkspace runs it
 async function setupIn(ws, repo) {
-  const command = repoTool(config.repos[repo]).setup;
+  const command = repoOf(repo).setup;
   if (!command?.trim()) return;
   const sandbox = await setupSandbox(repo);
   const lease = sandbox && sandbox.lease();
@@ -2128,14 +2166,14 @@ function flowDeps(whole, index = 0) {
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
-      show: Boolean(layers.stepRef(config, 'show')),
-      head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr) }),
+      show: Boolean(layers.stepRef(config, 'show', req.repo)),
+      head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr, req.repo) }),
     ownWorktree,
     prWorktree,
     // mode show: it reads and may run the tests and the browser, and its docket-act only reads (no commit goes out)
     run: async (role, prompt, { ws, pr, mode, tag }) => {
       const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
-      const blocked = layers.stepProblem(config, role);
+      const blocked = layers.stepProblem(config, role, req.repo);
       if (blocked) return { ok: false, error: layers.problemText(blocked) };
       // A question-and-answer step has no tools and so no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
@@ -2268,8 +2306,8 @@ function checkRequirement(id) {
     if (requirementOf(id)?.check?.runId !== runId) return;
     const name = logName(`req-${id}`, 'check');
     const ai = flowsettings.methodFor(config, 'check', req.repo);
-    const blocked = layers.stepProblem(config, 'check');
-    const head = layers.stepHead({ ...config, agent: ai?.agent || config.agent }, 'check');
+    const blocked = layers.stepProblem(config, 'check', req.repo);
+    const head = layers.stepHead({ ...config, agent: ai?.agent || config.agent }, 'check', null, req.repo);
     const res = blocked ? { ok: false, error: layers.problemText(blocked) } : await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, ai });
     const now = requirementOf(id);
     if (!now || now.pinned || now.check?.runId !== runId) return;
@@ -2449,8 +2487,6 @@ function boardPayload() {
     config: W().config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
-    // The user's own prompts as runs use them ('': none; a default an earlier version saved counts as none)
-    ownPrompts: { reviewPrompt: sharedPrompt(config, 'reviewPrompt'), fixPrompt: sharedPrompt(config, 'fixPrompt') },
   };
 }
 
@@ -2765,10 +2801,18 @@ async function handleWorkspace(req, res, url) {
     // Easy mode is turned on only with the user's confirmation of its warning (runmode.js)
     const refused = runmode.changeError(W().config, body);
     if (refused) return send(res, 400, { error: E(refused) });
-    const clean = sanitizeConfig(body);
+    // An older settings file (imported) has per-repository skills and prompts: they move onto the steps first. A
+    // text whose new skill could not be written is not saved over: the user keeps it in the file
+    const moved = moveOlder(fromPage(body));
+    if (moved.failed.length) return send(res, 400, { error: E('stepsMoveFailed', { what: moved.failed.join(', ') }) });
+    const clean = sanitizeConfig(moved.saved);
     const picked = stepPicks(clean);
     if (picked.error) return send(res, 400, { error: picked.error });
-    setConfig({ ...clean, ...picked.patch });
+    // The notice of what moved: the page only clears it (an empty list), and moving adds to it
+    const cleared = Array.isArray(body?.stepsNotice) && body.stepsNotice.length === 0;
+    const added = moved.saved.stepsNotice || [];
+    const notice = added.length ? { stepsNotice: [...(cleared ? [] : config.stepsNotice || []), ...added] } : cleared ? { stepsNotice: [] } : {};
+    setConfig({ ...clean, ...picked.patch, ...notice });
     pump();
     schedulePoll();
     return send(res, 200, { config: W().config });
@@ -2789,7 +2833,7 @@ async function handleWorkspace(req, res, url) {
     if (url.pathname === '/api/setup/rerun') {
       if (s?.status !== 'done' || s.setup || !s.run || !hasResult(target)) return send(res, 409, { error: E('cannotApplySetup') });
       if (!body.key.startsWith('mine:')) enqueueReview(body.key, s.run);
-      else if (target.mode === 'self' && repoTool(config.repos[target.pr.repo]).selfSkill) enqueueMine(body.key, 'self', null, s.run);
+      else if (target.mode === 'self') enqueueMine(body.key, 'self', null, s.run);
       else return send(res, 409, { error: E('cannotApplySetup') });
       return send(res, 200, { ok: true });
     }
@@ -2800,11 +2844,10 @@ async function handleWorkspace(req, res, url) {
     setConfig({ repos: { ...config.repos, [repo]: { ...config.repos[repo], setup: s.setup } } });
     updateEntry(body.key, { setupSuggestion: { ...s, status: 'applied' } });
     // Re-run what the suggestion was for, so it uses the new command. Runs that can't be rebuilt keep 'applied'
-    // (not when a run started meanwhile; repoTool always gives a review skill)
-    const tool = repoTool(config.repos[repo]);
+    // (not when a run started meanwhile)
     const idle = hasResult(target);
     if (idle && !body.key.startsWith('mine:')) enqueueReview(body.key);
-    else if (idle && (target.mode === 'self' ? tool.selfSkill : tool.fixSkill && target.triage)) enqueueMine(body.key, target.mode, target.triage);
+    else if (idle && (target.mode === 'self' || target.triage)) enqueueMine(body.key, target.mode, target.triage);
     return send(res, 200, { ok: true });
   }
 
@@ -2854,8 +2897,7 @@ async function handleWorkspace(req, res, url) {
     takeOver(body.key);
     const mine = state.mine[body.key];
     if (url.pathname === '/api/mine/run') {
-      const skill = repoTool(config.repos[mine.pr.repo])[body.mode === 'self' ? 'selfSkill' : 'fixSkill'];
-      if (!['self', 'fix'].includes(body.mode) || !skill) return send(res, 400, { error: E('skillMissing', { repo: mine.pr.repo }) });
+      if (!['self', 'fix'].includes(body.mode)) return send(res, 400, { error: 'bad mode' });
       if (!['idle', 'planned'].includes(mine.status) || suggesting(mine)) return send(res, 409, { error: E('running') });
       let triage = null;
       if (body.mode === 'fix') {
@@ -2915,7 +2957,6 @@ async function handleWorkspace(req, res, url) {
   const entry = state.prs[body.key];
 
   if (url.pathname === '/api/review') {
-    if (!repoTool(config.repos[entry.pr.repo]).skill) return send(res, 400, { error: E('skillMissing', { repo: entry.pr.repo }) });
     if (REVIEW_BUSY.includes(entry.status) || suggesting(entry)) return send(res, 409, { error: E('running') });
     enqueueReview(body.key);
     return send(res, 200, { ok: true });
@@ -2956,8 +2997,14 @@ function openWorkspace({ id, name }) {
   // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
   // provider / codex* were settings while Codex was supported: drop them too
   const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...read } = readJson(path.join(dir, 'config.json'), {});
-  // roles were the skills of each run before the layers: they become the steps' skills (layers.js migrateRoles)
-  const saved = layers.migrateRoles(read);
+  // Settings of before the layers move onto the steps (roles, per-repository skills, the user's own prompts), once:
+  // what moved is saved right away, and a text that could not move stays in the file (layers.js migrateSettings)
+  const moved = moveOlder(read);
+  const saved = moved.saved;
+  if (moved.changed) {
+    writeJson(path.join(dir, 'config.json'), saved);
+    if (moved.failed.length) console.error(`settings: could not move ${moved.failed.join(', ')} onto the steps; kept as they were`);
+  }
   for (const k of workspaces.APP_KEYS) delete saved[k];
   // 30 days was the default, and saving the settings saves every value shown: such a 30 is not a choice of the
   // user's, so it gives way to the default (logs kept until deleted)
@@ -3002,8 +3049,7 @@ function startWorkspace() {
       continue;
     }
     if (e.status === 'queued' || e.status === 'reviewing') {
-      if (repoTool(config.repos[e.pr.repo]).skill) requeue.push(() => enqueueReview(key));
-      else state.prs[key] = { ...e, status: 'requested', error: E('restartInterrupted') };
+      requeue.push(() => enqueueReview(key));
     }
     if (e.status === 'posting') state.prs[key] = { ...e, status: 'reviewed', error: E('restartPostInterrupted') };
   }
@@ -3022,7 +3068,7 @@ function startWorkspace() {
     }
     if (e.status === 'queued' || e.status === 'running') {
       // Fixing comments needs the triage to build the prompt, so revert if it can't be carried over
-      if (repoTool(config.repos[e.pr.repo])[e.mode === 'self' ? 'selfSkill' : 'fixSkill'] && (e.mode === 'self' || e.triage)) requeue.push(() => enqueueMine(key, e.mode, e.triage));
+      if (e.mode === 'self' || e.triage) requeue.push(() => enqueueMine(key, e.mode, e.triage));
       else state.mine[key] = { ...e, status: 'idle', error: E('restartInterrupted') };
     }
     if (e.status === 'applying') state.mine[key] = { ...e, status: 'planned', error: E('restartApplyInterrupted') };

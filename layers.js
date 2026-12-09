@@ -231,30 +231,43 @@ function slotProblem(cfg, slot, ref) {
   return null;
 }
 
-// The skill a slot uses: what the settings pick, else its default ('' when the slot is off). A plugin skill that is
-// not a step of the slot's shapes falls back to the default; the user's own is kept, and checked when it runs
-function stepRef(cfg = {}, slot) {
+// The skill a slot uses for a repository: the repository's own pick (repos[repo].steps), else the workspace's
+// (steps), else its default ('' when the slot is off). A plugin skill that is not a step of the slot's shapes falls
+// back to the default; the user's own is kept, and checked when it runs
+const picked = (map, slot) => (typeof map?.[slot] === 'string' ? map[slot].trim() : '');
+const repoOf = (cfg, repo) => (repo && cfg.repos?.[repo] && typeof cfg.repos[repo] === 'object' ? cfg.repos[repo] : null);
+function stepRef(cfg = {}, slot, repo = null) {
   const want = SLOTS[slot];
   const fallback = want?.off ? '' : skills.pluginRef(want?.skill || 'step-review');
-  const set = typeof cfg.steps?.[slot] === 'string' ? cfg.steps[slot].trim() : '';
+  const set = picked(repoOf(cfg, repo)?.steps, slot) || picked(cfg.steps, slot);
   if (!set) return fallback;
   if (set.startsWith(PREFIX)) return slotProblem(cfg, slot, set) ? fallback : set;
   return NAME.test(set) ? set : fallback;
 }
 
-// Whether a step may run with its skill now: null, or the problem (the user's skill changed or went away since it
-// was picked). A skill carried over from the settings of before the layers (stepsLegacy) declares nothing: it runs,
-// and its answer is checked as every step's is
-function stepProblem(cfg = {}, slot) {
-  const ref = stepRef(cfg, slot);
-  if (!ref || ref.startsWith(PREFIX)) return null;
-  if ((cfg.stepsLegacy || []).includes(slot)) return null;
-  return slotProblem(cfg, slot, ref);
+// Whether the skill a slot uses for repo came over from settings of before the layers and declares nothing: marked in
+// stepsLegacy where it is picked (the repository's, or the workspace's)
+function carriedOver(cfg, slot, repo) {
+  const own = repoOf(cfg, repo);
+  if (picked(own?.steps, slot)) return (own.stepsLegacy || []).includes(slot);
+  return (cfg.stepsLegacy || []).includes(slot);
 }
-const problemText = (p) => `${p.params.skill} can't be the skill of the ${p.params.step} step: ${p.params.what}`;
 
-// The start of a step's run: its skill, called with the pull request (pr: with git only a branch without URL)
-const stepHead = (cfg, slot, pr) => `${skills.invocation(stepRef(cfg, slot), cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
+// Whether a step may run with its skill now: null, or the problem (the user's skill changed or went away since it
+// was picked). A skill carried over from the settings of before the layers declares nothing: it runs, and its
+// answer is checked as every step's is
+function stepProblem(cfg = {}, slot, repo = null) {
+  const ref = stepRef(cfg, slot, repo);
+  if (!ref || ref.startsWith(PREFIX)) return null;
+  if (carriedOver(cfg, slot, repo)) return null;
+  const p = slotProblem(cfg, slot, ref);
+  return p && repo ? { ...p, params: { ...p.params, repo } } : p;
+}
+const problemText = (p) => `${p.params.skill} can't be the skill of the ${p.params.step} step${p.params.repo ? ` of ${p.params.repo}` : ''}: ${p.params.what}`;
+
+// The start of a step's run: its skill for the repository, called with the pull request (pr: with git only a branch
+// without URL; before a pull request exists, repo names the repository)
+const stepHead = (cfg, slot, pr, repo = pr?.repo) => `${skills.invocation(stepRef(cfg, slot, repo), cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
 
 // ---------- Settings of before the layers ----------
 
@@ -285,7 +298,135 @@ function migrateRoles(saved = {}) {
   return { ...rest, steps, stepsLegacy: [...legacy] };
 }
 
+// The folder new skills of the user's go in for the workspace's AI: the Hermes home's skills for Hermes, else
+// Claude Code's (which OpenCode runs read too). The same folder copy to customise writes to
+const ownSkillsDir = (cfg = {}) => (cfg.agent === 'hermes' ? path.join(hermes.hermesHome(cfg.hermesHome), 'skills') : skills.claudeSkillsDir());
+
+// Writes a new step skill of the user's for slot into dir: name, else name-2, name-3, ... (never over a skill that is
+// there, in dir or in any folder the workspace reads skills from). Returns the name it got
+function writeStepSkill(cfg, dir, base, slot, description, body) {
+  const want = SLOTS[slot];
+  const stem = base.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || 'step';
+  let name = stem;
+  for (let i = 2; fs.existsSync(path.join(dir, name)) || userSkill(name, cfg); i++) name = `${stem}-${i}`;
+  const text = ['---', `name: ${name}`, `description: ${description.replace(/[\r\n]+/g, ' ')}`, 'metadata:', '  docket-gits-layer: step', `  docket-gits-input: ${want.input}`, `  docket-gits-output: ${want.output}`, '---', '', body.trim(), ''].join('\n');
+  fs.mkdirSync(path.join(dir, name), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, name, 'SKILL.md'), text, { mode: 0o600, flag: 'wx' });
+  return name;
+}
+
+const PLACEHOLDERS = 'In them, {pr-url} is the pull request given above, {pr-number} its number, {full-repo-name} its repository (owner/name), {owner-name} and {repo-name} the two parts of it.';
+
+// The per-repository skills (repos[repo].skill, selfSkill, fixSkill with their argument templates) and the user's
+// own prompts (reviewPrompt, fixPrompt) went before the steps' skills. They move onto the steps:
+//   - a repository's skill becomes that repository's pick for the steps it ran (skill: review; selfSkill: self-review
+//     and fixing its agreed findings; fixSkill: the plan for review comments and carrying it out), marked as carried
+//     over unless it declares those steps. One called with an argument template goes into a new step skill of the
+//     user's that calls it with those arguments;
+//   - a prompt that is not one of the defaults earlier versions saved goes, word for word, into a new step skill of
+//     the user's for each step it ran as (reviewPrompt: review, self-review and fixing agreed findings; fixPrompt: the
+//     plan for review comments and carrying it out), picked for those steps in the workspace.
+// New skills go in ownSkillsDir. What moved where is listed in stepsNotice until the user has seen it. A text whose
+// skill could not be written stays where it was (failed lists it), so nothing the user wrote is lost.
+// Returns { saved, changed, failed: [what] }
+const REPO_FIELDS = { skill: { args: 'args', slots: ['review'] }, selfSkill: { args: 'selfArgs', slots: ['selfReview', 'selfFix'] }, fixSkill: { args: 'fixArgs', slots: ['fixPlan', 'fixApply'] } };
+const PROMPT_FIELDS = { reviewPrompt: [['review-prompt', ['review', 'selfReview']], ['review-prompt-self-fix', ['selfFix']]], fixPrompt: [['fix-prompt-plan', ['fixPlan']], ['fix-prompt-apply', ['fixApply']]] };
+function migrateSettings(input, { dir = null, promptOf = (c, k) => (c[k] || '').trim() } = {}) {
+  let saved = migrateRoles(input);
+  if (!saved || typeof saved !== 'object') return { saved, changed: false, failed: [] };
+  const old = Object.keys(PROMPT_FIELDS).some((k) => k in saved) || Object.values(saved.repos || {}).some((m) => m && typeof m === 'object' && Object.keys(REPO_FIELDS).some((k) => k in m || REPO_FIELDS[k].args in m));
+  if (!old) return { saved, changed: saved !== input, failed: [] };
+  saved = { ...saved, steps: { ...(saved.steps || {}) }, stepsLegacy: [...(saved.stepsLegacy || [])], stepsNotice: [...(saved.stepsNotice || [])] };
+  const cfg = { ...saved, repos: saved.repos || {} };
+  const dest = dir || ownSkillsDir(cfg);
+  const failed = [];
+  const note = (entry) => saved.stepsNotice.push(entry);
+  const write = (base, slot, description, body) => writeStepSkill(cfg, dest, base, slot, description, body);
+  // The repositories' own skills
+  const repos = {};
+  for (const [repo, m] of Object.entries(saved.repos || {})) {
+    if (!m || typeof m !== 'object') {
+      repos[repo] = m;
+      continue;
+    }
+    const next = { ...m, steps: { ...(m.steps || {}) }, stepsLegacy: [...(m.stepsLegacy || [])] };
+    for (const [field, { args, slots }] of Object.entries(REPO_FIELDS)) {
+      const skill = typeof m[field] === 'string' ? m[field].trim() : '';
+      // The default template (the pull request's number, or its URL) is what a step is called with anyway
+      const given = typeof m[args] === 'string' ? m[args].trim() : '';
+      const template = ['', '{pr-number}', '{pr-url}'].includes(given) ? '' : given;
+      // '(prompt)' or nothing: the repository used the shared prompt or the step's skill, nothing of its own
+      if (!NAME.test(skill)) {
+        delete next[field];
+        delete next[args];
+        continue;
+      }
+      try {
+        const to = [];
+        if (template) {
+          // One skill per pair of shapes the steps take
+          const groups = new Map();
+          for (const slot of slots) {
+            const key = `${SLOTS[slot].input}>${SLOTS[slot].output}`;
+            groups.set(key, [...(groups.get(key) || []), slot]);
+          }
+          for (const group of groups.values()) {
+            const name = write(`${skill}-${group[0]}`, group[0], `Calls ${skill} with the arguments set for ${repo} in docket-gits' settings, as the ${group.join(' and ')} step.`,
+              `# Step: ${skill} for ${repo}\n\nInput (${SLOTS[group[0]].input}): $ARGUMENTS\n\nFollow the skill ${skill} (call it as \`/${skill} ${template}\`). ${PLACEHOLDERS}\n\nThe arguments, as they were set in docket-gits' settings:\n\n\`\`\`\n${template}\n\`\`\`\n\nThen answer in the shape the run asks for.`);
+            for (const slot of group) {
+              next.steps[slot] = name;
+              to.push({ slot, skill: name });
+            }
+          }
+        } else {
+          for (const slot of slots) {
+            next.steps[slot] = skill;
+            if (slotProblem(cfg, slot, skill)) next.stepsLegacy.push(slot);
+            to.push({ slot, skill });
+          }
+        }
+        note({ from: `${repo}: ${field}`, repo, to, args: template || null, dir: template ? dest : null });
+        delete next[field];
+        delete next[args];
+      } catch {
+        failed.push(`${repo}: ${field}`);
+      }
+    }
+    next.stepsLegacy = [...new Set(next.stepsLegacy)].filter((slot) => next.steps[slot]);
+    if (!Object.keys(next.steps).length) delete next.steps;
+    if (!next.stepsLegacy.length) delete next.stepsLegacy;
+    repos[repo] = next;
+  }
+  if (saved.repos) saved.repos = repos;
+  // The user's own prompts
+  for (const [field, made] of Object.entries(PROMPT_FIELDS)) {
+    if (!(field in saved)) continue;
+    const text = promptOf(saved, field);
+    if (!text) {
+      delete saved[field];
+      continue;
+    }
+    try {
+      const to = [];
+      for (const [base, slots] of made) {
+        const name = write(base, slots[0], `Instructions moved from docket-gits' settings (${field}) for the ${slots.join(' and ')} step.`,
+          `# Step: instructions moved from docket-gits' settings\n\nInput (${SLOTS[slots[0]].input}): $ARGUMENTS\n\nThese are the instructions that were written in docket-gits' settings (${field}) for this step, word for word. ${PLACEHOLDERS}\n\n${text}`);
+        for (const slot of slots) {
+          saved.steps[slot] = name;
+          saved.stepsLegacy = saved.stepsLegacy.filter((s) => s !== slot);
+          to.push({ slot, skill: name });
+        }
+      }
+      note({ from: field, repo: null, to, args: null, dir: dest });
+      delete saved[field];
+    } catch {
+      failed.push(field);
+    }
+  }
+  return { saved, changed: true, failed };
+}
+
 module.exports = {
   LAYERS, USES, INPUTS, OUTPUTS, checkAnswer, SLOTS, declared, compositionProblems, userSkillDirs, userSkill, userSteps,
-  slotProblem, stepRef, stepProblem, problemText, stepHead, migrateRoles,
+  slotProblem, stepRef, stepProblem, problemText, stepHead, migrateRoles, ownSkillsDir, writeStepSkill, migrateSettings,
 };

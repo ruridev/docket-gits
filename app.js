@@ -450,9 +450,9 @@ function cardHtml(e) {
   const mapping = board.config.repos[e.pr.repo] || {};
   let action = '';
   if (e.status === 'requested') {
-    action = actionSkill(e.pr.repo, 'review')
-      ? `${runButton(tr('btn.review'), e, 'review')}${mapping.skill && mapping.skill !== PROMPT_SKILL ? `<span class="muted">${esc(mapping.skill)}</span>` : `<a href="#settings" data-settings-pane="agent-prompts" title="${esc(tr('opt.prompt'))}">${tr('default')}</a>`}`
-      : `<button disabled>${tr('btn.review')}</button><a href="#settings" data-settings>${tr('skillMissing')}</a>`;
+    // The review step's skill for this repository: its own pick, else the workspace's (Settings → Skills)
+    const step = mapping.steps?.review || board.config.steps?.review;
+    action = `${runButton(tr('btn.review'), e, 'review')}${step ? `<a href="#settings" data-settings-pane="agent-prompts" class="muted">${esc(step)}</a>` : `<a href="#settings" data-settings-pane="agent-prompts">${tr('default')}</a>`}`;
     action += `<div class="skip-row"><button data-skip="${esc(e.key)}" title="${esc(tr('skip.title'))}">${tr('skip')}</button></div>`;
   } else if (e.status === 'queued') {
     action = `<span class="muted"><span class="spin"></span> ${tr('queued')}</span><button data-cancel="${esc(e.key)}">${armedLabel(`cancel:${e.key}`, tr('cancel'), tr('confirmCancel'))}</button>`;
@@ -475,8 +475,6 @@ function cardHtml(e) {
 }
 
 const MINE_RUNNING = { self: tr('running.self'), fix: tr('running.fix') };
-// Same fallback as repoTool in prompts.js: an action without a skill uses the shared prompt
-const actionSkill = (repo, action) => board.config.repos[repo]?.[{ review: 'skill', self: 'selfSkill', fix: 'fixSkill' }[action]] || PROMPT_SKILL;
 const runButton = (label, entry, action) => `<button data-run-action="${action}" data-key="${esc(entry.key)}">${label}</button>`;
 document.addEventListener('click', (ev) => {
   const button = ev.target.closest('[data-run-action]');
@@ -490,11 +488,7 @@ function mineCardHtml(e) {
   const cancel = `<button data-mine-cancel="${esc(e.key)}">${armedLabel(`cancel:${e.key}`, tr('cancel'), tr('confirmCancel'))}</button>`;
   let action = '';
   if (e.status === 'idle') {
-    const buttons = [
-      actionSkill(e.pr.repo, 'self') && runButton(tr('selfReview'), e, 'self'),
-      actionSkill(e.pr.repo, 'fix') && runButton(tr('fixComments'), e, 'fix'),
-    ].filter(Boolean);
-    action = buttons.length ? `<span class="btns">${buttons.join('')}</span>` : `<a href="#settings" data-settings>${tr('skillMissing')}</a>`;
+    action = `<span class="btns">${runButton(tr('selfReview'), e, 'self')}${runButton(tr('fixComments'), e, 'fix')}</span>`;
   } else if (e.status === 'queued') {
     action = `<span class="muted"><span class="spin"></span> ${tr('queued')}</span>${cancel}`;
   } else if (e.status === 'running') {
@@ -1035,11 +1029,6 @@ function openResult(key) {
   dlg.showModal();
 }
 
-// Same value as PROMPT_SKILL in server.js. Use the review prompt from settings instead of a skill
-const PROMPT_SKILL = '(prompt)';
-const skillLabel = (s) => (s === PROMPT_SKILL ? tr('opt.prompt') : s);
-// The user's own prompt (a default an earlier version saved is none: the server says which, ownPrompts)
-const ownPrompt = (cfg, key) => (cfg[key]?.trim() === board.config?.[key]?.trim() ? board.ownPrompts?.[key] ?? '' : cfg[key] ?? '');
 const disagreeIcon = () => board.config?.disagreeIcon?.trim() || '🙅💭';
 function findingHtml(f, d, placeholders = { agree: tr('ph.agree'), disagree: tr('ph.disagree', { icon: disagreeIcon() }) }, skippable = false) {
   const loc = f.path ? `${f.path}${f.line ? `:${f.line}` : ''}` : '';
@@ -1088,7 +1077,7 @@ function openMine(key) {
   const findings = e.findings && (e.mode === 'fix' ? e.findings.map(planToFinding) : e.findings);
   const runLabel = e.mode === 'self' ? tr('rerunSelf') : tr('rerunFix');
   // New comments added to the PR while waiting for a decision. Allow starting pre-judgment -> addressing comments from here
-  const newCount = actionSkill(e.pr.repo, 'fix') ? e.newCount || 0 : 0;
+  const newCount = e.newCount || 0;
 
   const renderDlg = () => {
     armed = null; // Redrawing resets the button label, so also clear any pending "press again"
@@ -1304,27 +1293,6 @@ async function openSettings() {
   // A line removed from the textarea and then restored uses its settings from before removal
   const known = { ...cfg.repos };
 
-  const skillOptions = (current) => {
-    const list = skills.includes(current) || !current || current === PROMPT_SKILL ? skills : [current, ...skills];
-    return `<option value="">${tr('defaultParen')}</option>`
-      + `<option value="${PROMPT_SKILL}" ${current === PROMPT_SKILL ? 'selected' : ''}>${tr('opt.prompt')}</option>` + list.map((s) => `<option ${s === current ? 'selected' : ''}>${esc(s)}</option>`).join('');
-  };
-  // Expand the argument template with a sample PR and show the actual command below the input
-  const ARG_SKILL = { args: 'skill', selfArgs: 'selfSkill', fixArgs: 'fixSkill' };
-  const preview = (r, field) => {
-    const m = cfg.repos[r];
-    const [owner, name] = r.split('/');
-    const filled = (m[field] || '{pr-number}')
-      .replaceAll('{pr-number}', '123')
-      .replaceAll('{pr-url}', `https://github.com/${r}/pull/123`)
-      .replaceAll('{repo-name}', name)
-      .replaceAll('{owner-name}', owner)
-      .replaceAll('{full-repo-name}', r);
-    if ((m[ARG_SKILL[field]] || PROMPT_SKILL) === PROMPT_SKILL) return `→ ${tr('opt.prompt')}`;
-    return `→ /${m[ARG_SKILL[field]]} ${filled}`;
-  };
-  const argInput = (r, field) => `<input data-repo="${esc(r)}" data-field="${field}" value="${esc(cfg.repos[r][field] || '{pr-number}')}">`
-    + `<div class="muted" data-preview="${esc(r)}|${field}">${esc(preview(r, field))}</div>`;
   const repoWorkdirs = () => {
     const repos = Object.keys(cfg.repos);
     return `
@@ -1355,24 +1323,6 @@ async function openSettings() {
           <p class="muted">${tr('s.runBrowser.help')}</p>
           <div class="form-row"><label><input type="checkbox" data-cfg="reviewChecks" ${cfg.reviewChecks === true ? 'checked' : ''}> ${tr('s.reviewChecks')}</label></div>
           <p class="muted">${tr('s.reviewChecks.help')}</p>
-          <h4>${tr('s.repoSkills')}</h4>
-          <p class="muted">${tr('s.repoSkills.help')}</p>
-          <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('th.skill')}</th><th>${tr('th.args')}</th></tr></thead>
-            <tbody>${repos.map((r) => {
-              const m = cfg.repos[r];
-              return `<tr><td>${esc(r)}</td><td><select data-repo="${esc(r)}" data-field="skill">${skillOptions(m.skill)}</select></td><td>${argInput(r, 'args')}</td></tr>`;
-            }).join('')}</tbody>
-          </table>
-          <h4>${tr('s.mine')}</h4>
-          <p class="muted">${tr('s.mine.help')}</p>
-          <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('selfReview')}</th><th>${tr('th.args')}</th><th>${tr('th.fix')}</th><th>${tr('th.args')}</th></tr></thead>
-            <tbody>${repos.map((r) => {
-              const m = cfg.repos[r];
-              return `<tr><td>${esc(r)}</td><td><select data-repo="${esc(r)}" data-field="selfSkill">${skillOptions(m.selfSkill)}</select></td><td>${argInput(r, 'selfArgs')}</td><td><select data-repo="${esc(r)}" data-field="fixSkill">${skillOptions(m.fixSkill)}</select></td><td>${argInput(r, 'fixArgs')}</td></tr>`;
-            }).join('')}</tbody>
-          </table>
           <h4>${tr('s.setup')}</h4>
           <p class="muted">${tr('s.setup.help')}</p>
           <table class="repos">
@@ -1404,12 +1354,37 @@ async function openSettings() {
     }).join(', ');
   };
   const ioHtml = (s) => `<code>${esc(s.input || '?')}</code> → <code>${esc(s.output || '?')}</code>`;
+  // A repository's own pick per step ('': the workspace's), among the skills that fit the step
+  const repoStepOptions = (r, slot) => {
+    const m = cfg.repos[r] || {};
+    const cur = m.steps?.[slot.id] || '';
+    const fits = (s) => s.layer === 'step' && s.input === slot.input && s.output === slot.output;
+    const list = [...appSk.skills.filter(fits).map((s) => `docket-gits:${s.name}`), ...appSk.user.filter(fits).map((s) => s.name)];
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    const carried = (x) => (x === cur && (m.stepsLegacy || []).includes(slot.id) ? ` ${tr('sk.carried')}` : '');
+    return `<option value="">${esc(tr('sk.asWorkspace'))}</option>` + list.map((x) => `<option value="${esc(x)}" ${x === cur ? 'selected' : ''}>${esc(x + carried(x))}</option>`).join('');
+  };
+  const repoStepsTable = () => {
+    const repos = Object.keys(cfg.repos);
+    if (!repos.length) return '';
+    return `<h4>${tr('sk.repoSteps')}</h4>
+          <p class="muted">${tr('sk.repoSteps.help')}</p>
+          <div style="overflow-x:auto"><table class="repos flow-grid"><thead><tr><th></th>${appSk.slots.map((slot) => `<th>${tr(`sk.step.${slot.id}`)}</th>`).join('')}</tr></thead>
+            <tbody>${repos.map((r) => `<tr><th>${esc(r)}</th>${appSk.slots.map((slot) => `<td><select data-rstep="${esc(slot.id)}" data-rstep-repo="${esc(r)}" aria-label="${esc(`${r} ${tr(`sk.step.${slot.id}`)}`)}">${repoStepOptions(r, slot)}</select></td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  };
+  // What moved onto the steps from older settings (per-repository skills, your own prompts): shown until seen
+  const noticeHtml = () => (cfg.stepsNotice?.length ? `<div class="pending-body">
+          <p><b>${tr('sk.moved')}</b></p>
+          <ul>${cfg.stepsNotice.map((n) => `<li>${tr('sk.moved.from', { from: `<code>${esc(n.from)}</code>` })} → ${(n.to || []).map((t) => `${tr(`sk.step.${t.slot}`)}: <code>${esc(t.skill)}</code>`).join(', ')}${n.args ? ` <span class="muted">${tr('sk.moved.args', { args: `<code>${esc(n.args)}</code>` })}</span>` : ''}${n.dir ? ` <span class="muted">${tr('sk.moved.dir', { dir: `<code>${esc(n.dir)}</code>` })}</span>` : ''}</li>`).join('')}</ul>
+          <button data-sk-notice>${tr('sk.moved.ok')}</button></div>` : '');
   const skillsPane = () => `
+          ${noticeHtml()}
           <p class="muted">${tr('sk.help')}</p>
           <h4>${tr('sk.steps')}</h4>
           ${STEP_FLOWS.map((f) => `<p><b>${tr(`sk.flow.${f}`)}</b></p>
           <table class="repos"><thead><tr><th></th><th>${tr('th.skill')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th></tr></thead>
             <tbody>${appSk.slots.filter((slot) => slot.flow === f).map((slot) => `<tr><td>${tr(`sk.step.${slot.id}`)}</td><td><select data-step="${esc(slot.id)}">${stepOptions(slot)}</select></td><td>${ioHtml(slot)}</td><td data-uses="${esc(slot.id)}">${usesHtml(slot)}</td></tr>`).join('')}</tbody></table>`).join('')}
+          ${repoStepsTable()}
           <h4>${tr('sk.app')}</h4>
           <p class="muted">${tr(`sk.plugin.${appSk.plugin}`)} <button data-sk-plugin>${tr('sk.plugin.check')}</button></p>
           <p class="muted">${tr('sk.plugin.how')}</p>
@@ -1428,10 +1403,10 @@ async function openSettings() {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
-    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
+    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
-    'agent-prompts': ['steps', 'stepsLegacy', 'reviewPrompt', 'fixPrompt'],
+    'agent-prompts': ['steps', 'stepsLegacy'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
     'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks'],
     refresh: ['refreshSeconds', 'pollMinutes', 'pollStartHour', 'pollEndHour'],
@@ -1594,12 +1569,6 @@ async function openSettings() {
         <div class="settings-pane" data-pane-body="agent-prompts">
           <h3>${tr('agent.prompts')}</h3>
           <div data-skills-pane>${skillsPane()}</div>
-          <h4>${tr('s.reviewPrompt')}</h4>
-          <p class="muted">${tr('s.reviewPrompt.help')}</p>
-          <textarea data-cfg="reviewPrompt" rows="8" style="width:100%" placeholder="${esc(tr('sk.promptPh'))}">${esc(ownPrompt(cfg, 'reviewPrompt'))}</textarea>
-          <h4>${tr('s.fixPrompt')}</h4>
-          <p class="muted">${tr('s.fixPrompt.help')}</p>
-          <textarea data-cfg="fixPrompt" rows="10" style="width:100%" placeholder="${esc(tr('sk.promptPh'))}">${esc(ownPrompt(cfg, 'fixPrompt'))}</textarea>
           ${resetBtn('agent-prompts')}
         </div>
         <div class="settings-pane" data-pane-body="agent-checks">
@@ -1744,9 +1713,13 @@ async function openSettings() {
       cfg.flowMcp = m;
     }
     if (t.dataset.repo) cfg.repos[t.dataset.repo][t.dataset.field] = t.type === 'checkbox' ? t.checked : t.value;
-    if (t.dataset.repo) for (const el of dlg.querySelectorAll('[data-preview]')) {
-      const [r, field] = el.dataset.preview.split('|');
-      if (r === t.dataset.repo) el.textContent = preview(r, field);
+    // A repository's own step skill ('': the workspace's); picked anew, it is no longer one carried over
+    if (t.dataset.rstep) {
+      const m = cfg.repos[t.dataset.rstepRepo];
+      const steps = { ...(m.steps || {}), [t.dataset.rstep]: t.value };
+      if (!t.value) delete steps[t.dataset.rstep];
+      m.steps = steps;
+      m.stepsLegacy = (m.stepsLegacy || []).filter((k) => k !== t.dataset.rstep);
     }
   };
   // Refetch skill candidates when the working directory changes
@@ -1784,12 +1757,14 @@ async function openSettings() {
           lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.lanesOf(imported.lanes, v))]));
           lanesChanged = true;
         }
-        // A file from before the layers has roles instead of steps: the server turns them into steps when it saves
+        // A file from before the layers has roles instead of steps, and maybe its own prompts (the per-repository
+        // skills come with repos): the server moves them onto the steps when it saves
         if (kind(imported.roles) === 'object' && !('steps' in imported)) {
           cfg.roles = imported.roles;
           delete cfg.steps;
           delete cfg.stepsLegacy;
         }
+        for (const k of ['reviewPrompt', 'fixPrompt']) if (typeof imported[k] === 'string') cfg[k] = imported[k];
         if (LANGS[data.uiLang]) uiLang = data.uiLang;
         if (typeof data.theme === 'string') setTheme(data.theme);
         skills = await fetchSkills();
@@ -1827,6 +1802,12 @@ async function openSettings() {
       } catch (err) {
         return toast(err.message);
       }
+    }
+    // The user saw what moved: the notice goes once the settings are saved
+    if (t.matches('[data-sk-notice]')) {
+      cfg.stepsNotice = [];
+      dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+      return;
     }
     if (t.matches('[data-sk-plugin]')) {
       appSk = await fetchAppSkills(true);
@@ -1916,10 +1897,12 @@ async function openSettings() {
       if (reset === 'theme') return setTheme('');
       if (reset === 'lang') uiLang = browserLang();
       for (const k of PANE_KEYS[reset] || []) cfg[k] = structuredClone(board.defaults[k]);
+      // The repositories' own step skills go with the workspace's
+      if (reset === 'agent-prompts') for (const m of Object.values(cfg.repos)) if (m && typeof m === 'object') { delete m.steps; delete m.stepsLegacy; }
       if (reset === 'agent-claude') {
         for (const [repo, mapping] of Object.entries(cfg.repos)) {
           const defaults = board.defaults.repos[repo] || {};
-          for (const key of ['skill', 'args', 'selfSkill', 'selfArgs', 'fixSkill', 'fixArgs', 'setup', 'network']) {
+          for (const key of ['setup', 'network']) {
             if (key in defaults) mapping[key] = defaults[key];
             else delete mapping[key];
           }

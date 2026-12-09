@@ -124,7 +124,7 @@ test('mergeBoard: a new or repeated request records when it came', () => {
 });
 
 test('buildFixPlanPrompt: comments no human judged are decided by the plan run, without a rebuttal', () => {
-  const text = buildFixPlanPrompt({ url: 'https://github.com/acme/api/pull/1', repo: 'acme/api', number: 1, author: { login: 'me' } }, { fixSkill: '(prompt)' }, autoTriage([{ no: 1, url: 'u', author: 'bob', comment: 'fix this', kind: undefined }]));
+  const text = buildFixPlanPrompt({ url: 'https://github.com/acme/api/pull/1', repo: 'acme/api', number: 1, author: { login: 'me' } }, autoTriage([{ no: 1, url: 'u', author: 'bob', comment: 'fix this', kind: undefined }]));
   assert.match(text, /undecided \(auto mode\)/);
   assert.match(text, /Decide yourself whether each comment is valid/);
   assert.doesNotMatch(text, /disagree \/ no reason/);

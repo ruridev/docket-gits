@@ -147,3 +147,93 @@ test('migrateRoles: the roles of before become steps; the user\'s own skills sta
   const plain = { steps: {} };
   assert.equal(layers.migrateRoles(plain), plain);
 });
+
+test('a repository\'s own step skill comes before the workspace\'s, and is checked the same way', () => {
+  const cfg = userSkills({
+    'zz-repo-review': decl('step', 'pull-request', 'findings'),
+    'zz-repo-wrong': decl('step', 'pull-request', 'report'),
+    'zz-old-repo': [],
+  });
+  const set = { ...cfg, steps: { review: 'docket-gits:step-review-line-comments' }, repos: { 'alice/api': { steps: { review: 'zz-repo-review' } }, 'alice/web': {} } };
+  assert.equal(layers.stepRef(set, 'review', 'alice/api'), 'zz-repo-review');
+  assert.equal(layers.stepRef(set, 'review', 'alice/web'), 'docket-gits:step-review-line-comments');
+  assert.equal(layers.stepRef(set, 'review'), 'docket-gits:step-review-line-comments');
+  assert.equal(layers.stepHead(set, 'review', { repo: 'alice/api', url: 'https://github.com/alice/api/pull/2' }), '/zz-repo-review https://github.com/alice/api/pull/2');
+  // Before a pull request exists (the requirements flow), the repository is given by itself
+  assert.equal(layers.stepHead({ ...set, repos: { 'alice/api': { steps: { plan: 'zz-repo-review' } } } }, 'plan', null, 'alice/api'), '/zz-repo-review');
+  assert.equal(layers.stepProblem(set, 'review', 'alice/api'), null);
+  // A repository's pick that doesn't fit stops its runs, naming the repository
+  const wrong = { ...set, repos: { 'alice/api': { steps: { review: 'zz-repo-wrong' } } } };
+  const p = layers.stepProblem(wrong, 'review', 'alice/api');
+  assert.equal(p.code, 'stepMismatch');
+  assert.match(layers.problemText(p), /^zz-repo-wrong can't be the skill of the review step of alice\/api: /);
+  assert.equal(layers.stepProblem(wrong, 'review', 'alice/web'), null);
+  // Carried over for that repository only
+  const old = { ...set, stepsLegacy: [], repos: { 'alice/api': { steps: { review: 'zz-old-repo' }, stepsLegacy: ['review'] } } };
+  assert.equal(layers.stepProblem(old, 'review', 'alice/api'), null);
+  assert.equal(layers.stepProblem({ ...old, repos: { 'alice/api': { steps: { review: 'zz-old-repo' } } } }, 'review', 'alice/api').code, 'stepUndeclared');
+});
+
+test('migrateSettings: a repository\'s own skills become its picks for the steps they ran; one with arguments goes into a new step skill', () => {
+  const cfg = userSkills({ 'zz-declared-review': decl('step', 'pull-request', 'findings') });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
+  const { saved, changed, failed } = layers.migrateSettings({ ...cfg, repos: {
+    'alice/api': { cwd: '/w/api', skill: 'zz-declared-review', args: '{pr-number}', selfSkill: 'zz-old-self', selfArgs: '', fixSkill: 'zz-old-fix', fixArgs: '{pr-number} --repo {repo-name}' },
+    'alice/web': { skill: '(prompt)', args: '', setup: 'npm ci' },
+  } }, { dir });
+  assert.equal(changed, true);
+  assert.deepEqual(failed, []);
+  assert.deepEqual(saved.repos['alice/web'], { setup: 'npm ci' });
+  const api = saved.repos['alice/api'];
+  assert.equal(api.cwd, '/w/api');
+  for (const k of ['skill', 'args', 'selfSkill', 'selfArgs', 'fixSkill', 'fixArgs']) assert.ok(!(k in api), k);
+  // Declared: picked as it is; not declared: picked and marked as carried over
+  assert.equal(api.steps.review, 'zz-declared-review');
+  assert.equal(api.steps.selfReview, 'zz-old-self');
+  assert.equal(api.steps.selfFix, 'zz-old-self');
+  assert.deepEqual(api.stepsLegacy.sort(), ['selfFix', 'selfReview']);
+  // With its own arguments: one new step skill per pair of shapes, calling it with them, word for word
+  assert.deepEqual([api.steps.fixPlan, api.steps.fixApply], ['zz-old-fix-fixplan', 'zz-old-fix-fixapply']);
+  const plan = fs.readFileSync(path.join(dir, 'zz-old-fix-fixplan', 'SKILL.md'), 'utf8');
+  assert.deepEqual(skills.declared(skills.parseFrontMatter(plan).meta), { layer: 'step', input: 'comment-triage', output: 'fix-plan', uses: [] });
+  assert.match(plan, /\/zz-old-fix \{pr-number\} --repo \{repo-name\}/);
+  assert.deepEqual(saved.stepsNotice.map((n) => [n.from, n.to.map((t) => `${t.slot}:${t.skill}`).join(' ')]), [
+    ['alice/api: skill', 'review:zz-declared-review'],
+    ['alice/api: selfSkill', 'selfReview:zz-old-self selfFix:zz-old-self'],
+    ['alice/api: fixSkill', 'fixPlan:zz-old-fix-fixplan fixApply:zz-old-fix-fixapply'],
+  ]);
+  // Nothing left to move: the same settings again change nothing
+  assert.equal(layers.migrateSettings(saved, { dir }).changed, false);
+});
+
+test('migrateSettings: the user\'s own prompts go word for word into new step skills picked for their steps; defaults just go', () => {
+  const { sharedPrompt } = require('./defaults');
+  const cfg = userSkills({});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
+  // A skill of that name is already there: the new one gets another
+  fs.mkdirSync(path.join(dir, 'review-prompt'));
+  const review = 'Review {pr-url} like our team does:\n- check the migrations\n- answer in Japanese';
+  const { saved, failed } = layers.migrateSettings({ ...cfg, steps: { review: 'docket-gits:step-review-line-comments' }, stepsLegacy: ['selfFix'], reviewPrompt: review, fixPrompt: '   ' }, { dir, promptOf: sharedPrompt });
+  assert.deepEqual(failed, []);
+  assert.ok(!('reviewPrompt' in saved) && !('fixPrompt' in saved));
+  // The prompt went before the workspace's pick, so it takes its place
+  assert.deepEqual([saved.steps.review, saved.steps.selfReview, saved.steps.selfFix], ['review-prompt-2', 'review-prompt-2', 'review-prompt-self-fix']);
+  assert.deepEqual(saved.stepsLegacy, []);
+  const text = fs.readFileSync(path.join(dir, 'review-prompt-2', 'SKILL.md'), 'utf8');
+  assert.ok(text.includes(review), 'the text, word for word');
+  assert.deepEqual(skills.declared(skills.parseFrontMatter(text).meta), { layer: 'step', input: 'pull-request', output: 'findings', uses: [] });
+  assert.deepEqual(saved.stepsNotice.map((n) => n.from), ['reviewPrompt']);
+  // A default an earlier version saved is no text of the user's: it just goes, and nothing is written
+  const earlier = ['Please review PR {pr-url}.', '', '- Check the overview with `docket-act view` and the changes with `docket-act diff`. Read the surrounding code if needed.', '- List what should be fixed in terms of correctness (bugs, edge cases, error handling), security, performance and readability. Avoid matters of taste.', '- Give each one a severity of must (breaks if not fixed) / want (better fixed) / imo (opinion) / nit (minor).', '- Attach the file and the line number in the diff to each finding, and write concretely why it is a problem and how to fix it.'].join('\n');
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
+  const quiet = layers.migrateSettings({ ...cfg, reviewPrompt: earlier, fixPrompt: '' }, { dir: empty, promptOf: sharedPrompt });
+  assert.ok(!('reviewPrompt' in quiet.saved));
+  assert.deepEqual(quiet.saved.stepsNotice, []);
+  assert.deepEqual(fs.readdirSync(empty), []);
+  // A folder that can't be written: the text stays where it was, so it is never lost
+  const blocked = path.join(empty, 'not-a-folder');
+  fs.writeFileSync(blocked, 'x');
+  const kept = layers.migrateSettings({ ...cfg, fixPrompt: 'Fix {pr-url} carefully' }, { dir: blocked, promptOf: sharedPrompt });
+  assert.deepEqual(kept.failed, ['fixPrompt']);
+  assert.equal(kept.saved.fixPrompt, 'Fix {pr-url} carefully');
+});

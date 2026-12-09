@@ -415,10 +415,10 @@ const TIP_SHOTS = {
   },
 };
 // Redraw on every open (to reflect language, settings and lane name changes).
-// Cards show buttons based on repo-to-skill mapping, so temporarily assign skills to the fake repos too
+// Cards name the repository's review step skill, so temporarily give the fake repository one too
 function withTipRepo(fn) {
   const repos = board.config.repos;
-  board.config.repos = { ...repos, [TIP_REPO]: { skill: 'review', selfSkill: 'self-review', fixSkill: 'review-fix' } };
+  board.config.repos = { ...repos, [TIP_REPO]: { steps: { review: 'my-review' } } };
   try { return fn(); } finally { board.config.repos = repos; }
 }
 function tipShotEl(name) {
