@@ -1299,11 +1299,33 @@ test('claudeArgs: every run is sandboxed; reviews edit nothing, fixes hand back 
   assert.ok(!read.includes('--permission-mode'));
   for (const r of ['Write', 'Edit', 'NotebookEdit']) assert.ok(rulesOf(read, '--disallowedTools').includes(r), r);
   const apply = claudeArgs('apply', run);
-  assert.deepEqual(apply.slice(0, 2), ['--permission-mode', 'acceptEdits']);
+  assert.equal(apply[apply.indexOf('--permission-mode') + 1], 'acceptEdits');
   assert.ok(JSON.parse(rulesOf(apply, '--json-schema').join(',')).required.includes('branches'));
   const compose = claudeArgs('compose', run);
   assert.deepEqual(compose.slice(0, 2), ['--tools', '']);
   assert.deepEqual(JSON.parse(rulesOf(compose, '--json-schema').join(',')).required, ['body', 'comments']);
+});
+
+test('claudeArgs: each kind of run gets only the tools its step needs, never the user\'s whole list', () => {
+  const { claudeArgs } = require('./server');
+  const run = { runDir: '/run', workdir: '/ws' };
+  const toolsOf = (mode) => {
+    const args = claudeArgs(mode, run);
+    // Exactly one list, so nothing later in the arguments widens it
+    assert.equal(args.filter((a) => a === '--tools').length, 1, mode);
+    return args[args.indexOf('--tools') + 1];
+  };
+  // Reviews, self-reviews, fix plans, check steps, setup suggestions, the flow's plan and show: read the code, run
+  // commands (tests, docket-act reads) in the sandbox, edit nothing
+  assert.equal(toolsOf('read'), 'Read,Glob,Grep,Bash');
+  // Fix runs and the flow's code and review loop: also edit
+  assert.equal(toolsOf('apply'), 'Read,Edit,Write,Glob,Grep,Bash');
+  assert.equal(toolsOf('code'), 'Read,Edit,Write,Glob,Grep,Bash');
+  // A question-and-answer step reads its skills' files; a post's text has no tools at all
+  assert.equal(toolsOf('ask'), 'Read');
+  assert.equal(toolsOf('compose'), '');
+  // Anything else gets the read list, never the default (every tool)
+  assert.equal(toolsOf('other'), 'Read,Glob,Grep,Bash');
 });
 
 test('postable: agreed findings and disagreed ones with a reason go out; out-of-scope and bare disagreements stay', () => {

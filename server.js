@@ -95,6 +95,12 @@ function modelOptions(cfg) {
   };
 }
 
+// The built-in tools of each kind of run (claudeArgs). read: reviews, self-reviews, fix plans, check steps, setup
+// suggestions and the flow's plan and show steps (Bash for tests and docket-act's reads, in the sandbox); apply and code:
+// fix runs and the flow's code and review loop, which also edit; ask: a step skill reading its skills' files; compose:
+// none. Missing on purpose: subagents, the web, schedules, messages, other shells and the rest of the user's tools
+const RUN_TOOLS = { read: ['Read', 'Glob', 'Grep', 'Bash'], apply: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'], code: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'], ask: ['Read'], compose: [] };
+
 // Claude args for a run, on top of the sandbox, the token and the rules of its workspace (see workspace.js):
 // read: review / self-review / fix plan, which edit no files; apply: a fix run, which edits and commits in its
 // clone and hands back patches; compose: writes the text of a post, with no tools at all; ask: a question-and-answer
@@ -107,21 +113,24 @@ function modelOptions(cfg) {
 // plugin: where the run takes docket-gits' skills from (skills.js runPlugin). Every run but a post's text keeps to
 // the turns limit of the settings (runMaxTurns, 0: none)
 // fence: false runs it without the sandbox (runmode.js stepOf); the rest stays the same
+// Each kind gets only the built-in tools its step needs (RUN_TOOLS, --tools): never the user's whole list (messages to
+// other sessions, schedules, other shells...). A kind not listed gets the read list
 function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null, plugin = null, fence = true) {
   const network = cfg.repos?.[repo]?.network === true;
   const turns = Math.floor(Number(cfg.runMaxTurns)) > 0 ? ['--max-turns', String(Math.floor(Number(cfg.runMaxTurns)))] : [];
   const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin, fence, addDir: mode !== 'ask',
     network: { allowLocal: cfg.runLocalhost === true || cfg.runBrowser === true, domains: network && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] } });
-  if (mode === 'compose') return ['--tools', '', '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
+  const tools = ['--tools', (RUN_TOOLS[mode] || RUN_TOOLS.read).join(',')];
+  if (mode === 'compose') return [...tools, '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
   // A step skill follows the function skills it uses from their files: Read is its one tool, allowed in the skills only
-  if (mode === 'ask') return ['--tools', 'Read', ...turns, ...env];
+  if (mode === 'ask') return [...tools, ...turns, ...env];
   // code: a step of the requirements flow that writes code and commits in its worktree, answering in its skill's tag
-  if (mode === 'code') return ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', ...turns, ...env];
+  if (mode === 'code') return [...tools, '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', ...turns, ...env];
   // Every Bash command runs in the sandbox (it can't leave it), so allow them all: without this, claude still asks
   // about commands it can't check up front (shell variables, $(...)), and a run can't answer
   const bash = ['--allowedTools', 'Bash'];
-  if (mode === 'apply') return ['--permission-mode', 'acceptEdits', ...bash, ...turns, '--json-schema', JSON.stringify(APPLY_SCHEMA), ...env];
-  return [...bash, ...turns, ...env];
+  if (mode === 'apply') return [...tools, '--permission-mode', 'acceptEdits', ...bash, ...turns, '--json-schema', JSON.stringify(APPLY_SCHEMA), ...env];
+  return [...tools, ...bash, ...turns, ...env];
 }
 
 // Where a run that needs no code starts: an empty folder of the workspace
