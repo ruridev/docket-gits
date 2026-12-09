@@ -109,6 +109,7 @@ Each workspace has a run mode, under **Settings → This workspace → Run mode*
 - It can write only to its worktree, to what a commit needs in docket-gits' clone, and to the package cache. It can't change that clone's git config or hooks, or any branch outside `docket/`.
 - Runs refuse to start if the sandbox is unavailable (except in [easy mode](#run-modes-safe-and-easy)).
 - Claude's own tools follow the same rules: reading those paths and editing your working directory are denied, web fetch and search are off, and your MCP servers are not loaded.
+- A run gets only the Claude Code tools its kind needs, never your whole tool list (no subagents, web, schedules, messages to other sessions or other shells): reviews, self-reviews, fix plans, check steps, setup suggestions and the requirements flow's plan step get Read, Glob, Grep and Bash; fix runs and the flow's code and review loop also get Edit and Write; the checks before the start and the report get Read for docket-gits' skill files only; a post's text gets none.
 - Only an allow list of environment variables reaches a run, so tokens in the server's environment don't (`AWS_*` and `GOOGLE_*` only when Claude itself uses Bedrock or Vertex). The values in **Env vars for AI runs** are added on top, so write local development values only there.
 - Review, self-review, fix plan and check step runs can't use Claude's Edit and Write tools, but their Bash commands can still write in the worktree.
 
