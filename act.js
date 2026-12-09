@@ -268,6 +268,44 @@ async function mergeChecked(target, sha, deps) {
   }
 }
 
+// The requirements flow's issues (flow.js): its tickets opened as issues of its repository, the report commented on
+// them, and closing them. Written by the server for the flow, never by a run, and only within the flow's own:
+// its repository (target.flowRepo) only, and comments and closing only on issues this flow opened (target.issues).
+// A hosting without issues (git only) has none. target: { repo, flow: the requirement's id, flowRepo, issues: [numbers] }
+const ISSUE_ACTIONS = ['issue-open', 'issue-comment', 'issue-close'];
+function decideIssue(action, target, can) {
+  if (!ISSUE_ACTIONS.includes(action)) return { do: 'refuse', reason: `unknown action: ${action}` };
+  if (!can) return { do: 'refuse', reason: "this workspace's Git hosting has no issues" };
+  if (!target?.flow || !target.flowRepo) return { do: 'refuse', reason: 'only the requirements flow writes issues' };
+  if (String(target.repo).toLowerCase() !== String(target.flowRepo).toLowerCase()) return { do: 'refuse', reason: `the flow may only write issues in ${target.flowRepo}` };
+  if (action !== 'issue-open' && !(target.issues || []).includes(target.number)) return { do: 'refuse', reason: `issue #${target.number} was not opened by this flow` };
+  return { do: 'send' };
+}
+
+// Does one issue action for the flow under decideIssue. input: { title, body } (open), { body } (comment).
+// deps: { hosting, record }. Resolves to { ok, number, url } or { ok: false, error }
+async function issueChecked(action, target, input, deps) {
+  const base = { run: 'flow', repo: target.repo, number: target.number ?? null, action, mine: true };
+  const verdict = decideIssue(action, target, deps.hosting.can.has('issues'));
+  if (verdict.do !== 'send') {
+    deps.record({ ...base, outcome: 'refused', reason: verdict.reason });
+    return { ok: false, error: verdict.reason };
+  }
+  const body = String(input?.body || '').slice(0, MAX_BODY);
+  try {
+    let made = { number: target.number, url: null };
+    if (action === 'issue-open') made = await deps.hosting.openIssue(target.repo, { title: String(input?.title || '').slice(0, 256) || 'Ticket', body });
+    if (action === 'issue-comment') made.url = await deps.hosting.commentIssue(target.repo, target.number, body);
+    if (action === 'issue-close') await deps.hosting.closeIssue(target.repo, target.number);
+    deps.record({ ...base, number: made.number, outcome: 'sent', url: made.url || undefined });
+    return { ok: true, number: made.number, url: made.url || null };
+  } catch (e) {
+    const error = String(e.message || e).trim().split('\n').pop().slice(0, 500);
+    deps.record({ ...base, outcome: 'failed', reason: error });
+    return { ok: false, error };
+  }
+}
+
 // The docket-act command for runs: a small script in a folder only the server writes, put first on the run's PATH.
 // It runs act-cli.js with this server's node, so the run needs nothing of its own
 function writeShim(dir) {
@@ -290,4 +328,4 @@ function writeShim(dir) {
   return dir;
 }
 
-module.exports = { SOCKET_DIR, PIPE_PREFIX, socketPath, READS, WRITES, WORDS, ACTIONS, MAX_BODY, decide, mergeChecked, offTarget, preparePush, sendPush, sendItem, holdRef, handle, openRun, writeShim };
+module.exports = { SOCKET_DIR, PIPE_PREFIX, socketPath, READS, WRITES, WORDS, ACTIONS, ISSUE_ACTIONS, MAX_BODY, decide, decideIssue, issueChecked, mergeChecked, offTarget, preparePush, sendPush, sendItem, holdRef, handle, openRun, writeShim };

@@ -3,7 +3,9 @@
 // The Git hosting of a workspace, as docket-act (act.js) uses it. Everything that differs between hostings lives
 // behind this one shape, so docket-act and the runs never know which hosting they talk to:
 //   { name, can: Set of actions it has, account(), read(target, what), comment(target, body),
-//     lineComment(target, { path, line, body }), reply(target, { id, body }), merge(target, { sha }) }
+//     lineComment(target, { path, line, body }), reply(target, { id, body }), merge(target, { sha }),
+//     and where can has 'issues': openIssue(repo, { title, body }) → { number, url }, commentIssue(repo, number, body),
+//     closeIssue(repo, number) (the requirements flow's tickets, written by the server only: act.issueChecked) }
 // target: a run's pinned target (see act.js). Pushing is plain git and the same everywhere, so it is not here.
 // GitHub works through gh with the workspace's own login, outside every sandbox: runs never hold the token.
 // "git only" has no pull requests: no comments or reviews, only what git itself can tell and do.
@@ -69,13 +71,16 @@ function github({ gh, login = () => '' }) {
   };
   return {
     name: 'github',
-    can: new Set([...READS, 'comment', 'line-comment', 'reply', 'push', 'merge']),
+    can: new Set([...READS, 'comment', 'line-comment', 'reply', 'push', 'merge', 'issues']),
     account: async () => login() || (await api(['user', '--jq', '.login'])).trim(),
     read: (t, what) => reads[what](t),
     comment: (t, body) => post(`repos/${t.repo}/issues/${t.number}/comments`, { body }).then((r) => r.html_url || null),
     lineComment: (t, { path, line, body }) => post(`${pr(t)}/comments`, { body, commit_id: t.headSha, path, line, side: 'RIGHT' }).then((r) => r.html_url || null),
     reply: (t, { id, body }) => post(`${pr(t)}/comments/${id}/replies`, { body }).then((r) => r.html_url || null),
     merge: (t, { sha }) => api(['-X', 'PUT', `${pr(t)}/merge`, '--input', '-'], JSON.stringify({ sha })).then(() => t.url || null),
+    openIssue: (repo, { title, body }) => post(`repos/${repo}/issues`, { title, body }).then((r) => ({ number: r.number, url: r.html_url || null })),
+    commentIssue: (repo, number, body) => post(`repos/${repo}/issues/${number}/comments`, { body }).then((r) => r.html_url || null),
+    closeIssue: (repo, number) => api(['-X', 'PATCH', `repos/${repo}/issues/${number}`, '--input', '-'], JSON.stringify({ state: 'closed', state_reason: 'completed' })).then(() => null),
   };
 }
 

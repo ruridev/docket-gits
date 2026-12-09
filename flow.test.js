@@ -17,7 +17,7 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
 // refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
 // { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
-function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [] } = {}) {
+function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false } = {}) {
   const log = [];
   const records = [];
   const prompts = [];
@@ -27,7 +27,7 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
   const hosting = { merge: async (t, { sha: s }) => (log.push(['merge', t.number, s]), `${t.url}`) };
   const deps = {
     save: () => {},
-    settings: () => ({ gate, stop, head: (role) => `/docket-gits:${role}` }),
+    settings: () => ({ gate, stop, issues, head: (role) => `/docket-gits:${role}` }),
     ownWorktree: async (r, branch, p) => ({ cwd: '/w', branch, startSha: p ? sha : 'base' }),
     prWorktree: async (p) => ({ cwd: '/pr', headSha: sha, pr: p }),
     run: async (role, prompt, opts) => {
@@ -59,6 +59,15 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
       log.push(['refresh', r.sha || (r.conflict ? 'conflict' : null)]);
       if (r.sha) sha = r.sha;
       return r;
+    },
+    openIssues: async (r, tickets) => {
+      log.push(['issues', tickets.length]);
+      if (issueFail) return { issues: [], error: 'gh: 403' };
+      return { issues: tickets.map((t, i) => ({ number: 40 + i, url: `https://github.com/alice/shop/issues/${40 + i}`, title: t.title })) };
+    },
+    closeIssues: async (r, list, text) => {
+      log.push(['close', list.map((i) => i.number), text]);
+      return { issues: list.map((i) => ({ ...i, closed: true })) };
     },
     merge: (p, s) => (moved.shift() ? (log.push(['moved', s]), { moved: true }) : mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s, { hosting, mergeOpen: (t) => mergeOpen(req, t), record: (r) => records.push(r) })),
   };
@@ -261,4 +270,28 @@ test("runFlow: the gate's approval carries over the server's own merge of the ba
   assert.equal(job.hold, 'gate');
   assert.equal(job.gate.approved, false);
   assert.equal(job.round, 2);
+});
+
+test('runFlow: with issues on, the tickets become issues after the plan; the report goes on them and closes them', async () => {
+  const req = pinnedReq();
+  const w = world(req, { issues: true });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'issues', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report', 'close']);
+  const close = w.log.find((l) => l[0] === 'close');
+  assert.deepEqual(close[1], [40]);
+  assert.equal(close[2], '## Merged\n\nAll good');
+  assert.deepEqual(job.issues.map((i) => [i.number, i.closed]), [[40, true]]);
+  // Off (the default): no issues
+  const quiet = pinnedReq();
+  const off = world(quiet);
+  assert.equal((await runFlow(quiet, off.deps)).issues.length, 0);
+  assert.equal(off.log.some((l) => l[0] === 'issues'), false);
+  // Writing them failing doesn't stop the flow; it says why
+  const failing = pinnedReq();
+  const f = world(failing, { issues: true, issueFail: true });
+  const j = await runFlow(failing, f.deps);
+  assert.equal(j.state, 'done', j.error);
+  assert.equal(j.issueError, 'gh: 403');
+  assert.equal(f.log.some((l) => l[0] === 'close'), false);
 });

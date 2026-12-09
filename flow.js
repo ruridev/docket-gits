@@ -20,13 +20,16 @@
 //           to update). Others' pull requests are never merged
 //   report  the report skill writes what was done for the user
 // With "git only" hosting there is no pull request: pr is the flow's branch on the remote (number null), and the
-// merge moves the base branch to exactly the checked head (hosting.js gitOnly), never forced.
+// merge moves the base branch to exactly the checked head (hosting.js gitOnly), never forced. With issues on (flowIssues,
+// on a hosting that has them), the plan's tickets become issues of the repository (act.issueChecked: only the flow's own);
+// the report goes on each and closes it. Writing them failing doesn't stop the flow: issueError says why.
 // The job can stop and go on: held waits for the user (resume goes on from the same step), failed needs a new start.
 // docket-gits never deletes a run's record; the job keeps the names of its runs' logs.
 //
 // Data shapes
 //   Job: { state: 'queued' | 'running' | 'held' | 'failed' | 'done', step: one of STEPS, round, warn, attempt,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
+//     issues: [{ number, url, title, closed }] the tickets' issues, issueError: why writing them failed,
 //     rounds: [{ round, code, findings: [{ severity, title, path, line }], tests: { pass, command, output, sha } }],
 //     feedback: what the next code round fixes first, checks: null | { pass, sha },
 //     gate: null | { sha, risky: [files], approved, off, before: 'push' | 'merge' }, allowRisky: the user let risky
@@ -53,7 +56,7 @@ const MERGE_RISKY = ['**package.json', '**package-lock.json', '**npm-shrinkwrap.
 
 function newJob(prev = null, now = Date.now()) {
   const attempt = (prev?.attempt || 0) + 1;
-  return { state: 'queued', step: 'plan', round: 0, warn: false, attempt, branch: null, pr: null, plan: null, tickets: [], open: [], rounds: [],
+  return { state: 'queued', step: 'plan', round: 0, warn: false, attempt, branch: null, pr: null, plan: null, tickets: [], open: [], issues: [], issueError: null, rounds: [],
     feedback: '', checks: null, gate: null, allowRisky: false, hold: null, merged: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
 }
 
@@ -145,6 +148,8 @@ ${requirementBlock(req)}`,
  *                                   and pushed (sha), or the files that conflict (nothing is pushed then)
  *   merge(pr, sha, req) → { ok, url, error } | { moved: true }   act.mergeChecked with this requirement's mergeOpen;
  *                                   moved: the base is no longer in sha, nothing was merged
+ *   openIssues(req, tickets) → { issues, error }   the tickets as issues (settings().issues only)
+ *   closeIssues(req, issues, text) → { issues, error }   the report on each, then closed
  */
 async function runFlow(req, deps, now = () => Date.now()) {
   const job = req.job;
@@ -171,7 +176,13 @@ async function runFlow(req, deps, now = () => Date.now()) {
           const ws = await deps.ownWorktree(req, job.branch, null);
           const res = await run('plan', prompts.plan(s.head('plan'), req), { ws, mode: 'read', tag: 'docket-plan' });
           if (!res.ok) return fail(res.error || 'the plan step failed');
-          set({ plan: res.answer.plan, tickets: res.answer.tickets.map((t) => ({ title: String(t.title), body: String(t.body) })), open: (Array.isArray(res.answer.open) ? res.answer.open : []).map(String), step: 'code' });
+          set({ plan: res.answer.plan, tickets: res.answer.tickets.map((t) => ({ title: String(t.title), body: String(t.body) })), open: (Array.isArray(res.answer.open) ? res.answer.open : []).map(String) });
+          // A start over that already has its issues keeps them
+          if (s.issues && !(job.issues || []).length && job.tickets.length) {
+            const made = await deps.openIssues(req, job.tickets);
+            set({ issues: made.issues || [], issueError: made.error || null });
+          }
+          set({ step: 'code' });
           break;
         }
         case 'code': {
@@ -278,7 +289,14 @@ async function runFlow(req, deps, now = () => Date.now()) {
           const ws = await deps.prWorktree(job.pr).catch(() => null);
           const res = ws ? await run('report', prompts.report(s.head('report'), req, job), { ws, pr: job.pr, mode: 'read', tag: 'docket-report' }) : { ok: false };
           // The merge is done: a report that failed doesn't undo it
-          set({ report: res.ok ? { title: String(res.answer.title), body: String(res.answer.body) } : null, step: 'done' });
+          set({ report: res.ok ? { title: String(res.answer.title), body: String(res.answer.body) } : null });
+          const open = (job.issues || []).filter((i) => !i.closed);
+          if (open.length) {
+            const text = job.report ? `## ${job.report.title}\n\n${job.report.body}` :`Merged ${job.merged?.sha || ''} ${job.merged?.url || ''}`.trim();
+            const done = await deps.closeIssues(req, job.issues, text);
+            set({ issues: done.issues || job.issues, issueError: done.error || job.issueError || null });
+          }
+          set({ step: 'done' });
           break;
         }
         case 'done':

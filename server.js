@@ -2057,7 +2057,7 @@ function flowDeps(req) {
   };
   return {
     save: () => putRequirement(req),
-    settings: () => ({ gate: config.flowGate !== false, head: (role, pr) => skills.roleHead(config, role, pr) }),
+    settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), head: (role, pr) => skills.roleHead(config, role, pr) }),
     ownWorktree,
     prWorktree,
     run: async (role, prompt, { ws, pr, mode, tag }) => {
@@ -2081,7 +2081,8 @@ function flowDeps(req) {
       if (pr) return null;
       // Git only: the pushed branch is all there is (no pull request)
       if (gitOnlyNow()) return { repo: req.repo, number: null, url: null, head: branch, base: req.base, author: { login: null } };
-      const body = `${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
+      const refs = (req.job.issues || []).map((i) => `#${i.number}`).join(', ');
+      const body = `${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
       const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.title, head: branch, base: req.base, body });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
       return { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
@@ -2107,6 +2108,29 @@ function flowDeps(req) {
       if (!made.sha) return { ...made, head: ws.startSha };
       await pushFlow(ws, made.sha, job.branch, job.pr, r.repo);
       return { sha: made.sha };
+    },
+    // The tickets as issues of the repository, and the report on them: through docket-act's rule (only the flow's own)
+    openIssues: async (r, tickets) => {
+      const issues = [];
+      for (const t of tickets) {
+        const body = `${t.body}\n\n---\nA ticket of the requirement "${r.title}" (pinned at SHA-256 \`${r.pinned.hash}\`), worked by docket-gits' requirements flow.`;
+        const made = await act.issueChecked('issue-open', { repo: r.repo, flow: r.id, flowRepo: r.repo }, { title: t.title, body }, { hosting: hostingNow(), record: recordAct });
+        if (!made.ok) return { issues, error: made.error };
+        issues.push({ number: made.number, url: made.url, title: t.title });
+      }
+      return { issues };
+    },
+    closeIssues: async (r, list, text) => {
+      const issues = list.map((i) => ({ ...i }));
+      const own = { repo: r.repo, flow: r.id, flowRepo: r.repo, issues: issues.map((i) => i.number) };
+      for (const i of issues.filter((x) => !x.closed)) {
+        for (const [action, input] of [['issue-comment', { body: `${text}\n\n---\nReport of docket-gits' requirements flow.` }], ['issue-close', {}]]) {
+          const done = await act.issueChecked(action, { ...own, number: i.number }, input, { hosting: hostingNow(), record: recordAct });
+          if (!done.ok) return { issues, error: done.error };
+        }
+        i.closed = true;
+      }
+      return { issues };
     },
     merge: async (pr, sha, r) => {
       // Only a head that holds origin's latest base was tested as it will be merged

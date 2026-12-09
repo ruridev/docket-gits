@@ -100,6 +100,8 @@ The **Requirements** tab is docket-gits' second flow: a finished requirements do
 
 Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged.
 
+**Tickets as issues** (off by default, **Settings → Checks before publishing → Requirements flow**): the plan's tickets are opened as issues of the repository and listed in the pull request; after the merge the report is commented on each and they are closed. The flow writes only to the issues it opened. Not with git-only hosting.
+
 **Git only.** A workspace whose repositories aren't on GitHub (a local git server, a plain SSH remote) can set **Git hosting** to **Git only** (**Settings → This workspace**) and each repository's **Remote** next to its test command. There are no pull requests, comments or issues then: the flow pushes its own branch, the review loop pushes its fixes there, and the merge moves the branch to merge into to exactly the head the tests and the gate passed (never forced; it already holds the latest base after the update step). The pull request board stays empty in such a workspace. Each step's skill can be changed under **Settings → Skills**. The flow merges only through `docket-act`'s rule; see [SECURITY.md](SECURITY.md#the-requirements-flow).
 
 ### Roadmap

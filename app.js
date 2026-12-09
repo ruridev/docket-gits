@@ -776,6 +776,8 @@ function requirementHtml(r) {
       ${j?.plan ? `<details><summary>${tr('req.plan', { n: j.tickets.length })}</summary><pre class="pending-body">${esc(j.plan)}</pre><ol>${j.tickets.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ol></details>` : ''}
       ${j?.rounds?.length ? `<details><summary>${tr('req.rounds', { n: j.rounds.length })}</summary><ul>${j.rounds.map((rd) => `<li>${tr('req.round', { n: rd.round })}: ${rd.tests ? tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail') : '—'}${rd.findings ? ` · ${tr('req.findingsLeft', { n: rd.findings.length })}` : ''}</li>`).join('')}</ul></details>` : ''}
       ${j?.report ? `<h4>${esc(j.report.title)}</h4><pre class="pending-body">${esc(j.report.body)}</pre>` : ''}
+      ${j?.issues?.length ? `<div>${tr('req.issues', { list: j.issues.map((i) => `<a href="${esc(safeUrl(i.url))}" target="docket-viewer">#${esc(i.number)}</a>`).join(', ') })}</div>` : ''}
+      ${j?.issueError ? `<div class="muted">${tr('req.issueError', { msg: esc(j.issueError) })}</div>` : ''}
       ${j?.logs?.length ? `<div class="muted">${tr('req.logs', { list: j.logs.map(esc).join(', ') })}</div>` : ''}
       <div class="pending-actions">
         ${held && ['gate', 'risky_push'].includes(j.hold) ? `<button class="primary" data-req-held="approve" data-req="${esc(r.id)}">${tr(j.hold === 'gate' ? 'req.approveMerge' : 'req.approvePush')}</button>` : ''}
@@ -1545,7 +1547,7 @@ async function openSettings() {
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
-    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowMcp'],
+    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowIssues', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1738,6 +1740,8 @@ async function openSettings() {
           <h4>${tr('req.flow')}</h4>
           <div class="form-row"><label><input type="checkbox" data-cfg="flowGate" ${cfg.flowGate !== false ? 'checked' : ''}> ${tr('s.flowGate')}</label></div>
           <p class="muted">${tr('s.flowGate.help')}</p>
+          <div class="form-row"><label><input type="checkbox" data-cfg="flowIssues" ${cfg.flowIssues === true ? 'checked' : ''} ${cfg.hosting === 'git' ? 'disabled' : ''}> ${tr('s.flowIssues')}</label></div>
+          <p class="muted">${tr('s.flowIssues.help')}</p>
           <div class="form-row"><label>${tr('s.flowMcp.name')}</label><input data-mcp="name" spellcheck="false" placeholder="docs" value="${esc(cfg.flowMcp?.name || '')}"></div>
           <div class="form-row"><label>${tr('s.flowMcp.server')}</label><textarea data-mcp="server" rows="4" spellcheck="false" placeholder='{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}'>${esc(cfg.flowMcp?.server ? JSON.stringify(cfg.flowMcp.server) : '')}</textarea></div>
           <div class="form-row"><label>${tr('s.flowMcp.tools')}</label><textarea data-mcp="tools" rows="2" spellcheck="false" placeholder="get_page">${esc((cfg.flowMcp?.tools || []).join('\n'))}</textarea></div>
