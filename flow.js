@@ -25,6 +25,10 @@
 //           to update). Others' pull requests are never merged
 //   report  the report step writes what was done for the user: a question-and-answer step (no tool but reading its skills' files), from what
 //           the flow kept (like the requirement checks before the start gate)
+// The steps are a list per workspace (flowsteps.js): the user can add, remove and reorder the AI steps (an added one
+// is a slot with a step skill of its own, run as the step of its slot's kind), and the server's steps push, test,
+// update, gate and merge are always there in this order. A job runs the list it was started with. The tests and the
+// update send the flow back to its first code step, which starts a round.
 // The user can have the flow wait after a step (settings flowHuman: plan, code before it is pushed, loop, test (with
 // the update step) before the merge, report before the card is done). Such a wait only adds a person: the checks, the
 // gate and docket-act's rules apply the same after it, so no setting lets through what they stop.
@@ -40,7 +44,8 @@
 // docket-gits never deletes a run's record; the job keeps the names of its runs' logs.
 //
 // Data shapes
-//   Job: { state: 'queued' | 'running' | 'ready' | 'held' | 'failed' | 'done', step: one of STEPS, round, warn, attempt,
+//   Job: { state: 'queued' | 'running' | 'ready' | 'held' | 'failed' | 'done', step: the id of one of steps (or 'done'),
+//     steps: the list of steps it runs (flowsteps.js; a job of before has none and runs docket-gits' own), round, warn, attempt,
 //     ready: waiting for the requirement's other parts (merge mode together), at the step it stopped before,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
 //     issues: [{ number, url, title, closed }] the tickets' issues, issueError: why writing them failed,
@@ -54,7 +59,10 @@
 //     report: null | { title, body }, logs: [names],
 //     error, startedAt, endedAt }
 
-const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report', 'done'];
+const flowsteps = require('./flowsteps');
+
+// docket-gits' own steps in order; a job runs the list it was started with (job.steps, flowsteps.js)
+const STEPS = [...flowsteps.BUILTIN, 'done'];
 const MERGE_MODES = ['together', 'each'];
 // Why a job waits for the user. human: the user asked to look after a step (job.after)
 const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human'];
@@ -71,9 +79,10 @@ const MERGE_RISKY = ['**package.json', '**package-lock.json', '**npm-shrinkwrap.
   '**Cargo.toml', '**Cargo.lock', '**composer.json', '**composer.lock', '**pom.xml', '**build.gradle*', '**migrat*', '**migrations/**',
   '**auth*', '**Auth*', '**permission*', '**Permission*', '**security*', '**Security*', '**credential*', '**Credential*'];
 
-function newJob(prev = null, now = Date.now()) {
+// steps: the workspace's list when the job starts (flowsteps.js stepsOf), pinned for the job's life
+function newJob(prev = null, now = Date.now(), steps = flowsteps.DEFAULT_STEPS) {
   const attempt = (prev?.attempt || 0) + 1;
-  return { state: 'queued', step: 'plan', round: 0, warn: false, attempt, branch: null, pr: null, plan: null, tickets: [], open: [], issues: [], issueError: null, rounds: [],
+  return { state: 'queued', step: steps[0].id, steps: steps.map((x) => ({ ...x })), round: 0, warn: false, attempt, branch: null, pr: null, plan: null, tickets: [], open: [], issues: [], issueError: null, rounds: [],
     feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, evidence: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
 }
 
@@ -95,6 +104,13 @@ function mergeOpen(req, target) {
   if (!job) return false;
   return job.step === 'merge' && job.checks?.pass === true && job.checks.sha === target.headSha && gateClear(job, target.headSha);
 }
+
+// The steps a job runs, and where a step is in them ('done' last)
+const stepsOfJob = (job) => (Array.isArray(job?.steps) && job.steps.length ? job.steps : flowsteps.DEFAULT_STEPS);
+const stepIndex = (job, id) => {
+  const ids = stepsOfJob(job).map((s) => s.id);
+  return id === 'done' ? ids.length : ids.indexOf(id);
+};
 
 // ---------- Several repositories ----------
 
@@ -122,12 +138,11 @@ const withPartJob = (req, index, job) => (index === 0 ? { ...req, job } : { ...r
 async function runRequirement(req, depsOf, now = () => Date.now()) {
   const parts = partsOf(req);
   if (parts.length === 1) return runFlow(req, depsOf(0), now);
-  const order = (step) => STEPS.indexOf(step);
   for (const until of (req.mergeMode === 'each' ? [null] : ['update', 'merge', null])) {
     for (const p of parts) {
       const job = p.job;
       if (!job || job.state === 'done') continue;
-      if (until && job.state === 'ready' && order(job.step) >= order(until)) continue;
+      if (until && job.state === 'ready' && stepIndex(job, job.step) >= stepIndex(job, until)) continue;
       if (job.state === 'held' || job.state === 'failed') return job;
       const out = await runFlow(partView(req, p.index), depsOf(p.index), now, { until });
       if (out.state !== 'ready' && out.state !== 'done') return out;
@@ -240,11 +255,12 @@ ${requirementBlock(req)}`,
  *   save()                          keeps the requirement
  *   settings() → { gate: bool, human: { step: true }, warn, stop, loopRounds, rules: the repository's preset text,
  *                  show: whether the show step runs (the user picked a skill for it),
- *                  head(step, pr) → the run's first line (the step's skill call) }
+ *                  head(slot, pr, step) → the run's first line (the step's skill call; step: a step the user added,
+ *                  with its own skill, else null) }
  *   ownWorktree(req, branch, pr) → ws    the flow's branch in a worktree the server keeps: from origin's base the first
  *                                   time, else at the pull request's head. ws.startSha: where it starts
  *   prWorktree(pr) → ws             the pull request's worktree at its head (prepareWorkspace)
- *   run(step, prompt, { ws, pr, mode: 'read' | 'code' | 'ask' | 'show', tag, flow }) → { ok, answer, error, logName, queued }
+ *   run(slot, prompt, { ws, pr, mode: 'read' | 'code' | 'ask' | 'show', tag, flow, step }) → { ok, answer, error, logName, queued }
  *                                   an AI run with the step's skill; answer: its tag's JSON, checked against the
  *                                   step's output. ask: no tool but reading skills, no worktree (ws null); show: reads, may test,
  *                                   docket-act only reads
@@ -271,9 +287,18 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
   const hold = (reason, patch = {}) => (set({ state: 'held', hold: reason, endedAt: now(), ...patch }), job);
   const fail = (error) => (set({ state: 'failed', error: String(error || 'failed').slice(0, 500), endedAt: now() }), job);
   if (!req.pinned?.text) return fail('the requirement is not pinned');
+  // The steps it was started with, checked again before each run: a list that breaks the chain never runs
+  const kept = flowsteps.cleanSteps(stepsOfJob(job));
+  if (kept.error) return fail(`the flow's steps: ${flowsteps.problemText(kept.error)}`);
+  const steps = kept.steps;
+  const after = (id) => steps[stepIndex(job, id) + 1]?.id || 'done';
+  // Where the tests and the update send the flow back to: its first code step, which starts a round
+  const firstCode = steps.find((x) => flowsteps.kindOf(x) === 'code').id;
   set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt) });
+  // A step the user added runs with its own skill (step); docket-gits' own use the skill their slot picks
+  let step = null;
   const run = async (role, prompt, opts) => {
-    const res = await deps.run(role, prompt, { flow: req.id, ...opts });
+    const res = await deps.run(role, prompt, { flow: req.id, ...(step && { step }), ...opts });
     if (res.logName) set({ logs: [...job.logs, res.logName] });
     return res;
   };
@@ -286,14 +311,23 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
 
   try {
     for (;;) {
-      if (until && job.step !== 'done' && STEPS.indexOf(job.step) >= STEPS.indexOf(until)) {
+      if (until && job.step !== 'done' && stepIndex(job, job.step) >= stepIndex(job, until)) {
         set({ state: 'ready' });
         return job;
       }
-      switch (job.step) {
+      if (job.step === 'done') {
+        set({ state: 'done', endedAt: now() });
+        return job;
+      }
+      const entry = steps.find((x) => x.id === job.step);
+      if (!entry) return fail(`unknown step ${job.step}`);
+      const kind = flowsteps.kindOf(entry);
+      step = flowsteps.BUILTIN.includes(entry.id) ? null : entry;
+      const head = (pr) => s.head(kind, pr, step);
+      switch (kind) {
         case 'plan': {
           const ws = await deps.ownWorktree(req, job.branch, null);
-          const res = await run('plan', prompts.plan(s.head('plan'), req, s.rules), { ws, mode: 'read', tag: 'docket-plan' });
+          const res = await run('plan', prompts.plan(head(), req, s.rules), { ws, mode: 'read', tag: 'docket-plan' });
           if (!res.ok) return fail(res.error || 'the plan step failed');
           set({ plan: res.answer.plan, tickets: res.answer.tickets.map((t) => ({ title: String(t.title), body: String(t.body) })), open: (Array.isArray(res.answer.open) ? res.answer.open : []).map(String) });
           // A start over that already has its issues keeps them
@@ -301,18 +335,21 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             const made = await deps.openIssues(req, job.tickets);
             set({ issues: made.issues || [], issueError: made.error || null });
           }
-          if (next('plan', 'code')) return job;
+          if (next(entry.id, after(entry.id))) return job;
           break;
         }
         case 'code': {
-          const counted = job.round - (job.roundBase || 0);
-          if (counted >= s.stop) return hold('limit');
-          set({ round: job.round + 1, warn: job.warn || counted + 1 > s.warn, checks: null, gate: null, rounds: [...job.rounds, { round: job.round + 1, code: null, findings: null, tests: null }] });
+          // The first code step starts a round; a later one adds to it
+          if (entry.id === firstCode || !job.rounds.length) {
+            const counted = job.round - (job.roundBase || 0);
+            if (counted >= s.stop) return hold('limit');
+            set({ round: job.round + 1, warn: job.warn || counted + 1 > s.warn, checks: null, gate: null, rounds: [...job.rounds, { round: job.round + 1, code: null, findings: null, tests: null }] });
+          }
           const ws = await deps.ownWorktree(req, job.branch, job.pr);
-          const res = await run('code', prompts.code(s.head('code'), req, job, s.rules), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
-          if (!res.ok) return fail(res.error || 'the code step failed');
-          round().code = String(res.answer.summary || '');
-          if (next('code', 'push')) return job;
+          const res = await run('code', prompts.code(head(), req, job, s.rules), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
+          if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
+          round().code = [round().code, String(res.answer.summary || '')].filter(Boolean).join('\n');
+          if (next(entry.id, after(entry.id))) return job;
           break;
         }
         case 'push': {
@@ -320,25 +357,26 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const made = await deps.newCommits(ws);
           if (!made.tip) {
             if (!job.pr) return fail('the code step made no commits');
-            set({ step: 'loop' });
+            set({ step: after('push') });
             break;
           }
           if (made.risky.length && s.gate && !job.allowRisky) return hold('risky_push', { gate: { sha: made.tip, risky: made.risky, approved: false, off: false, before: 'push' } });
           const pr = await deps.push(ws, made.tip, { branch: job.branch, pr: job.pr });
-          set({ pr: job.pr || pr, step: 'loop' });
+          set({ pr: job.pr || pr, step: after('push') });
           break;
         }
         case 'loop': {
           const ws = await deps.prWorktree(job.pr);
-          const res = await run('loop', prompts.loop(s.head('loop', job.pr), req, s.rules, s.loopRounds), { ws, pr: job.pr, mode: 'code', tag: 'docket-findings' });
-          if (!res.ok) return fail(res.error || 'the review loop failed');
-          round().findings = (res.answer.findings || []).filter((f) => ['must', 'want'].includes(f.severity)).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix }));
+          const res = await run('loop', prompts.loop(head(job.pr), req, s.rules, s.loopRounds), { ws, pr: job.pr, mode: 'code', tag: 'docket-findings' });
+          if (!res.ok) return fail(res.error || (step ? `the ${entry.id} step failed` : 'the review loop failed'));
+          // Each review step of the round adds what it found that still asks for a change
+          round().findings = [...(round().findings || []), ...(res.answer.findings || []).filter((f) => ['must', 'want'].includes(f.severity)).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix }))];
           // A push the loop made that waits in the pending list (risky paths): the user decides, then resumes
           if ((res.queued || []).some((q) => q.action === 'push')) {
-            set({ step: 'test' });
+            set({ step: after(entry.id) });
             return hold('pending');
           }
-          if (next('loop', 'test')) return job;
+          if (next(entry.id, after(entry.id))) return job;
           break;
         }
         case 'test': {
@@ -348,21 +386,21 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           round().tests = { pass: t.pass === true, command: t.command, output: String(t.output || '').slice(-4000), sha: t.sha };
           const left = round().findings || [];
           if (t.pass === true && left.length === 0) {
-            set({ checks: { pass: true, sha: t.sha }, feedback: '', step: 'update' });
+            set({ checks: { pass: true, sha: t.sha }, feedback: '', step: after('test') });
             break;
           }
           const feedback = [
             ...(t.pass === true ? [] : [`The tests failed (\`${t.command}\`):\n${String(t.output || '').slice(-3000)}`]),
             ...left.map((f, i) => `${i + 1}. [${f.severity}] ${f.path ? `${f.path}${f.line ? `:${f.line}` : ''} ` : ''}${f.title}\n${f.body}\nFix: ${f.fix || ''}`),
           ].join('\n\n');
-          set({ checks: { pass: false, sha: t.sha }, feedback, step: 'code' });
+          set({ checks: { pass: false, sha: t.sha }, feedback, step: firstCode });
           break;
         }
         case 'update': {
           // The latest base goes into the branch before the merge, and the tests run again on that head
           const u = await deps.refresh(req, job);
           if (u.conflict) {
-            set({ feedback: `The base branch ${req.base} moved, and merging it into this branch conflicts in: ${u.conflict.join(', ')}. Merge origin/${req.base} into this branch first, resolve the conflicts so the change still does what the requirement asks, and commit the merge.`, step: 'code' });
+            set({ feedback: `The base branch ${req.base} moved, and merging it into this branch conflicts in: ${u.conflict.join(', ')}. Merge origin/${req.base} into this branch first, resolve the conflicts so the change still does what the requirement asks, and commit the merge.`, step: firstCode });
             break;
           }
           // The branch is at another head than the one tested (the pull request's head was read before it caught up)
@@ -382,20 +420,23 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             break;
           }
           // The tests passed on a head that holds the latest base: the user's look after the tests comes here
-          if (next('test', 'show')) return job;
+          if (next('test', after('update'))) return job;
           break;
         }
         case 'show': {
-          if (!s.show) {
-            set({ step: 'gate' });
+          // docket-gits' own show step is off until the user picks a skill for it; one the user added has its skill
+          if (!step && !s.show) {
+            set({ step: after(entry.id) });
             break;
           }
           const sha = job.checks.sha;
           const ws = await deps.prWorktree(job.pr);
-          const res = await run('show', prompts.show(s.head('show', job.pr), req, job, s.rules), { ws, pr: job.pr, mode: 'show', tag: 'docket-evidence' });
-          if (!res.ok) return fail(res.error || 'the show step failed');
+          const res = await run('show', prompts.show(head(job.pr), req, job, s.rules), { ws, pr: job.pr, mode: 'show', tag: 'docket-evidence' });
+          if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           const items = res.answer.items.slice(0, 50).map((e) => ({ title: String(e.title), how: String(e.how), result: String(e.result || '').slice(0, 20000), files: (Array.isArray(e.files) ? e.files : []).slice(0, 50).map(String) }));
-          set({ evidence: { sha, items }, step: 'gate' });
+          // Several show steps on the same head add up
+          const before = job.evidence?.sha === sha ? job.evidence.items : [];
+          set({ evidence: { sha, items: [...before, ...items].slice(0, 50) }, step: after(entry.id) });
           break;
         }
         case 'gate': {
@@ -406,7 +447,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             set({ gate: { sha, risky: c.risky, approved: false, off: !s.gate, before: 'merge' } });
           }
           if (!gateClear(job, sha)) return hold('gate');
-          set({ step: 'merge' });
+          set({ step: after('gate') });
           break;
         }
         case 'merge': {
@@ -418,25 +459,22 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             break;
           }
           if (!m.ok) return fail(m.error || 'the merge was refused');
-          set({ merged: { url: m.url || null, sha }, step: 'report' });
+          set({ merged: { url: m.url || null, sha }, step: after('merge') });
           break;
         }
         case 'report': {
-          const res = await run('report', prompts.report(s.head('report'), req, job), { ws: null, pr: job.pr, mode: 'ask', tag: 'docket-report' }).catch((e) => ({ ok: false, error: e.message }));
+          const res = await run('report', prompts.report(head(), req, job), { ws: null, pr: job.pr, mode: 'ask', tag: 'docket-report' }).catch((e) => ({ ok: false, error: e.message }));
           // The merge is done: a report that failed doesn't undo it
-          set({ report: res.ok ? { title: String(res.answer.title), body: String(res.answer.body) } : null });
+          set({ report: res.ok ? { title: String(res.answer.title), body: String(res.answer.body) } : job.report || null });
           const open = (job.issues || []).filter((i) => !i.closed);
           if (open.length) {
             const text = job.report ? `## ${job.report.title}\n\n${job.report.body}` : `Merged ${job.merged?.sha || ''} ${job.merged?.url || ''}`.trim();
             const done = await deps.closeIssues(req, job.issues, text);
             set({ issues: done.issues || job.issues, issueError: done.error || job.issueError || null });
           }
-          if (next('report', 'done')) return job;
+          if (next(entry.id, after(entry.id))) return job;
           break;
         }
-        case 'done':
-          set({ state: 'done', endedAt: now() });
-          return job;
         default:
           return fail(`unknown step ${job.step}`);
       }
