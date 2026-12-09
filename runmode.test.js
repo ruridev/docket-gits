@@ -85,7 +85,7 @@ test('run mode: the setup command is skipped without a sandbox in safe mode, and
   const command = 'echo ok> marker.txt';
   assert.deepEqual(await runSetup(cwd, command, { home }), { ok: true, skipped: true });
   assert.equal(fs.existsSync(path.join(cwd, 'marker.txt')), false);
-  assert.deepEqual(await runSetup(cwd, command, { home, unfenced: true }), { ok: true });
+  assert.equal((await runSetup(cwd, command, { home, unfenced: true })).ok, true);
   assert.equal(fs.readFileSync(path.join(cwd, 'marker.txt'), 'utf8').trim(), 'ok');
   const failed = await runSetup(cwd, 'exit 3', { home, unfenced: true });
   assert.equal(failed.ok, false);

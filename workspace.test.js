@@ -435,6 +435,10 @@ test("prepareFlowBranch: the flow's own branch from the base, its commits kept u
   // In easy mode it runs without the sandbox
   assert.equal((await runTests(next.cwd, 'exit 0', { home, unfenced: true })).ok, true);
   assert.equal((await runTests(next.cwd, 'exit 3', { home, unfenced: true })).ok, false);
+  // What the tests printed is kept when they pass too: it is the round's record and what the report shows
+  const passed = await runTests(next.cwd, 'echo tests 5 pass 5', { home, unfenced: true });
+  assert.equal(passed.ok, true);
+  assert.match(passed.output, /tests 5 pass 5/);
   await removeFlowBranch(req, { home });
   assert.equal(fs.existsSync(next.cwd), false);
 });

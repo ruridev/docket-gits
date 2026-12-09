@@ -476,7 +476,7 @@ function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 
   for (const dir of [tmp, path.join(home, 'cache')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
   // unfenced: run it anyway, without the sandbox, as the user (runmode.js: easy mode), as a setup command does
-  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs });
+  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs, lines: 60 });
   const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp], denyWrite: [path.join(cwd, '.git')], ports: [] });
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...base, CI: 'true', TMPDIR: tmp }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -543,8 +543,8 @@ const shellOf = (command) => (process.platform === 'win32'
   ? { cmd: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${command}"`], verbatim: true }
   : { cmd: '/bin/sh', args: ['-c', command] });
 
-// Runs the setup command to its end: { ok } or { ok: false, output } with the last lines it wrote
-function runCommand({ cmd, args, verbatim = false }, { cwd, env, timeoutMs }) {
+// Runs a command to its end: { ok, code, output } with the last lines it wrote (a test run keeps them when it passes too)
+function runCommand({ cmd, args, verbatim = false }, { cwd, env, timeoutMs, lines = 20 }) {
   const windows = process.platform === 'win32';
   return new Promise((resolve) => {
     // Its own process group, so nothing it starts in the background outlives it (on Windows, taskkill /t stops the tree)
@@ -567,8 +567,8 @@ function runCommand({ cmd, args, verbatim = false }, { cwd, env, timeoutMs }) {
       killGroup();
     });
     child.on('close', () => {
-      if (code === 0) return resolve({ ok: true });
-      resolve({ ok: false, output: output.trim().split('\n').slice(-20).join('\n') || `exit ${code}` });
+      const tail = output.trim().split('\n').slice(-lines).join('\n');
+      resolve(code === 0 ? { ok: true, code, output: tail } : { ok: false, code, output: tail || `exit ${code}` });
     });
   });
 }
