@@ -11,10 +11,13 @@
 //           settings' limit; a risky push waits in the pending list)
 //   test    machine checks: the repository's test command, run by the server in the sandbox on exactly the pushed head.
 //           Failing tests or findings that still ask for a change go back to code, as the next round
+//   update  just before the merge: when the base branch moved since, the server merges its latest commit into the
+//           flow's branch and pushes it, and the tests run again on that head. A conflict goes back to code to resolve
 //   gate    the gate for risky changes (on by default): CI settings, dependencies, migrations, sign-in and permission
 //           files and the workspace's risky paths stop the merge until the user approves this head
 //   merge   docket-act's merge rule (act.mergeChecked): only this flow's own pull request, only the head the checks
-//           and the gate passed (mergeOpen below). Others' pull requests are never merged
+//           and the gate passed (mergeOpen below), and only while that head still holds the latest base (else back
+//           to update). Others' pull requests are never merged
 //   report  the report skill writes what was done for the user
 // The job can stop and go on: held waits for the user (resume goes on from the same step), failed needs a new start.
 // docket-gits never deletes a run's record; the job keeps the names of its runs' logs.
@@ -26,10 +29,11 @@
 //     feedback: what the next code round fixes first, checks: null | { pass, sha },
 //     gate: null | { sha, risky: [files], approved, off, before: 'push' | 'merge' }, allowRisky: the user let risky
 //     files be pushed, roundBase: the round the user resumed a job at the limit from,
+//     refreshes: how often the update step found the head behind (the base merged in, or tested again),
 //     hold: null | one of HOLDS, merged: null | { url, sha }, report: null | { title, body }, logs: [names],
 //     error, startedAt, endedAt }
 
-const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'gate', 'merge', 'report', 'done'];
+const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'gate', 'merge', 'report', 'done'];
 // Why a job waits for the user
 const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit'];
 // Rounds of code, loop and test: past WARN the card asks for a look and goes on; at STOP it waits for the user
@@ -134,7 +138,11 @@ ${requirementBlock(req)}`,
  *   push(ws, tip, { branch, pr }) → pr | null   pushes them (first time: opens the pull request and returns it)
  *   test(ws, req) → { pass, command, output, sha, missing: 'command' | 'sandbox' }
  *   changes(pr, sha, req) → { files, risky }   the pull request's change at sha against its base, risky by the merge gate
- *   merge(pr, sha, req) → { ok, url, error }   act.mergeChecked with this requirement's mergeOpen
+ *   refresh(req, job) → { head } | { sha } | { conflict: [files] }   brings origin's latest base into the flow's branch:
+ *                                   head, the pushed head, when it already holds it; else the merge commit it made
+ *                                   and pushed (sha), or the files that conflict (nothing is pushed then)
+ *   merge(pr, sha, req) → { ok, url, error } | { moved: true }   act.mergeChecked with this requirement's mergeOpen;
+ *                                   moved: the base is no longer in sha, nothing was merged
  */
 async function runFlow(req, deps, now = () => Date.now()) {
   const job = req.job;
@@ -205,7 +213,7 @@ async function runFlow(req, deps, now = () => Date.now()) {
           round().tests = { pass: t.pass === true, command: t.command, output: String(t.output || '').slice(-4000), sha: t.sha };
           const left = round().findings || [];
           if (t.pass === true && left.length === 0) {
-            set({ checks: { pass: true, sha: t.sha }, feedback: '', step: 'gate' });
+            set({ checks: { pass: true, sha: t.sha }, feedback: '', step: 'update' });
             break;
           }
           const feedback = [
@@ -213,6 +221,32 @@ async function runFlow(req, deps, now = () => Date.now()) {
             ...left.map((f, i) => `${i + 1}. [${f.severity}] ${f.path ? `${f.path}${f.line ? `:${f.line}` : ''} ` : ''}${f.title}\n${f.body}\nFix: ${f.fix || ''}`),
           ].join('\n\n');
           set({ checks: { pass: false, sha: t.sha }, feedback, step: 'code' });
+          break;
+        }
+        case 'update': {
+          // The latest base goes into the branch before the merge, and the tests run again on that head
+          const u = await deps.refresh(req, job);
+          if (u.conflict) {
+            set({ feedback: `The base branch ${req.base} moved, and merging it into this branch conflicts in: ${u.conflict.join(', ')}. Merge origin/${req.base} into this branch first, resolve the conflicts so the change still does what the requirement asks, and commit the merge.`, step: 'code' });
+            break;
+          }
+          // The branch is at another head than the one tested (the pull request's head was read before it caught up)
+          const stale = !u.sha && u.head && u.head !== job.checks?.sha;
+          if (u.sha || stale) {
+            if ((job.refreshes || 0) >= s.stop) return fail(`the base branch ${req.base} kept moving: merged into the branch ${s.stop} times`);
+          }
+          if (stale) {
+            set({ refreshes: (job.refreshes || 0) + 1, checks: null, step: 'test' });
+            break;
+          }
+          if (u.sha) {
+            // An approval of the gate stands for the head it was given on; the server's own merge of the base, with no
+            // code of the flow's in it, carries it to the new head
+            const carry = job.gate?.approved === true && job.gate.before === 'merge' && job.gate.sha === job.checks.sha;
+            set({ refreshes: (job.refreshes || 0) + 1, checks: null, gate: carry ? { ...job.gate, sha: u.sha } : job.gate, step: 'test' });
+            break;
+          }
+          set({ step: 'gate' });
           break;
         }
         case 'gate': {
@@ -229,6 +263,11 @@ async function runFlow(req, deps, now = () => Date.now()) {
         case 'merge': {
           const sha = job.checks.sha;
           const m = await deps.merge(job.pr, sha, req);
+          // The base moved after the update: that head was never tested with it, so it goes in first
+          if (m.moved) {
+            set({ step: 'update' });
+            break;
+          }
           if (!m.ok) return fail(m.error || 'the merge was refused');
           set({ merged: { url: m.url || null, sha }, step: 'report' });
           break;

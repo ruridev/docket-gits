@@ -93,8 +93,9 @@ The **Requirements** tab is docket-gits' second flow: a finished requirements do
    - **Code**: the `implement` skill does the tickets with tests, one commit each, in the flow's own branch. docket-gits pushes it and opens the pull request (yours).
    - **Review and fix**: the `self-review-loop` skill reviews the pull request against the requirement, fixes what it finds and pushes.
    - **Tests**: the repository's test command, run by docket-gits in the sandbox on the pushed head. Failing tests or findings that still ask for a change start the next round from the code step.
+   - **Update**: if the branch to merge into moved since, docket-gits merges its latest commit into the flow's branch, pushes that, and runs the tests again on it. A conflict goes back to the code step to resolve.
    - **Gate**: changes to CI settings, dependencies, migrations, sign-in or permission files and the flagged paths wait for you (on by default).
-   - **Merge** of exactly the head the tests passed on, then the **report**.
+   - **Merge** of exactly the head the tests passed on, with the latest base in it (if the base moved again, the update comes first), then the **report**.
 4. A job waits for you (**Waiting for you**, counted on the tab) when: the gate holds the change (**Approve and merge**), the code changes flagged files before they are pushed (**Approve and push**), a push of the review loop waits in **Approvals**, the repository has no test command or there is no sandbox for it (in safe mode; in [easy mode](#run-mode) the tests run without it), or it has gone 15 rounds (**Resume** gives it more). Past 5 rounds it goes on but asks you to take a look. **Start over** plans again on a new branch.
 
 Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged. Each step's skill can be changed under **Settings → Skills**. The flow merges only through `docket-act`'s rule; see [SECURITY.md](SECURITY.md#the-requirements-flow).

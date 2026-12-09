@@ -15,9 +15,12 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 }
 
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
-function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15 } = {}) {
+// refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
+// { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
+function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [] } = {}) {
   const log = [];
   const records = [];
+  const prompts = [];
   let heads = 0;
   let sha = null;
   const pr = { repo: req.repo, number: 12, url: 'https://github.com/alice/shop/pull/12', head: null, base: 'main' };
@@ -29,6 +32,7 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
     prWorktree: async (p) => ({ cwd: '/pr', headSha: sha, pr: p }),
     run: async (role, prompt, opts) => {
       log.push([role, opts.mode, opts.flow]);
+      prompts.push([role, prompt]);
       if (role === 'plan') return { ok: true, logName: 'plan-1', answer: { plan: 'Add /hello', tickets: [{ title: 'Route', body: 'Add it' }], open: [] } };
       if (role === 'code') return { ok: true, logName: `code-${heads}`, answer: { summary: 'done', prompt } };
       if (role === 'loop') return { ok: true, logName: 'loop', answer: { findings: findings.shift() || [] } };
@@ -50,9 +54,15 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
       return { pass, command: 'npm test', output: pass ? 'ok' : 'FAIL hello', sha };
     },
     changes: async () => ({ files: ['src/hello.js', ...risky], risky }),
-    merge: (p, s) => mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s, { hosting, mergeOpen: (t) => mergeOpen(req, t), record: (r) => records.push(r) }),
+    refresh: async () => {
+      const r = refreshes.shift() || {};
+      log.push(['refresh', r.sha || (r.conflict ? 'conflict' : null)]);
+      if (r.sha) sha = r.sha;
+      return r;
+    },
+    merge: (p, s) => (moved.shift() ? (log.push(['moved', s]), { moved: true }) : mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s, { hosting, mergeOpen: (t) => mergeOpen(req, t), record: (r) => records.push(r) })),
   };
-  return { deps, log, records };
+  return { deps, log, records, prompts };
 }
 
 test('requirements: the start gate pins exactly the text the user saw, and nothing changes it afterwards', () => {
@@ -95,7 +105,7 @@ test('runFlow: plan, code, push, review loop, tests, gate, merge and report, mer
   const w = world(req);
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'merge', 'report']);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report']);
   // Every AI run knows it is this flow's (so its docket-act target is the flow's own pull request)
   assert.ok(w.log.filter((l) => ['plan', 'code', 'loop', 'report'].includes(l[0])).every((l) => l[2] === req.id));
   assert.deepEqual(w.log.find((l) => l[0] === 'merge'), ['merge', 12, SHA('1')]);
@@ -194,4 +204,61 @@ test("mergeOpen: only this flow's own pull request, its checked head, after the 
   assert.equal(mergeOpen({ ...req, job: { ...req.job, gate: { sha: SHA('c'), risky: ['package.json'], approved: false } } }, t), false, 'risky, not approved');
   assert.equal(gateClear({ gate: { sha: SHA('c'), risky: ['package.json'], approved: true } }, SHA('c')), true);
   assert.equal(gateClear({ gate: { sha: SHA('b'), risky: [], approved: true } }, SHA('c')), false, 'approval of another head');
+});
+
+test('runFlow: a base that moved goes into the branch before the merge, and the tests run again on that head', async () => {
+  const req = pinnedReq();
+  const w = world(req, { refreshes: [{ sha: SHA('m') }] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'test', 'refresh', 'merge', 'report']);
+  assert.deepEqual(w.log.filter((l) => l[0] === 'test').map((l) => l[1]), [SHA('1'), SHA('m')]);
+  // Merged exactly the head that has the latest base in it and was tested
+  assert.deepEqual(w.log.find((l) => l[0] === 'merge'), ['merge', 12, SHA('m')]);
+  assert.equal(job.round, 1);
+});
+
+test('runFlow: tests that fail on the base merged in, or a conflict with it, go back to code', async () => {
+  const req = pinnedReq();
+  const w = world(req, { refreshes: [{ conflict: ['src/hello.js'] }, { sha: SHA('m') }], tests: [true, true, false, true] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.round, 3);
+  // Round 2 was told to merge the base and resolve the conflict; round 3 to fix the tests that failed on it
+  const code = w.prompts.filter((p) => p[0] === 'code').map((p) => p[1]);
+  assert.equal(code.length, 3);
+  assert.match(code[1], /conflicts in: src\/hello\.js[\s\S]*Merge origin\/main into this branch/);
+  assert.match(code[2], /The tests failed/);
+  assert.equal(job.rounds[2].tests.pass, true);
+  assert.equal(job.merged.sha, SHA('3'));
+});
+
+test('runFlow: a merge that finds the base moved since does not merge; the head goes through update again', async () => {
+  const req = pinnedReq();
+  const w = world(req, { moved: [true], refreshes: [{}, { sha: SHA('m') }] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]).slice(5), ['refresh', 'moved', 'refresh', 'test', 'refresh', 'merge', 'report']);
+  assert.equal(job.merged.sha, SHA('m'));
+});
+
+test("runFlow: the gate's approval carries over the server's own merge of the base, never over new code", async () => {
+  const req = pinnedReq();
+  const w = world(req, { risky: ['package.json'], moved: [true], refreshes: [{}, { sha: SHA('m') }] });
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.hold, 'gate');
+  req.job = decideHeld(job, 'approve');
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.gate.sha, SHA('m'));
+  assert.equal(job.merged.sha, SHA('m'));
+  // A conflict sends it back to code: the next gate starts over and holds again
+  const req2 = pinnedReq();
+  const w2 = world(req2, { risky: ['package.json'], moved: [true], refreshes: [{}, { conflict: ['package.json'] }] });
+  job = await runFlow(req2, w2.deps);
+  req2.job = decideHeld(job, 'approve');
+  job = await runFlow(req2, w2.deps);
+  assert.equal(job.hold, 'gate');
+  assert.equal(job.gate.approved, false);
+  assert.equal(job.round, 2);
 });

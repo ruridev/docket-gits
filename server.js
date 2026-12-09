@@ -11,7 +11,7 @@ const { startGateway } = require('./browser');
 const jail = require('./jail');
 const runmode = require('./runmode');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { prepareFlowBranch, removeFlowBranch, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
 const flow = require('./flow');
@@ -2000,6 +2000,15 @@ async function setupIn(ws, repo) {
   if (!setup.ok) throw new Error(`the setup command failed: ${String(setup.output || '').split('\n').pop()}`);
 }
 
+// Pushes the flow's commits to its branch: never forced, the first push makes a branch that isn't there, later ones go
+// on from where the flow left it (ws.startSha)
+async function pushFlow(ws, tip, branch, pr, repo) {
+  const remote = (await git(['-C', ws.clone, 'ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] || null;
+  if (pr ? remote !== ws.startSha : remote) throw new Error(`the branch ${branch} on the hosting is not where this flow left it`);
+  await git(['-C', ws.clone, 'push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`]);
+  recordAct({ run: 'flow', repo, number: pr?.number || null, action: 'push', mine: true, outcome: 'sent' });
+}
+
 // What the flow (flow.js runFlow) needs from the server, for one requirement
 function flowDeps(req) {
   const workdir = repoCwd(req.repo);
@@ -2037,11 +2046,7 @@ function flowDeps(req) {
       return { tip, ...changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', ws.startSha, tip]), config.riskyPaths) };
     },
     push: async (ws, tip, { branch, pr }) => {
-      const remote = (await git(['-C', ws.clone, 'ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] || null;
-      // Never forced: the first push makes a branch that isn't there, later ones go on from where it is
-      if (pr ? remote !== ws.startSha : remote) throw new Error(`the branch ${branch} on the hosting is not where this flow left it`);
-      await git(['-C', ws.clone, 'push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`]);
-      recordAct({ run: 'flow', repo: req.repo, number: pr?.number || null, action: 'push', mine: true, outcome: 'sent' });
+      await pushFlow(ws, tip, branch, pr, req.repo);
       if (pr) return null;
       const body = `${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
       const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.title, head: branch, base: req.base, body });
@@ -2061,7 +2066,18 @@ function flowDeps(req) {
       const ws = await prWorktree(pr);
       return changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', `refs/remotes/origin/${r.base}...${sha}`]), [...(Array.isArray(config.riskyPaths) ? config.riskyPaths : []), ...flow.MERGE_RISKY]);
     },
+    // The update step: origin's latest base into the flow's branch at its pushed head, pushed as a merge commit
+    refresh: async (r, job) => {
+      if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
+      const ws = await prepareFlowBranch(r, job.branch, job.pr, { workdir });
+      const made = await mergeBase(ws);
+      if (!made.sha) return { ...made, head: ws.startSha };
+      await pushFlow(ws, made.sha, job.branch, job.pr, r.repo);
+      return { sha: made.sha };
+    },
     merge: async (pr, sha, r) => {
+      // Only a head that holds origin's latest base was tested as it will be merged
+      if (!(await holdsBase(await ensureClone(r.repo, { workdir }), r.base, sha))) return { moved: true };
       const target = await actTarget(flowPr(r), { headSha: sha }, r.id);
       return act.mergeChecked(target, sha, { hosting: hostingNow(), mergeOpen, record: recordAct });
     },

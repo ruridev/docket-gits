@@ -425,3 +425,70 @@ test("prepareFlowBranch: the flow's own branch from the base, its commits kept u
   await removeFlowBranch(req, { home });
   assert.equal(fs.existsSync(next.cwd), false);
 });
+
+// A bare origin of alice/shop with main at one commit, for the requirements flow's git (DOCKET_CLONE_BASE)
+function flowOrigin(t) {
+  const tmp = tmpdir(t);
+  const seed = path.join(tmp, 'seed');
+  fs.mkdirSync(seed);
+  sh(seed, 'init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(seed, 'a.js'), '1\n');
+  sh(seed, 'add', '.');
+  sh(seed, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'base');
+  const origin = path.join(tmp, 'origins', 'alice', 'shop.git');
+  fs.mkdirSync(path.dirname(origin), { recursive: true });
+  sh(tmp, 'clone', '-q', '--bare', seed, origin);
+  process.env.DOCKET_CLONE_BASE = path.join(tmp, 'origins');
+  t.after(() => { delete process.env.DOCKET_CLONE_BASE; });
+  const workdir = path.join(tmp, 'work');
+  fs.mkdirSync(workdir);
+  // Someone else's clone, to move main on origin
+  const other = path.join(tmp, 'other');
+  sh(tmp, 'clone', '-q', origin, other);
+  const moveMain = (file, text) => {
+    sh(other, 'pull', '-q', 'origin', 'main');
+    fs.writeFileSync(path.join(other, file), text);
+    sh(other, 'add', '.');
+    sh(other, '-c', 'user.name=o', '-c', 'user.email=o@example.com', 'commit', '-q', '-m', `change ${file}`);
+    sh(other, 'push', '-q', 'origin', 'HEAD:main');
+    return sh(origin, 'rev-parse', 'main');
+  };
+  return { tmp, origin, workdir, home: path.join(tmp, 'home'), moveMain };
+}
+
+test("mergeBase: origin's latest base goes into the flow's branch as a merge commit; a conflict is undone and named", async (t) => {
+  const { prepareFlowBranch, mergeBase, holdsBase } = require('./workspace');
+  const { origin, workdir, home, moveMain } = flowOrigin(t);
+  const req = { id: 'r1', repo: 'alice/shop', base: 'main' };
+  const branch = 'docket/req-r1';
+  const pr = { number: null };
+  let ws = await prepareFlowBranch(req, branch, null, { workdir, home });
+  fs.writeFileSync(path.join(ws.cwd, 'b.js'), 'flow\n');
+  sh(ws.cwd, 'add', '.');
+  sh(ws.cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'ticket');
+  const head = sh(ws.cwd, 'rev-parse', 'HEAD');
+  sh(ws.clone, 'push', '-q', 'origin', `${head}:refs/heads/${branch}`);
+
+  // The base hasn't moved: nothing to do
+  ws = await prepareFlowBranch(req, branch, pr, { workdir, home });
+  assert.deepEqual(await mergeBase(ws), {});
+  assert.equal(await holdsBase(ws.clone, 'main', head), true);
+
+  // It moved: a merge commit of the pushed head and the new base, which then holds it
+  const main = moveMain('c.js', 'theirs\n');
+  assert.equal(await holdsBase(ws.clone, 'main', head), false);
+  ws = await prepareFlowBranch(req, branch, pr, { workdir, home });
+  const made = await mergeBase(ws);
+  assert.match(made.sha, /^[0-9a-f]{40}$/);
+  assert.deepEqual(sh(ws.clone, 'rev-list', '--parents', '-n', '1', made.sha).split(' ').slice(1), [head, main]);
+  assert.equal(await holdsBase(ws.clone, 'main', made.sha), true);
+  // Not pushed: the branch on origin is still where the flow left it
+  assert.equal(sh(origin, 'rev-parse', branch), head);
+
+  // A change to the same file conflicts: named, and the worktree is back at the head with no merge in progress
+  moveMain('b.js', 'theirs\n');
+  ws = await prepareFlowBranch(req, branch, pr, { workdir, home });
+  assert.deepEqual(await mergeBase(ws), { conflict: ['b.js'] });
+  assert.equal(sh(ws.cwd, 'rev-parse', 'HEAD'), head);
+  assert.equal(sh(ws.cwd, 'status', '--porcelain'), '');
+});

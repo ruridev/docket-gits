@@ -754,7 +754,7 @@ document.addEventListener('click', async (ev) => {
 
 let reqShown = '';
 const reqDrafts = {}; // Draft text being edited, by requirement id (kept across redraws)
-const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'gate', 'merge', 'report', 'done'];
+const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'gate', 'merge', 'report', 'done'];
 function requirementHtml(r) {
   const j = r.job;
   const src = r.source.kind === 'mcp' ? `MCP · ${esc(r.source.ref)}` : r.source.kind === 'file' ? `${tr('req.kind.file')} · ${esc(r.source.name)}` : tr('req.kind.paste');
