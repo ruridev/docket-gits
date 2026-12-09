@@ -21,7 +21,7 @@ test('appSkills: every skill has a kind; actions are fixed and kept from an AI c
   const list = skills.appSkills();
   const byKind = (k) => list.filter((s) => s.kind === k).map((s) => s.name);
   assert.deepEqual(byKind('action'), ['comment', 'line-comment', 'merge', 'push', 'read-pr', 'reply']);
-  assert.deepEqual(byKind('judgment'), ['fix-finding', 'implement', 'plan', 'report', 'review']);
+  assert.deepEqual(byKind('judgment'), ['check-requirement', 'fix-finding', 'implement', 'plan', 'report', 'review']);
   assert.deepEqual(byKind('composite'), ['address-comments', 'review-line-comments', 'review-summary-comment', 'self-review-loop']);
   for (const s of list) {
     const text = fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8');

@@ -8,8 +8,11 @@ const { mergeChecked } = require('./act');
 
 const SHA = (c) => c.repeat(40);
 
+// A requirement whose checks ran on its draft and found nothing to ask (as the server leaves it before the start gate)
+const checked = (req, questions = []) => ({ ...req, check: { status: 'done', hash: requirements.hashOf(req.draft), questions, passed: [] } });
+
 function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
-  const req = requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text });
+  const req = checked(requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text }));
   const r = requirements.pin(req, requirements.hashOf(text));
   return { ...r, job: newJob() };
 }
@@ -57,7 +60,7 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
 
 test('requirements: the start gate pins exactly the text the user saw, and nothing changes it afterwards', () => {
   const text = '# Export\nUsers can export their orders as CSV.';
-  const req = requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text, title: '' });
+  const req = checked(requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text, title: '' }));
   assert.equal(req.title, 'Export');
   assert.equal(req.pinned, null);
   // A hash of another text (the draft changed after it was shown) is refused
@@ -66,7 +69,7 @@ test('requirements: the start gate pins exactly the text the user saw, and nothi
   assert.deepEqual(pinned.pinned, { text, hash: requirements.hashOf(text), at: 1000 });
   // Pinned: the draft can't be edited, pinning again keeps the first text, and the flow's prompts use the pinned text
   assert.throws(() => requirements.editDraft(pinned, 'Users can delete orders.'), /pinned/);
-  const changedSource = { ...pinned, draft: 'Users can delete orders.' };
+  const changedSource = checked({ ...pinned, draft: 'Users can delete orders.' });
   assert.equal(requirements.pin(changedSource, requirements.hashOf('Users can delete orders.')).pinned.text, text);
   const { prompts } = require('./flow');
   const p = prompts.plan('/docket-gits:plan', changedSource);
@@ -79,7 +82,7 @@ test('requirements: an MCP requirement starts empty, takes the read body as its 
   const req = requirements.create({ kind: 'mcp', repo: 'alice/shop', base: 'main', name: 'docs', ref: 'PAGE-1' });
   assert.equal(req.draft, '');
   assert.throws(() => requirements.pin(req, requirements.hashOf('')), /no text/);
-  const reading = { ...req, reading: { status: 'running' }, draft: 'x' };
+  const reading = checked({ ...req, reading: { status: 'running' }, draft: 'x' });
   assert.throws(() => requirements.pin(reading, requirements.hashOf('x')), /still reading/);
   const read = requirements.fromReading(req, { title: 'Page one', body: 'Do the thing', extra: 'dropped' });
   assert.equal(read.draft, 'Do the thing');

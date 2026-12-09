@@ -55,7 +55,8 @@ const CONSENT_VERSION = 2;
 const needsConsent = () => (Number(config.consentVersion) || 0) < CONSENT_VERSION;
 // APIs that start claude. Rejected before consent
 const RUN_PATHS = ['/api/review', '/api/post', '/api/mine/run', '/api/mine/apply', '/api/mine/apply-comments', '/api/setup/suggest',
-  '/api/requirements', '/api/requirements/start', '/api/requirements/held', '/api/requirements/restart', '/api/requirements/read'];
+  '/api/requirements', '/api/requirements/start', '/api/requirements/held', '/api/requirements/restart', '/api/requirements/read',
+  '/api/requirements/draft', '/api/requirements/check', '/api/requirements/preset'];
 
 // Errors shown in the UI are returned as language-neutral codes and translated in the browser
 const E = (code, params) => ({ code, ...(params && { params }) });
@@ -2110,6 +2111,42 @@ function enqueueFlow(id) {
   pump();
 }
 
+// The requirement checks before the start gate (flowsettings.js flowViews): a section check right away, the content
+// checks by the check step, a question-and-answer run with no tools and no worktree (the draft is someone else's text).
+// A result counts only for the draft it read: editing the draft clears it and checks again
+const CHECK_TAG = 'docket-requirement-check';
+function checkRequirement(id) {
+  const req = requirementOf(id);
+  if (!req || req.pinned || !req.draft.trim() || req.reading?.status === 'running') return;
+  const views = flowsettings.viewsOf(config);
+  const hash = requirements.hashOf(req.draft);
+  const ask = views.filter((v) => v.how === 'content');
+  const done = (answer, log) => ({ status: 'done', hash, ...requirements.checkOutcome(req.draft, views, answer), error: null, log, at: Date.now() });
+  if (!ask.length) return putRequirement({ ...req, check: done({ results: [] }, null) });
+  const runId = newRunId();
+  putRequirement({ ...req, check: { status: 'running', hash, questions: [], passed: [], error: null, log: null, runId, at: Date.now() } });
+  enqueue({ key: `req:${id}`, run: async () => {
+    if (requirementOf(id)?.check?.runId !== runId) return;
+    const name = logName(`req-${id}`, 'check');
+    const ai = flowsettings.methodFor(config, 'check', req.repo);
+    const head = skills.roleHead({ ...config, agent: ai?.agent || config.agent }, 'check');
+    const res = await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, ai });
+    const now = requirementOf(id);
+    if (!now || now.pinned || now.check?.runId !== runId) return;
+    const fail = (error) => putRequirement({ ...now, check: { ...now.check, status: 'failed', error: String(error).slice(0, 500), log: name, runId: null } });
+    if (!res.ok) return fail(typeof res.error === 'string' ? res.error : res.error?.params?.message || res.error?.code || 'the check step failed');
+    const answer = extractTagJson(res.result, CHECK_TAG);
+    const broken = skills.checkAnswer(skills.ROLES.check.output, answer);
+    if (broken) return fail(`the check step's answer: ${broken}`);
+    try {
+      putRequirement({ ...now, check: done(answer, name) });
+    } catch (e) {
+      fail(e.message);
+    }
+  } });
+  pump();
+}
+
 // The requirement-source MCP of the workspace (flowMcp: { name, server, tools }): its reading step runs only that MCP
 // server, only the tools named (read tools), and nothing else: no Bash, no files, no docket-act. The text it brings
 // back is untrusted, and becomes the draft the user checks at the start gate
@@ -2159,6 +2196,7 @@ End the answer with this block:
     if (!now || now.pinned) return;
     if (!res.ok) return putRequirement({ ...now, reading: { status: 'failed', error: typeof res.error === 'string' ? res.error.slice(0, 500) : res.error?.code || 'the MCP step failed' } });
     putRequirement({ ...requirements.fromReading(now, extractTagJson(res.result, MCP_READ_TAG)), readLog: name });
+    checkRequirement(id);
   } });
   pump();
 }
@@ -2286,18 +2324,39 @@ async function handleRequirements(req, res, url, body) {
     }
     putRequirement(made);
     if (made.source.kind === 'mcp') readByMcp(made.id);
+    else checkRequirement(made.id);
+    return send(res, 200, { id: made.id });
+  }
+  // The preset's machine rules as a requirement for the repository, to check and start like any other
+  if (url.pathname === '/api/requirements/preset') {
+    const repo = String(body.repo || '');
+    const preset = flowsettings.presetFor(config, repo);
+    if (!preset || !config.repos?.[repo]) return fail(400, 'requirementInvalid', 'the repository has no preset');
+    let made;
+    try {
+      made = requirements.create({ kind: 'paste', repo, base: body.base, title: `${preset.name}: ${repo}`, text: flowsettings.presetRequirement(preset, repo) });
+    } catch (e) {
+      return fail(400, 'requirementInvalid', e.message);
+    }
+    putRequirement(made);
+    checkRequirement(made.id);
     return send(res, 200, { id: made.id });
   }
   const r = requirementOf(String(body.id || ''));
   if (!r) return fail(404, 'requirementGone');
   try {
-    if (url.pathname === '/api/requirements/draft') putRequirement(requirements.editDraft(r, body.text));
-    else if (url.pathname === '/api/requirements/read') {
+    if (url.pathname === '/api/requirements/draft') {
+      putRequirement(requirements.editDraft(r, body.text));
+      checkRequirement(r.id);
+    } else if (url.pathname === '/api/requirements/check') {
+      if (r.pinned || r.check?.status === 'running' || r.reading?.status === 'running') return fail(409, 'requirementState');
+      checkRequirement(r.id);
+    } else if (url.pathname === '/api/requirements/read') {
       if (r.pinned || r.source.kind !== 'mcp' || r.reading?.status === 'running') return fail(409, 'requirementState');
       readByMcp(r.id);
     } else if (url.pathname === '/api/requirements/start') {
       if (r.job) return fail(409, 'requirementState');
-      putRequirement({ ...requirements.pin(r, String(body.seen || '')), job: flow.newJob(null) });
+      putRequirement({ ...requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }), job: flow.newJob(null) });
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/held') {
       putRequirement({ ...r, job: flow.decideHeld(r.job, body.action) });
@@ -2316,7 +2375,7 @@ async function handleRequirements(req, res, url, body) {
       saveRequirements();
     } else return send(res, 404, { error: 'not found' });
   } catch (e) {
-    return fail(e.code === 'state' || e.code === 'pinned' ? 409 : 400, 'requirementInvalid', e.message);
+    return fail(['state', 'pinned', 'unchecked'].includes(e.code) ? 409 : 400, 'requirementInvalid', e.message);
   }
   return send(res, 200, { ok: true });
 }
@@ -2831,6 +2890,7 @@ function startWorkspace() {
       enqueueFlow(r.id);
     }
     if (r.reading?.status === 'running') readByMcp(r.id);
+    if (r.check?.status === 'running' && !r.pinned) checkRequirement(r.id);
   }
 }
 
