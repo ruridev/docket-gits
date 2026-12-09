@@ -750,6 +750,14 @@ test("sanitizeConfig: the Git hosting is GitHub or git only; a repository's remo
   for (const bad of ['ext::sh -c touch% /tmp/x', '--upload-pack=touch /tmp/x', 'fd::3', 'relative/r.git', 'https://a b', 'https://x\ny', '']) assert.equal(remote(bad), undefined, bad);
 });
 
+test("sanitizeConfig: a repository's merge target, merge method and commit rules keep only what can be used", () => {
+  const repo = (m) => sanitizeConfig({ repos: { 'o/r': m } }).repos['o/r'];
+  assert.deepEqual(repo({ base: ' develop ', mergeMethod: 'squash', commitPattern: '^feat: ', commitPrefix: 'feat: ', branchPattern: 'feature/{id}' }),
+    { base: 'develop', mergeMethod: 'squash', commitPattern: '^feat: ', commitPrefix: 'feat: ', branchPattern: 'feature/{id}' });
+  assert.deepEqual(repo({ base: '-x', mergeMethod: 'octopus', commitPattern: '(', commitPrefix: 'a\nb', branchPattern: 'feature/x' }), {});
+  assert.deepEqual(repo({ base: '', mergeMethod: '', commitPattern: '', commitPrefix: '', branchPattern: '' }), { base: '', mergeMethod: '', commitPattern: '', commitPrefix: '', branchPattern: '' });
+});
+
 test('readTail: reads only the tail and drops the cut-off first line', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-tail-')), 'a.out');
   fs.writeFileSync(file, 'line1\nline2\nline3\n');

@@ -31,6 +31,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { changedFiles, RISKY_PATHS } = require('./publish');
+const { subjectsOff } = require('./commitrules');
 
 const SOCKET_DIR = path.join(os.tmpdir(), `docket-gits-${process.getuid?.() ?? 'user'}`);
 // Windows: Node can't listen on a Unix socket file there, only on a named pipe (\\.\pipe\...), which has no folder or file mode
@@ -86,12 +87,20 @@ const filePath = (p) => {
 };
 
 // The commits a run made on its branch, ready to push: on top of the head it started at, nothing rewritten
+// The commits from..to, oldest first: [{ sha, subject, merge }] (merge: it has more than one parent)
+async function commitsOf(git, clone, from, to) {
+  return (await git(['-C', clone, 'log', '--reverse', '--format=%H%x1f%P%x1f%s', `${from}..${to}`])).split('\n').filter(Boolean)
+    .map((l) => { const [sha, parents, subject] = l.split('\x1f'); return { sha, subject, merge: parents.trim().split(' ').length > 1 }; });
+}
+
 async function preparePush(target, git, riskyPaths = RISKY_PATHS) {
   const tip = (await git(['-C', target.clone, 'rev-parse', '--verify', `refs/heads/${target.local}`])).trim();
   if (tip === target.headSha) refuse('there are no new commits on this branch');
   await git(['-C', target.clone, 'merge-base', '--is-ancestor', target.headSha, tip]).catch(() => refuse('the commits do not build on the pull request head: nothing may be rewritten or dropped'));
-  const commits = (await git(['-C', target.clone, 'log', '--reverse', '--format=%H%x1f%s', `${target.headSha}..${tip}`])).split('\n').filter(Boolean)
-    .map((l) => { const [sha, subject] = l.split('\x1f'); return { sha, subject }; });
+  const commits = await commitsOf(git, target.clone, target.headSha, tip);
+  // The requirements flow's own branch keeps its repository's commit rule (commitrules.js)
+  const off = subjectsOff(target.commitPattern, commits);
+  if (off.length) refuse(`these commits' subjects don't match the repository's commit rule ${target.commitPattern}: ${off.map((c) => `${c.sha.slice(0, 12)} ${c.subject}`).join('; ')}. Reword them before pushing`);
   const { files, risky } = changedFiles(await git(['-C', target.clone, 'diff', '--raw', '--no-renames', target.headSha, tip]), riskyPaths);
   return { tip, base: target.headSha, commits, files, risky };
 }
@@ -328,4 +337,4 @@ function writeShim(dir) {
   return dir;
 }
 
-module.exports = { SOCKET_DIR, PIPE_PREFIX, socketPath, READS, WRITES, WORDS, ACTIONS, ISSUE_ACTIONS, MAX_BODY, decide, decideIssue, issueChecked, mergeChecked, offTarget, preparePush, sendPush, sendItem, holdRef, handle, openRun, writeShim };
+module.exports = { commitsOf, SOCKET_DIR, PIPE_PREFIX, socketPath, READS, WRITES, WORDS, ACTIONS, ISSUE_ACTIONS, MAX_BODY, decide, decideIssue, issueChecked, mergeChecked, offTarget, preparePush, sendPush, sendItem, holdRef, handle, openRun, writeShim };

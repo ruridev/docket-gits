@@ -495,8 +495,10 @@ test("mergeBase: origin's latest base goes into the flow's branch as a merge com
   const main = moveMain('c.js', 'theirs\n');
   assert.equal(await holdsBase(ws.clone, 'main', head), false);
   ws = await prepareFlowBranch(req, branch, pr, { workdir, home });
-  const made = await mergeBase(ws);
+  // With the message the server writes (the repository's commit prefix first, commitrules.js)
+  const made = await mergeBase(ws, { message: 'chore: Merge main into docket/req-r1' });
   assert.match(made.sha, /^[0-9a-f]{40}$/);
+  assert.equal(sh(ws.clone, 'log', '-1', '--format=%s', made.sha), 'chore: Merge main into docket/req-r1');
   assert.deepEqual(sh(ws.clone, 'rev-list', '--parents', '-n', '1', made.sha).split(' ').slice(1), [head, main]);
   assert.equal(await holdsBase(ws.clone, 'main', made.sha), true);
   // Not pushed: the branch on origin is still where the flow left it

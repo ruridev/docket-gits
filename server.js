@@ -11,13 +11,15 @@ const { startGateway } = require('./browser');
 const jail = require('./jail');
 const runmode = require('./runmode');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
 const flow = require('./flow');
 const flowsettings = require('./flowsettings');
 const { sampleViews } = require('./flowtexts');
 const { tokenSource, github, gitOnly } = require('./hosting');
+const merging = require('./merging');
+const commitrules = require('./commitrules');
 const act = require('./act');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
@@ -1083,7 +1085,7 @@ async function ghIn(args, input) {
 // The workspace's Git hosting (hosting.js): GitHub, or git only. Its account: the board's viewer, else the login the
 // settings name
 const gitOnlyNow = () => config.hosting === 'git';
-const hostingNow = () => (gitOnlyNow() ? gitOnly({ git, login: () => config.ghUser || '' }) : github({ gh: ghIn, login: () => state.viewer?.login || config.ghUser || '' }));
+const hostingNow = () => (gitOnlyNow() ? gitOnly({ git, login: () => config.ghUser || '' }) : github({ gh: ghIn, git, login: () => state.viewer?.login || config.ghUser || '' }));
 
 // Writes to the user's own pull requests: sent right away only when the settings say so, and at most this many a run
 // What docket-act's rules read of a workspace's settings. The run mode (runmode.js) is not among them: its defense
@@ -1125,6 +1127,15 @@ const mergeOpen = (target) => flow.mergeOpen(W().requirements.find((r) => r.id =
 const flowOf = (flowId, pr) => (flowId ? W().requirements.find((r) => r.id === flowId && r.job && flow.partsOf(r).some((p) => p.job?.pr && p.job.pr.number === pr.number
   && (pr.number != null || p.job.pr.head === pr.head) && p.repo.toLowerCase() === pr.repo.toLowerCase())) || null : null);
 
+// What the flow's own target carries of its repository's settings: how it merges (merging.js: the method, the title
+// of the commit the server or the hosting writes, and who writes it) and the commit rule its pushes keep (commitrules.js)
+async function flowRules(req, pr) {
+  const rules = commitrules.rulesOf(repoOf(pr.repo));
+  const method = merging.methodOf(repoOf(pr.repo).mergeMethod);
+  const title = commitrules.mergeTitle(rules, { method, title: req.title, branch: pr.head, base: pr.base, number: pr.number });
+  return { merge: { method, title, who: await commitIdentity() }, ...(rules.pattern && { commitPattern: rules.pattern }) };
+}
+
 // The pinned target of a run on pr in its worktree ws. Mine: the pull request's author is the workspace's own account.
 // flowId: the run is a step of that requirement's flow (its target is the flow's own pull request)
 async function actTarget(pr, ws, flowId = null) {
@@ -1134,7 +1145,7 @@ async function actTarget(pr, ws, flowId = null) {
   // Git only has no authors to compare: the flow's own branch, which the server made for the user, is the user's
   const mine = gitOnlyNow() ? Boolean(own) : Boolean(account && author && account.toLowerCase() === author.toLowerCase());
   return { repo: pr.repo, number: pr.number, url: pr.url, branch: pr.head || null, base: pr.base || null, headSha: ws.headSha, clone: ws.clone, local: ws.branch,
-    author, mine, ...(own && { flow: own.id }) };
+    author, mine, ...(own && { flow: own.id, ...(await flowRules(own, pr)) }) };
 }
 
 // Opens the docket-act socket of a run on a pull request's worktree; null for runs with no worktree (a post's text).
@@ -1399,6 +1410,22 @@ function sanitizeConfig(body) {
       const r = remoteAddress(remote);
       return [k, r ? { ...rest, remote: r } : rest];
     }));
+  }
+  // A repository's merge target the user confirmed (the requirements flow's default base), its merge method and its
+  // commit rules (merging.js, commitrules.js): a field that can't be kept is dropped
+  if ('repos' in out) {
+    for (const v of Object.values(out.repos)) {
+      if (!v || typeof v !== 'object') continue;
+      if ('base' in v && !(typeof v.base === 'string' && (v.base.trim() === '' || requirements.BRANCH.test(v.base.trim())))) delete v.base;
+      else if ('base' in v) v.base = v.base.trim();
+      if ('mergeMethod' in v && !(v.mergeMethod === '' || merging.METHODS.includes(v.mergeMethod))) delete v.mergeMethod;
+      for (const k of Object.keys(commitrules.clean)) {
+        if (!(k in v)) continue;
+        const kept = commitrules.clean[k](v[k]);
+        if (kept === undefined) delete v[k];
+        else v[k] = kept;
+      }
+    }
   }
   if ('hosting' in out && !['github', 'git'].includes(out.hosting)) delete out.hosting;
   if ('flowMergeMode' in out && !flow.MERGE_MODES.includes(out.flowMergeMode)) delete out.flowMergeMode;
@@ -2175,6 +2202,7 @@ function flowDeps(whole, index = 0) {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+      commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
       show: Boolean(layers.stepRef(config, 'show', req.repo)),
       head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr, req.repo) }),
@@ -2198,9 +2226,9 @@ function flowDeps(whole, index = 0) {
     },
     newCommits: async (ws) => {
       const tip = (await git(['-C', ws.clone, 'rev-parse', '--verify', `refs/heads/${ws.branch}`])).trim();
-      if (tip === ws.startSha) return { tip: null, files: [], risky: [] };
+      if (tip === ws.startSha) return { tip: null, files: [], risky: [], commits: [] };
       await git(['-C', ws.clone, 'merge-base', '--is-ancestor', ws.startSha, tip]).catch(() => { throw new Error('the commits do not build on the branch: nothing may be rewritten'); });
-      return { tip, ...changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', ws.startSha, tip]), config.riskyPaths) };
+      return { tip, commits: await act.commitsOf(git, ws.clone, ws.startSha, tip), ...changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', ws.startSha, tip]), config.riskyPaths) };
     },
     push: async (ws, tip, { branch, pr }) => {
       await pushFlow(ws, tip, branch, pr, req.repo);
@@ -2230,7 +2258,7 @@ function flowDeps(whole, index = 0) {
     refresh: async (r, job) => {
       if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
       const ws = await prepareFlowBranch(r, job.branch, job.pr, { workdir });
-      const made = await mergeBase(ws);
+      const made = await mergeBase(ws, { message: commitrules.serverMessage(commitrules.rulesOf(repoOf(r.repo)), `Merge ${r.base} into ${job.branch}`) });
       if (!made.sha) return { ...made, head: ws.startSha };
       await pushFlow(ws, made.sha, job.branch, job.pr, r.repo);
       return { sha: made.sha };

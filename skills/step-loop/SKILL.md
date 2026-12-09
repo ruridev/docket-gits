@@ -12,9 +12,9 @@ metadata:
 
 Input (flow-pull-request): $ARGUMENTS
 
-It holds the most rounds, then the requirement, the repository's rules and the pull request (or branch) the run works on.
+It holds the most rounds, then the requirement, the repository's rules, its commit rules (a pattern every commit subject must match, when it has one) and the pull request (or branch) the run works on.
 
-1. Follow `${CLAUDE_SKILL_DIR}/../self-review-loop/SKILL.md` with that many rounds, reviewing against the requirement.
+1. Follow `${CLAUDE_SKILL_DIR}/../self-review-loop/SKILL.md` with that many rounds, reviewing against the requirement. Its fix commits keep the commit rules: docket-act refuses a push with a subject that doesn't match.
 
 ## Output (findings)
 

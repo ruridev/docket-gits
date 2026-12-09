@@ -6,7 +6,8 @@
 //   code    the code step carries out the tickets, with tests, in the flow's own branch (a worktree the server
 //           keeps); from the second round on it fixes what the last round found first
 //   push    the server pushes the new commits: the first time it opens the pull request (the workspace's account is
-//           its author, so it is the user's own). A change to risky paths waits for the user before it is pushed
+//           its author, so it is the user's own). A change to risky paths waits for the user before it is pushed;
+//           commits whose subject breaks the repository's commit rule (commitrules.js) go back to code to be reworded
 //   loop    the loop step (the self-review-loop module) on the pull request: review against the requirement, fix one
 //           commit at a time, push through docket-act (this pull request is the flow's target, so writes go out within the
 //           settings' limit; a risky push waits in the pending list)
@@ -22,7 +23,8 @@
 //           files and the workspace's risky paths stop the merge until the user approves this head
 //   merge   docket-act's merge rule (act.mergeChecked): only this flow's own pull request, only the head the checks
 //           and the gate passed (mergeOpen below), and only while that head still holds the latest base (else back
-//           to update). Others' pull requests are never merged
+//           to update), by the repository's merge method, which never merges other files than that head's (merging.js).
+//           Others' pull requests are never merged
 //   report  the report step writes what was done for the user: a question-and-answer step (no tool but reading its skills' files), from what
 //           the flow kept (like the requirement checks before the start gate)
 // The user can have the flow wait after a step (settings flowHuman: plan, code before it is pushed, loop, test (with
@@ -49,10 +51,13 @@
 //     gate: null | { sha, risky: [files], approved, off, before: 'push' | 'merge' }, allowRisky: the user let risky
 //     files be pushed, roundBase: the round the user resumed a job at the limit from,
 //     refreshes: how often the update step found the head behind (the base merged in, or tested again),
+//     keepCommits: the next code round keeps the commits not pushed yet (sent back to be reworded),
 //     hold: null | one of HOLDS, after: the step a 'human' hold waits after, merged: null | { url, sha },
 //     evidence: null | { sha, items: [{ title, how, result, files }] } what the show step showed, on that head,
 //     report: null | { title, body }, logs: [names],
 //     error, startedAt, endedAt }
+
+const commitrules = require('./commitrules');
 
 const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report', 'done'];
 const MERGE_MODES = ['together', 'each'];
@@ -77,8 +82,9 @@ function newJob(prev = null, now = Date.now()) {
     feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, evidence: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
 }
 
-// The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed
-const branchOf = (req, attempt = 1) => `docket/req-${req.id}${attempt > 1 ? `-${attempt}` : ''}`;
+// The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed.
+// pattern: the repository's (commitrules.js branchPattern)
+const branchOf = (req, attempt = 1, pattern = '') => commitrules.branchName(pattern, req, attempt);
 
 // Whether the gate let exactly this head through: it ran on it, and found nothing risky, was turned off, or the user approved
 const gateClear = (job, sha) => Boolean(job?.gate && job.gate.sha === sha && (job.gate.off === true || job.gate.risky.length === 0 || job.gate.approved === true));
@@ -175,9 +181,9 @@ ${req.span.slice(0, req.part).map((p) => `
 ${p.plan || '(no plan yet)'}`).join('\n') || '\n(this is the first part)'}
 ` : ''}
 ${requirementBlock(req)}${rulesBlock(rules)}`,
-  code: (head, req, job, rules = '') => `${head} the tickets below, for the requirement below
+  code: (head, req, job, rules = '', commit = null) => `${head} the tickets below, for the requirement below
 
-${requirementBlock(req)}${rulesBlock(rules)}
+${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
 
 ## The plan (from the plan step)
 ${job.plan}
@@ -187,11 +193,11 @@ ${ticketsText(job)}
 ${job.feedback ? `\n## Fix this first (found in round ${job.round - 1})\n${job.feedback}\n` : ''}
 ## How this run works
 - The current directory is the flow's own branch of ${req.repo}. Commit there; docket-gits pushes the commits, runs the tests and merges.`,
-  loop: (head, req, rules = '', rounds = LOOP_ROUNDS) => `${head} ${rounds}
+  loop: (head, req, rules = '', rounds = LOOP_ROUNDS, commit = null) => `${head} ${rounds}
 
 Review the change against the requirement below: does it do what the requirement asks, with tests that show it, and nothing it doesn't ask for?${rules ? ' Does it keep the repository\'s rules?' : ''}
 
-${requirementBlock(req)}${rulesBlock(rules)}
+${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
 
 ## How this run works
 - ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read. There are no comments to read or write.` : 'This pull request was opened by docket-gits\' requirements flow for the user.'} Push your fix commits with docket-act; don't merge: docket-gits merges it once its own checks pass.`,
@@ -239,6 +245,7 @@ ${requirementBlock(req)}`,
  * deps (server.js gives them; tests give fakes):
  *   save()                          keeps the requirement
  *   settings() → { gate: bool, human: { step: true }, warn, stop, loopRounds, rules: the repository's preset text,
+ *                  commit: the repository's commit rules (commitrules.js rulesOf),
  *                  show: whether the show step runs (the user picked a skill for it),
  *                  head(step, pr) → the run's first line (the step's skill call) }
  *   ownWorktree(req, branch, pr) → ws    the flow's branch in a worktree the server keeps: from origin's base the first
@@ -248,7 +255,8 @@ ${requirementBlock(req)}`,
  *                                   an AI run with the step's skill; answer: its tag's JSON, checked against the
  *                                   step's output. ask: no tool but reading skills, no worktree (ws null); show: reads, may test,
  *                                   docket-act only reads
- *   newCommits(ws) → { tip, files, risky }   commits past ws.startSha (tip null: none) and their risky paths
+ *   newCommits(ws) → { tip, files, risky, commits }   commits past ws.startSha (tip null: none), their risky paths and
+ *                                   [{ sha, subject, merge }]
  *   push(ws, tip, { branch, pr }) → pr | null   pushes them (first time: opens the pull request and returns it)
  *   test(ws, req) → { pass, command, output, sha, missing: 'command' | 'sandbox' }
  *   changes(pr, sha, req) → { files, risky }   the pull request's change at sha against its base, risky by the merge gate
@@ -264,6 +272,7 @@ ${requirementBlock(req)}`,
 async function runFlow(req, deps, now = () => Date.now(), { until = null } = {}) {
   const job = req.job;
   const s = { gate: true, human: {}, warn: WARN_ROUNDS, stop: STOP_ROUNDS, loopRounds: LOOP_ROUNDS, rules: '', show: false, ...deps.settings() };
+  s.commit = { ...commitrules.rulesOf({}), ...(s.commit || {}) };
   const set = (patch) => {
     Object.assign(job, patch);
     deps.save();
@@ -271,7 +280,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
   const hold = (reason, patch = {}) => (set({ state: 'held', hold: reason, endedAt: now(), ...patch }), job);
   const fail = (error) => (set({ state: 'failed', error: String(error || 'failed').slice(0, 500), endedAt: now() }), job);
   if (!req.pinned?.text) return fail('the requirement is not pinned');
-  set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt) });
+  set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt, s.commit.branch) });
   const run = async (role, prompt, opts) => {
     const res = await deps.run(role, prompt, { flow: req.id, ...opts });
     if (res.logName) set({ logs: [...job.logs, res.logName] });
@@ -308,8 +317,10 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const counted = job.round - (job.roundBase || 0);
           if (counted >= s.stop) return hold('limit');
           set({ round: job.round + 1, warn: job.warn || counted + 1 > s.warn, checks: null, gate: null, rounds: [...job.rounds, { round: job.round + 1, code: null, findings: null, tests: null }] });
-          const ws = await deps.ownWorktree(req, job.branch, job.pr);
-          const res = await run('code', prompts.code(s.head('code'), req, job, s.rules), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
+          // Commits sent back to be reworded are still in the worktree, not pushed
+          const ws = await deps.ownWorktree(req, job.branch, job.pr, { keep: job.keepCommits === true });
+          if (job.keepCommits) set({ keepCommits: false });
+          const res = await run('code', prompts.code(s.head('code'), req, job, s.rules, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
           if (!res.ok) return fail(res.error || 'the code step failed');
           round().code = String(res.answer.summary || '');
           if (next('code', 'push')) return job;
@@ -323,6 +334,13 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             set({ step: 'loop' });
             break;
           }
+          const off = commitrules.subjectsOff(s.commit.pattern, made.commits || []);
+          if (off.length) {
+            set({ keepCommits: true, step: 'code', feedback: `These commits are not pushed: their subjects don't match the repository's commit rule \`${s.commit.pattern}\`:
+${off.map((c) => `- ${c.sha.slice(0, 12)} ${c.subject}`).join('\n')}
+Reword them (for example with git commit --amend, or git reset --soft and commit again) so every subject matches, keeping them on top of ${String(ws.startSha).slice(0, 12)}: what is pushed already can't change.` });
+            break;
+          }
           if (made.risky.length && s.gate && !job.allowRisky) return hold('risky_push', { gate: { sha: made.tip, risky: made.risky, approved: false, off: false, before: 'push' } });
           const pr = await deps.push(ws, made.tip, { branch: job.branch, pr: job.pr });
           set({ pr: job.pr || pr, step: 'loop' });
@@ -330,7 +348,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
         }
         case 'loop': {
           const ws = await deps.prWorktree(job.pr);
-          const res = await run('loop', prompts.loop(s.head('loop', job.pr), req, s.rules, s.loopRounds), { ws, pr: job.pr, mode: 'code', tag: 'docket-findings' });
+          const res = await run('loop', prompts.loop(s.head('loop', job.pr), req, s.rules, s.loopRounds, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-findings' });
           if (!res.ok) return fail(res.error || 'the review loop failed');
           round().findings = (res.answer.findings || []).filter((f) => ['must', 'want'].includes(f.severity)).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix }));
           // A push the loop made that waits in the pending list (risky paths): the user decides, then resumes
