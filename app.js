@@ -1542,9 +1542,8 @@ async function openSettings() {
           <div data-opencode ${cfg.agent === 'opencode' ? '' : 'hidden'}>
             <p class="muted">${tr('s.opencode.help')}</p>
             <div class="form-row"><label>${tr('s.opencodeBin')}</label><input data-cfg="opencodeBin" spellcheck="false" placeholder="opencode" value="${esc(cfg.opencodeBin || '')}"></div>
-            <div class="form-row"><label>${tr('s.hermesBaseUrl')}</label><input data-cfg="opencodeBaseUrl" spellcheck="false" placeholder="http://127.0.0.1:8080" value="${esc(cfg.opencodeBaseUrl || '')}"></div>
-            <div class="form-row"><label>${tr('s.hermesModel')}</label><span class="hermes-model"><input data-cfg="opencodeModel" list="opencode-models" spellcheck="false" value="${esc(cfg.opencodeModel || '')}"><datalist id="opencode-models"></datalist><button data-models="opencode">${tr('s.hermesModels')}</button></span></div>
-            <p class="muted" data-models-status="opencode"></p>
+            <div data-oc-info><p class="muted">${tr('s.oc.reading')}</p></div>
+            <div data-oc-override>${ocOverride()}</div>
             <div class="form-row"><label>${tr('s.opencodeRuns')}</label><input data-cfg="opencodeRuns" spellcheck="false" value="${esc(cfg.opencodeRuns || '')}"></div>
             <p class="muted">${tr('s.opencodeRuns.help')}</p>
           </div>
@@ -1667,9 +1666,40 @@ async function openSettings() {
         </div>
       </div>
       <div class="dlg-foot"><button data-export>${tr('cfg.export')}</button><button data-import-pick>${tr('cfg.import')}</button><input type="file" accept=".json,application/json" data-import hidden><span style="flex:1"></span><button class="primary" data-save>${tr('save')}</button></div>`;
-    dlg.querySelector(`[data-pane-body="${pane}"]`).classList.add('on');
+    dlg.querySelector(`[data-pane-body="${pane}"]`).classList.add('on');  ocInfo();
   };
 
+  // The user's own OpenCode as a run would use it (GET /api/opencode): where it is, its version, model and the hosts
+  // runs connect to. Asked again when the AI or OpenCode's path changes
+  function ocOverride() {
+    if (cfg.opencodeBaseUrl && cfg.opencodeModel) return `<p class="muted">${esc(tr('s.oc.override', { base: cfg.opencodeBaseUrl, model: cfg.opencodeModel }))} <button data-oc-clear>${tr('s.oc.clear')}</button></p>`;
+    return cfg.opencodeMoved === 'dropped' ? `<p class="muted">${esc(tr('s.oc.dropped'))}</p>` : '';
+  }
+  async function ocInfo() {
+    const box = dlg.querySelector('[data-oc-info]');
+    if (!box || (cfg.agent || 'claude') !== 'opencode') return;
+    box.innerHTML = `<p class="muted">${tr('s.oc.reading')}</p>`;
+    let d;
+    try {
+      d = await api(`/api/opencode?${new URLSearchParams({ bin: cfg.opencodeBin || '' })}`);
+    } catch (err) {
+      box.innerHTML = `<p class="oc-warn">${esc(err.message)}</p>`;
+      return;
+    }
+    const lines = [];
+    const line = (text, cls = 'muted') => lines.push(`<p class="${cls}">${esc(text)}</p>`);
+    if (!d.found) line(tr('s.oc.notFound', { bin: cfg.opencodeBin || 'opencode' }), 'oc-warn');
+    else {
+      line(tr('s.oc.found', { bin: d.bin, version: d.version || '?' }));
+      if (!d.verified) line(tr('s.oc.unverified', { checked: d.checked.join(', ') }), 'oc-warn');
+    }
+    line(d.files.length ? tr('s.oc.files', { files: d.files.join(', ') }) : tr('s.oc.noFiles'));
+    if (d.errors.length) line(tr('s.oc.errors', { files: d.errors.join(', ') }), 'oc-warn');
+    if (d.model) line(tr(d.override ? 's.oc.modelOverride' : 's.oc.model', { model: d.model }));
+    if (d.problem) line(d.problem, 'oc-warn');
+    else line(tr('s.oc.net', { list: [...d.local.map((port) => tr('s.oc.thisPc', { port })), ...d.remote].join(', ') || '—' }));
+    box.innerHTML = lines.join('');
+  }
   dlg.oninput = (ev) => {
     const t = ev.target;
     if (FlowSettings.input(t, cfg, redrawFlow)) redrawFlow();
@@ -1678,6 +1708,8 @@ async function openSettings() {
     if (t.matches('[data-agent-pick]')) {
       dlg.querySelector('[data-hermes]').hidden = t.value !== 'hermes';
       dlg.querySelector('[data-opencode]').hidden = t.value !== 'opencode';
+      cfg.agent = t.value;
+      ocInfo();
     }
     if (t.matches('[data-run-mode]')) dlg.querySelector('[data-easy-warn]').hidden = t.value !== 'easy';
     if (t.matches('[data-easy-ok]')) easyOk = t.checked;
@@ -1752,6 +1784,7 @@ async function openSettings() {
   };
   // Refetch skill candidates when the working directory changes
   dlg.onchange = async (ev) => {
+    if (ev.target.matches('[data-cfg="opencodeBin"]')) ocInfo();
     // A renamed lane shows its new name in the lists of where cards go
     if (ev.target.matches('input[data-lane-v]')) return redrawLanes();
     // Only loads another PC's settings into the inputs; "Save" applies them (the server also filters with sanitizeConfig)
@@ -1846,10 +1879,15 @@ async function openSettings() {
       await api('/api/auth/logout', { method: 'POST' });
       return location.reload();
     }
+    if (t.matches('[data-oc-clear]')) {
+      cfg.opencodeBaseUrl = '';
+      cfg.opencodeModel = '';
+      dlg.querySelector('[data-oc-override]').innerHTML = ocOverride();
+      return ocInfo();
+    }
     // The models the server lists, to pick from; a model that isn't loaded is marked (docket-gits never loads one)
-    // (for Hermes or OpenCode: data-models names whose settings)
     if (t.matches('[data-models]')) {
-      const agent = t.dataset.models === 'opencode' ? 'opencode' : 'hermes';
+      const agent = 'hermes';
       const status = dlg.querySelector(`[data-models-status="${agent}"]`);
       try {
         const { models } = await api(`/api/hermes/models?${new URLSearchParams({ url: cfg[`${agent}BaseUrl`] || '' })}`);
