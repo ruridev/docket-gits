@@ -1,0 +1,143 @@
+'use strict';
+
+// The requirements page (flowpage.js) drawn with the real strings (i18n.js) in a bare context: where cards go, what
+// a card's dialog offers, and what the flow's settings pane edits
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const requirements = require('./requirements');
+
+function page(boardData) {
+  const els = {};
+  const el = (id) => (els[id] ||= { id, innerHTML: '', open: false, showModal() { this.open = true; }, close() { this.open = false; }, contains: () => false, querySelectorAll: () => [] });
+  const ctx = {
+    navigator: { language: 'en' }, localStorage: { getItem: () => null }, console,
+    document: { documentElement: {}, addEventListener() {}, activeElement: null, querySelectorAll: () => [] },
+    $: (sel) => el(sel.replace(/^#/, '')),
+    esc: (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+    safeUrl: (u) => (/^https:\/\//i.test(u || '') ? u : '#'),
+    armedLabel: (id, normal) => normal, armed: null, board: boardData, toast() {}, load: async () => {}, api: async () => ({}),
+    structuredClone,
+  };
+  vm.createContext(ctx);
+  for (const f of ['i18n.js', 'flowpage.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
+  return { ctx, el, run: (code) => vm.runInContext(code, ctx) };
+}
+
+const job = (patch) => ({ state: 'running', step: 'plan', round: 0, warn: false, rounds: [], tickets: [], open: [], logs: [], plan: null, pr: null, gate: null, merged: null, report: null, hold: null, after: null, ...patch });
+const req = (id, patch = {}) => {
+  const draft = patch.draft ?? '# Export\nUsers export orders.';
+  return { id, title: `Req ${id}`, repo: 'alice/shop', base: 'main', source: { kind: 'paste', name: '', ref: '' }, draft, draftHash: requirements.hashOf(draft), pinned: null, reading: null, check: null, job: null, createdAt: 1, ...patch };
+};
+const pinned = { text: 'Pinned text', hash: 'a'.repeat(64), at: 1 };
+
+test('requirements board: each card in its lane, the ones waiting for the user marked, and titles escaped', () => {
+  const qs = [{ id: 'done', name: 'Done when', how: 'section', required: true, title: 'Done when' }];
+  const list = [
+    req('a', { title: '<img src=x onerror=alert(1)>' }),
+    req('b', { check: { status: 'done', hash: requirements.hashOf('# Export\nUsers export orders.'), questions: qs, passed: [] } }),
+    req('c', { pinned, job: job({ step: 'loop', round: 2 }) }),
+    req('d', { pinned, job: job({ step: 'gate', state: 'held', hold: 'gate' }) }),
+    req('e', { pinned, job: job({ step: 'done', state: 'held', hold: 'human', after: 'report' }) }),
+    req('f', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'b'.repeat(40) } }) }),
+  ];
+  const p = page({ requirements: list, config: { repos: { 'alice/shop': {} } } });
+  assert.deepEqual(list.map((r) => p.ctx.reqLane(r)), ['intake', 'intake', 'develop', 'merge', 'human', 'done']);
+  assert.deepEqual(list.map((r) => p.ctx.reqAttn(r)), [false, true, false, true, true, false]);
+  p.run('renderRequirements()');
+  const html = p.el('requirements').innerHTML;
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img src=x/);
+  assert.match(html, /Needs a look \(3\)/);
+  for (const l of ['Intake', 'Plan', 'Develop', 'Merge', 'Your check', 'Done']) assert.match(html, new RegExp(`${l}<span class="count">`));
+  assert.match(html, /Waiting after: Report/);
+  assert.match(html, /Round 2/);
+  // No "a · b · c" lines: facts are chips of their own
+  assert.doesNotMatch(html, / · /);
+  // The filter shows only the cards that need the user
+  p.run('reqAttnOnly = true; reqShown = ""; renderRequirements()');
+  assert.equal((p.el('requirements').innerHTML.match(/data-req-open=/g) || []).length, 3);
+});
+
+test('a card before the start: the text beside the questions, and Start only once the checks ran on that text', () => {
+  const draft = '# Export\nUsers export orders.';
+  const qs = [{ id: 'done', name: 'Done when', how: 'section', required: true, title: 'Done when' }, { id: 'perm', name: 'Permissions', how: 'content', required: false, text: 'Who may export?', why: 'Orders are private.', quote: 'export' }];
+  const fresh = req('a', { check: { status: 'done', hash: requirements.hashOf(draft), questions: qs, passed: [{ name: 'Background', verdict: 'na', note: 'n/a' }] } });
+  const stale = req('b', { check: { ...fresh.check, hash: requirements.hashOf('older text') } });
+  const running = req('c', { check: { status: 'running', hash: requirements.hashOf(draft), questions: [], passed: [] } });
+  const p = page({ requirements: [fresh, stale, running], config: { repos: {} } });
+  const body = (id) => {
+    p.run(`reqOpen = { id: '${id}', tab: null, shown: '' }; renderReqDialog()`);
+    return p.el('req-dlg').innerHTML;
+  };
+  const a = body('a');
+  assert.match(a, /data-req-draft="a"/);
+  assert.match(a, /no section titled <b>Done when<\/b>/);
+  assert.match(a, /Who may export\?/);
+  // A required question has no skip box; the other does
+  assert.equal((a.match(/data-req-skip=/g) || []).length, 1);
+  assert.match(a, /data-req-skip="perm"/);
+  assert.match(a, /class="primary" data-req-start="a" >/);
+  assert.match(body('b'), /data-req-start="b" disabled/);
+  const c = body('c');
+  assert.match(c, /data-req-start="c" disabled/);
+  assert.match(c, /Checking/);
+  assert.doesNotMatch(c, /data-req-check=/);
+});
+
+test('a card that waits for the user: what to decide comes first, with the button that goes on', () => {
+  const list = [
+    req('h', { pinned, job: job({ step: 'code', state: 'held', hold: 'human', after: 'plan', plan: 'Add /export', tickets: [{ title: 'Route', body: 'Add it' }] }) }),
+    req('g', { pinned, job: job({ step: 'gate', state: 'held', hold: 'gate', gate: { sha: 'c'.repeat(40), risky: ['package.json'], approved: false, off: false } }) }),
+    req('x', { pinned, job: job({ step: 'code', state: 'failed', error: '<b>boom</b>' }) }),
+    req('d', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'b'.repeat(40) }, report: { title: 'Exported', body: 'All good' } }) }),
+  ];
+  const p = page({ requirements: list, config: { repos: {} } });
+  const open = (id, tab = null) => {
+    p.run(`reqOpen = { id: '${id}', tab: ${tab ? `'${tab}'` : 'null'}, shown: '' }; renderReqDialog()`);
+    return p.el('req-dlg').innerHTML;
+  };
+  const h = open('h');
+  assert.ok(h.indexOf('req-decide') < h.indexOf('req-tabs'));
+  assert.match(h, /look after this step: Plan/);
+  assert.match(h, /data-req-held="approve"[^>]*>Go on</);
+  assert.match(open('g'), /<code>package\.json<\/code>/);
+  assert.match(open('g'), /data-req-held="approve"[^>]*>Approve/);
+  const x = open('x');
+  assert.match(x, /&lt;b&gt;boom/);
+  assert.match(x, /data-req-restart="x"/);
+  // A finished card opens on its report; the plan tab lists the tickets
+  assert.match(open('d'), /<h4>Exported<\/h4>/);
+  assert.match(open('h', 'plan'), /<b>Route<\/b>/);
+});
+
+test('flow settings pane: samples until edited, waits per step, the step × repository table and presets', () => {
+  const samples = [{ id: 'done', name: 'Done when', how: 'section', check: 'Done when', when: '', required: true }];
+  const p = page({ requirements: [], config: { repos: { 'alice/shop': { preset: 'node' } } }, flow: { samples, presets: [{ id: 'node', name: 'Node.js', lint: 'ESLint', structure: '', rules: '' }] } });
+  p.ctx.cfg = { repos: { 'alice/shop': { preset: 'node' }, 'alice/web': {} }, flowViews: null, flowHuman: { test: true }, flowMethods: [{ id: 'm1', name: 'Local', agent: 'opencode', model: 'q', effort: '' }], flowStepMethods: { default: { report: 'm1' }, repos: {} }, flowPresets: [{ id: 'node', name: 'Node.js', lint: 'ESLint\nPrettier', structure: '', rules: 'No console.log' }] };
+  const html = p.run('FlowSettings.html(cfg)');
+  assert.match(html, /These are samples/);
+  assert.match(html, /data-fv="name" data-fv-i="0" maxlength="80" value="Done when"/);
+  assert.match(html, /data-fh="test" checked/);
+  assert.match(html, /data-fh="plan" >/);
+  // Question steps and tool steps are told apart in the table's head
+  assert.match(html, /Check<div class="muted">answers only<\/div>/);
+  assert.match(html, /Code<div class="muted">uses tools<\/div>/);
+  assert.match(html, /data-fsm="\|report"[^>]*><option value="" >Workspace's AI<\/option><option value="m1" selected>Local/);
+  assert.match(html, /data-fsm="alice\/web\|code"/);
+  // A repository's preset, its rule count, and "put in the repository" once saved
+  assert.match(html, /<td>alice\/shop<\/td><td><select data-frp="alice\/shop">[\s\S]*?<\/select><\/td>\s*<td>3<\/td>/);
+  assert.match(html, /data-frp-put="alice\/shop" >/);
+  assert.match(html, /data-frp-put="alice\/web" disabled/);
+  // Editing a sample makes the list the workspace's own
+  p.run('FlowSettings.input({ dataset: { fv: "required", fvI: "0" }, type: "checkbox", checked: false }, cfg)');
+  assert.equal(p.ctx.cfg.flowViews[0].required, false);
+  assert.equal(p.ctx.board.flow.samples[0].required, true);
+  // A cell set and cleared, a removed method takes its cells with it
+  p.run('FlowSettings.input({ dataset: { fsm: "alice/web|code" }, value: "m1", classList: { toggle() {} } }, cfg)');
+  assert.deepEqual(JSON.parse(JSON.stringify(p.ctx.cfg.flowStepMethods.repos['alice/web'])), { code: 'm1' });
+  p.run('FlowSettings.click({ dataset: { fmI: "0" }, matches: (s) => s === "[data-fm-del]" }, cfg)');
+  assert.deepEqual(JSON.parse(JSON.stringify(p.ctx.cfg.flowStepMethods)), { default: {}, repos: { 'alice/web': {} } });
+});

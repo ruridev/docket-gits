@@ -635,7 +635,7 @@ test('postLang: uses per-author language; unset or unknown falls back to the out
 });
 
 test('i18n: every language has the same keys and all server error codes are translated', () => {
-  const html = ['i18n.js', 'app.js', 'plan.js', 'main.js'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+  const html = ['i18n.js', 'app.js', 'flowpage.js', 'plan.js', 'main.js'].map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const I18N = new Function(`return ${/const I18N = (\{[\s\S]*?\n\});/.exec(html)[1]}`)();
   const keys = Object.keys(I18N.ja).sort();
   for (const l of ['ko', 'en']) assert.deepEqual(Object.keys(I18N[l]).sort(), keys, l);
@@ -1135,7 +1135,7 @@ test('HTTP: API needs the custom header and the session; data is private; CSP al
     assert.equal((await call('/api/auth/setup', { name: 'mallory', password: 'something long' })).status, 409);
     assert.equal((await call('/api/logs')).status, 200);
     assert.match(await (await call('/')).text(), /<title>docket-gits<\/title>/);
-    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/app.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
+    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/app.js', '/flowpage.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
     assert.equal((await call('/api/consent', {})).status, 200);
     // Inherited names are not state entries
     for (const key of ['constructor', '__proto__', 'mine:constructor']) {

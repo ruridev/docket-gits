@@ -2299,6 +2299,8 @@ function boardPayload() {
     acts: W().acts,
     // The requirements flow: each requirement with its pinned text and its job
     requirements: W().requirements.map(requirements.view),
+    // For the flow's settings: the checks a workspace has until it makes its own list, and the presets to start from
+    flow: { samples: sampleViews(config.uiLang || config.outputLang), presets: flowsettings.SAMPLE_PRESETS },
     workspace: { id: W().id, name: W().name },
     // easy: the workspace runs without the sandbox (runmode.js), always marked on screen
     workspaces: workspaces.list(DATA_DIR).map((w) => ({ ...w, easy: runmode.modeOf(openWs.get(w.id)?.config) === 'easy' })),
@@ -2436,7 +2438,7 @@ const FONTS = { '/fonts/pixel.ttf': 'fusion-pixel-12px-ko.ttf' };
 // served signed out too; the app's data comes from the API
 const CSS = 'text/css; charset=utf-8';
 const JS = 'text/javascript; charset=utf-8';
-const PAGE_FILES = { '/lanes.js': JS, '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/plan.js': JS, '/main.js': JS };
+const PAGE_FILES = { '/lanes.js': JS, '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/flowpage.js': JS, '/plan.js': JS, '/main.js': JS };
 
 // Scripts only from this server, none inline. Images may come from anywhere (avatars, images in PR text); images
 // cannot run code

@@ -747,147 +747,7 @@ document.addEventListener('click', async (ev) => {
   await load();
 });
 
-// ---------- Requirements (the second flow: a requirement in, a merged pull request and a report out) ----------
-// A requirement goes in pasted, from a file (read here, sent as text) or read by the workspace's MCP step. Its text
-// stays editable until the user starts it: starting pins exactly the text shown (its hash goes with the request).
-// Held jobs wait here for the user: approve the gate, or resume once the reason is dealt with
-
-let reqShown = '';
-const reqDrafts = {}; // Draft text being edited, by requirement id (kept across redraws)
-const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'gate', 'merge', 'report', 'done'];
-function requirementHtml(r) {
-  const j = r.job;
-  const src = r.source.kind === 'mcp' ? `MCP · ${esc(r.source.ref)}` : r.source.kind === 'file' ? `${tr('req.kind.file')} · ${esc(r.source.name)}` : tr('req.kind.paste');
-  const state = j ? `<span class="chip">${tr(`req.state.${j.state}`)}</span> <span class="muted">${tr('req.step', { step: tr(`req.step.${REQ_STEPS.includes(j.step) ? j.step : 'plan'}`), n: j.round })}</span>${j.warn ? ` <span class="chip" style="color:var(--warn)">${tr('req.warn')}</span>` : ''}` : '';
-  let body = '';
-  if (!r.pinned) {
-    const reading = r.reading?.status === 'running';
-    body = `${r.reading?.status === 'failed' ? `<div class="banner">${tr('req.readFailed', { msg: esc(r.reading.error || '') })} <button data-req-read="${esc(r.id)}">${tr('req.readAgain')}</button></div>` : ''}
-      ${reading ? `<p class="muted"><span class="spin"></span> ${tr('req.reading')}</p>` : `<textarea class="req-draft" data-req-draft="${esc(r.id)}" rows="10" spellcheck="false">${esc(reqDrafts[r.id] ?? r.draft)}</textarea>
-      <p class="muted">${tr('req.startHelp')}</p>
-      <div class="pending-actions"><button class="primary" data-req-start="${esc(r.id)}" ${r.draft.trim() ? '' : 'disabled'}>${tr('req.start')}</button><button data-req-save="${esc(r.id)}">${tr('save')}</button></div>`}`;
-  } else {
-    const held = j?.state === 'held';
-    const risky = j?.gate?.risky?.length ? `<div class="muted">${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}</div>` : '';
-    body = `<details><summary class="muted">${tr('req.pinned', { hash: esc(r.pinned.hash.slice(0, 12)) })}</summary><pre class="pending-body">${esc(r.pinned.text)}</pre></details>
-      ${j?.pr ? `<div><a href="${esc(safeUrl(j.pr.url))}" target="docket-viewer">${esc(r.repo)}#${esc(j.pr.number)}</a>${j.merged ? ` · ${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}` : ''}</div>` : ''}
-      ${held ? `<div class="banner" style="margin:8px 0">${tr(`req.hold.${j.hold}`)}${risky}</div>` : ''}
-      ${j?.state === 'failed' ? `<div class="banner" style="margin:8px 0">${tr('req.failed', { msg: esc(j.error || '') })}</div>` : ''}
-      ${j?.plan ? `<details><summary>${tr('req.plan', { n: j.tickets.length })}</summary><pre class="pending-body">${esc(j.plan)}</pre><ol>${j.tickets.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ol></details>` : ''}
-      ${j?.rounds?.length ? `<details><summary>${tr('req.rounds', { n: j.rounds.length })}</summary><ul>${j.rounds.map((rd) => `<li>${tr('req.round', { n: rd.round })}: ${rd.tests ? tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail') : '—'}${rd.findings ? ` · ${tr('req.findingsLeft', { n: rd.findings.length })}` : ''}</li>`).join('')}</ul></details>` : ''}
-      ${j?.report ? `<h4>${esc(j.report.title)}</h4><pre class="pending-body">${esc(j.report.body)}</pre>` : ''}
-      ${j?.logs?.length ? `<div class="muted">${tr('req.logs', { list: j.logs.map(esc).join(', ') })}</div>` : ''}
-      <div class="pending-actions">
-        ${held && ['gate', 'risky_push'].includes(j.hold) ? `<button class="primary" data-req-held="approve" data-req="${esc(r.id)}">${tr(j.hold === 'gate' ? 'req.approveMerge' : 'req.approvePush')}</button>` : ''}
-        ${held && !['gate', 'risky_push'].includes(j.hold) ? `<button class="primary" data-req-held="resume" data-req="${esc(r.id)}">${tr('req.resume')}</button>` : ''}
-        ${j && ['failed', 'held'].includes(j.state) ? `<button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button>` : ''}
-      </div>`;
-  }
-  const busy = ['queued', 'running'].includes(j?.state) || r.reading?.status === 'running';
-  return `<section class="finding pending-item" data-requirement="${esc(r.id)}">
-    <div class="pending-head"><b>${esc(r.title)}</b> <span class="muted">${esc(r.repo)} → ${esc(r.base)} · ${src} · ${esc(ago(new Date(r.createdAt).toISOString()))}</span> ${state}
-      ${busy ? '' : `<button class="req-del" data-req-del="${esc(r.id)}" title="${esc(tr('req.delete'))}">×</button>`}</div>
-    ${body}
-  </section>`;
-}
-function renderRequirements() {
-  const list = [...(board.requirements || [])].reverse();
-  const sig = JSON.stringify([list, lang, armed]);
-  // Don't redraw under the user's typing
-  if (sig === reqShown || document.activeElement?.closest?.('#requirements textarea, #requirements input, #requirements select')) return;
-  reqShown = sig;
-  const repos = Object.keys(board.config.repos || {});
-  const mcp = board.config.flowMcp?.name && board.config.flowMcp?.server && board.config.flowMcp?.tools?.length;
-  $('#requirements').innerHTML = `<h2>${tr('req.head')}</h2>
-    <p class="muted">${tr('req.help')}</p>
-    <section class="finding req-new">
-      <div class="form-row"><label>${tr('repo')}</label><select data-reqf="repo">${repos.map((r) => `<option>${esc(r)}</option>`).join('')}</select></div>
-      <div class="form-row"><label>${tr('req.base')}</label><input data-reqf="base" value="main" spellcheck="false"></div>
-      <div class="form-row"><label>${tr('req.title')}</label><input data-reqf="title" maxlength="200" placeholder="${esc(tr('req.titlePh'))}"></div>
-      <div class="form-row"><label>${tr('req.from')}</label><select data-reqf="kind"><option value="paste">${tr('req.kind.paste')}</option><option value="file">${tr('req.kind.file')}</option><option value="mcp" ${mcp ? '' : 'disabled'}>MCP${mcp ? ` (${esc(board.config.flowMcp.name)})` : ''}</option></select></div>
-      <div data-reqf-for="paste"><textarea data-reqf="text" rows="8" spellcheck="false" placeholder="${esc(tr('req.textPh'))}"></textarea></div>
-      <div data-reqf-for="file" hidden><input type="file" data-reqf="file" accept=".md,.markdown,.txt,text/plain,text/markdown"></div>
-      <div data-reqf-for="mcp" hidden><input data-reqf="ref" spellcheck="false" placeholder="${esc(tr('req.refPh'))}"></div>
-      <div class="pending-actions"><button class="primary" data-req-add ${repos.length ? '' : 'disabled'}>${tr('req.add')}</button>${repos.length ? '' : `<a href="#settings">${tr('req.noRepos')}</a>`}</div>
-    </section>
-    ${list.map(requirementHtml).join('') || `<p class="muted">${tr('req.none')}</p>`}`;
-}
-document.addEventListener('change', (ev) => {
-  if (ev.target.matches?.('[data-reqf="kind"]')) {
-    for (const el of document.querySelectorAll('[data-reqf-for]')) el.hidden = el.dataset.reqfFor !== ev.target.value;
-  }
-});
-document.addEventListener('input', (ev) => {
-  const id = ev.target.dataset?.reqDraft;
-  if (id) reqDrafts[id] = ev.target.value;
-});
-const readFileText = (file) => new Promise((resolve, reject) => {
-  const r = new FileReader();
-  r.onload = () => resolve(String(r.result));
-  r.onerror = () => reject(new Error(tr('req.fileFailed')));
-  r.readAsText(file);
-});
-// The hash the start gate pins: of exactly the text on screen (SHA-256 hex, as the server computes it)
-const sha256Hex = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
-document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-req-add], [data-req-start], [data-req-save], [data-req-held], [data-req-restart], [data-req-del], [data-req-read]');
-  if (!t) return;
-  const call = async (path, body, ok) => {
-    t.disabled = true;
-    try {
-      await api(path, { method: 'POST', body });
-      if (ok) toast(ok, true);
-    } catch (err) {
-      toast(err.message);
-    }
-    reqShown = '';
-    await load();
-  };
-  if (t.matches('[data-req-add]')) {
-    const f = (k) => document.querySelector(`[data-reqf="${k}"]`);
-    const kind = f('kind').value;
-    const body = { repo: f('repo').value, base: f('base').value.trim(), title: f('title').value.trim(), kind };
-    if (kind === 'paste') body.text = f('text').value;
-    if (kind === 'mcp') body.ref = f('ref').value.trim();
-    if (kind === 'file') {
-      const file = f('file').files?.[0];
-      if (!file) return toast(tr('req.pickFile'));
-      try {
-        body.text = await readFileText(file);
-      } catch (err) {
-        return toast(err.message);
-      }
-      body.name = file.name;
-    }
-    return call('/api/requirements', body, tr('req.added'));
-  }
-  if (t.dataset.reqSave) return call('/api/requirements/draft', { id: t.dataset.reqSave, text: reqDrafts[t.dataset.reqSave] ?? '' }, tr('saved'));
-  if (t.dataset.reqStart) {
-    const id = t.dataset.reqStart;
-    const r = (board.requirements || []).find((x) => x.id === id);
-    // Unsaved edits are saved first, so what is pinned is what is on screen
-    if (reqDrafts[id] !== undefined && reqDrafts[id] !== r?.draft) {
-      try {
-        await api('/api/requirements/draft', { method: 'POST', body: { id, text: reqDrafts[id] } });
-      } catch (err) {
-        return toast(err.message);
-      }
-    }
-    const seen = await sha256Hex(reqDrafts[id] ?? r?.draft ?? '');
-    delete reqDrafts[id];
-    return call('/api/requirements/start', { id, seen }, tr('req.started'));
-  }
-  if (t.dataset.reqHeld) return call('/api/requirements/held', { id: t.dataset.req, action: t.dataset.reqHeld });
-  if (t.dataset.reqRead) return call('/api/requirements/read', { id: t.dataset.reqRead });
-  if (t.dataset.reqRestart) {
-    if (!confirmTwice(t, `req-restart:${t.dataset.reqRestart}`, tr('req.confirmRestart'))) return;
-    return call('/api/requirements/restart', { id: t.dataset.reqRestart });
-  }
-  if (t.dataset.reqDel) {
-    if (!confirmTwice(t, `req-del:${t.dataset.reqDel}`, tr('req.confirmDelete'))) return;
-    return call('/api/requirements/delete', { id: t.dataset.reqDel });
-  }
-});
+// ---------- Requirements: flowpage.js ----------
 
 // ---------- Decision dialog ----------
 
@@ -1519,7 +1379,7 @@ async function openSettings() {
           </table>`;
   };
   // The skill of each role: its default (the plugin's), the plugin's other judgment and composite skills, the user's own
-  const ROLES = ['review', 'selfReview', 'fix', 'selfFix', 'plan', 'code', 'loop', 'report'];
+  const ROLES = ['review', 'selfReview', 'fix', 'selfFix', 'check', 'plan', 'code', 'loop', 'report'];
   const roleOptions = (role) => {
     const def = appSk.roles[role];
     const cur = cfg.roles?.[role] || '';
@@ -1541,11 +1401,12 @@ async function openSettings() {
             <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.kind')}</th><th>${tr('sk.copy')}</th></tr></thead>
             <tbody>${appSk.skills.map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${tr(`sk.kind.${s.kind}`)}</td><td>${s.kind === 'action' ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}</tbody>
           </table>`;
-  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
+  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
-    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowMcp'],
+    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
+    'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1589,6 +1450,7 @@ async function openSettings() {
       <div class="form-row"><label><input type="checkbox" data-chk="on" data-chk-i="${i}" ${c.on !== false ? 'checked' : ''}> ${tr('chk.on')}</label><span class="lane-btns"><button data-chk-move="-1" data-chk-i="${i}" ${i === 0 ? 'disabled' : ''} title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-chk-move="1" data-chk-i="${i}" ${i === cfg.checks.length - 1 ? 'disabled' : ''} title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-chk-del data-chk-i="${i}">${tr('lanes.remove')}</button></span></div>
     </div>`).join('')}<p><button data-chk-add ${cfg.checks.length >= 10 ? 'disabled' : ''}>${tr('chk.add')}</button></p>`;
   const redrawChecks = () => { dlg.querySelector('[data-checks-edit]').innerHTML = checksEditor(); };
+  const redrawFlow = () => { dlg.querySelector('[data-flow-settings]').innerHTML = FlowSettings.html(cfg); };
   let pane = nextSettingsPane || PANES[0];
   nextSettingsPane = null;
   // Unlike other settings, the screen theme is applied and saved immediately (so you can preview while choosing)
@@ -1619,7 +1481,7 @@ async function openSettings() {
           <button data-pane="workspace" class="${pane === 'workspace' ? 'on' : ''}">${tr('nav.workspace')}</button>
           <div class="settings-group" role="group" aria-labelledby="agent-settings-heading">
             <div class="settings-group-title" id="agent-settings-heading">${tr('nav.agent')}</div>
-            <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'checks', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
+            <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'checks', 'flow', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
           </div>
           ${['refresh', 'lang', 'theme', 'lanes', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
         </nav>
@@ -1733,14 +1595,11 @@ async function openSettings() {
           <div class="form-row"><label><input type="checkbox" data-cfg="actMineAuto" ${cfg.actMineAuto === true ? 'checked' : ''}> ${tr('s.actMineAuto')}</label></div>
           <div class="form-row"><label>${tr('s.actMineMax')}</label><input data-cfg="actMineMax" type="number" min="0" max="100" value="${esc(cfg.actMineMax ?? 10)}"></div>
           <p class="muted">${tr('s.actMine.help')}</p>
-          <h4>${tr('req.flow')}</h4>
-          <div class="form-row"><label><input type="checkbox" data-cfg="flowGate" ${cfg.flowGate !== false ? 'checked' : ''}> ${tr('s.flowGate')}</label></div>
-          <p class="muted">${tr('s.flowGate.help')}</p>
-          <div class="form-row"><label>${tr('s.flowMcp.name')}</label><input data-mcp="name" spellcheck="false" placeholder="docs" value="${esc(cfg.flowMcp?.name || '')}"></div>
-          <div class="form-row"><label>${tr('s.flowMcp.server')}</label><textarea data-mcp="server" rows="4" spellcheck="false" placeholder='{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer \${DOCS_TOKEN}"}}'>${esc(cfg.flowMcp?.server ? JSON.stringify(cfg.flowMcp.server) : '')}</textarea></div>
-          <div class="form-row"><label>${tr('s.flowMcp.tools')}</label><textarea data-mcp="tools" rows="2" spellcheck="false" placeholder="get_page">${esc((cfg.flowMcp?.tools || []).join('\n'))}</textarea></div>
-          <p class="muted">${tr('s.flowMcp.help')}</p>
           ${resetBtn('agent-checks')}
+        </div>
+        <div class="settings-pane" data-pane-body="agent-flow">
+          <div data-flow-settings>${FlowSettings.html(cfg)}</div>
+          ${resetBtn('agent-flow')}
         </div>
         <div class="settings-pane" data-pane-body="agent-roadmap">
           <h3>${tr('tab.roadmap')}</h3>
@@ -1793,6 +1652,7 @@ async function openSettings() {
 
   dlg.oninput = (ev) => {
     const t = ev.target;
+    if (FlowSettings.input(t, cfg)) redrawFlow();
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
     if (t.matches('[data-agent-pick]')) {
@@ -1874,10 +1734,10 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns'];
+        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
-        for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
+        for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;
         if (kind(imported.repos) === 'object') {
           for (const [r, m] of Object.entries(cfg.repos)) {
             if (!m || typeof m !== 'object') continue;
@@ -1916,6 +1776,7 @@ async function openSettings() {
     const t = ev.target;
     // A redraw would reformat the textarea being edited, so only toggle visibility
     if (t.dataset.themePick !== undefined) return setTheme(t.dataset.themePick);
+    if (t.closest('[data-flow-settings]') && await FlowSettings.click(t, cfg)) return redrawFlow();
     // Copy to customise: a default skill under a new name into the user's skills folder, then pick it for a role
     if (t.matches('[data-sk-copy]')) {
       const as = dlg.querySelector(`[data-sk-as="${CSS.escape(t.dataset.skCopy)}"]`)?.value.trim() || '';
