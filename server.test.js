@@ -811,7 +811,7 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowsteps.js', 'flowtexts.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1130,7 +1130,7 @@ test('HTTP: API needs the custom header and the session; data is private; CSP al
     assert.equal((await call('/api/auth/setup', { name: 'mallory', password: 'something long' })).status, 409);
     assert.equal((await call('/api/logs')).status, 200);
     assert.match(await (await call('/')).text(), /<title>docket-gits<\/title>/);
-    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/app.js', '/flowpage.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
+    for (const f of ['/login.css', '/login.js', '/style.css', '/theme.js', '/i18n.js', '/lanes.js', '/flowsteps.js', '/app.js', '/flowpage.js', '/plan.js', '/main.js']) assert.equal((await fetch(`http://localhost:${port}${f}`)).status, 200, f);
     assert.equal((await call('/api/consent', {})).status, 200);
     // Inherited names are not state entries
     for (const key of ['constructor', '__proto__', 'mine:constructor']) {
@@ -2053,6 +2053,83 @@ test('startup: settings of before the layers move onto the steps once, and the t
     const again = async () => (await (await fetch(`http://localhost:${port}/api/board`, { headers: session })).json()).config;
     assert.equal((await again()).stepsNotice.length, 2);
     assert.deepEqual(fs.readdirSync(skillsDir).sort(), ['fix-prompt-apply', 'fix-prompt-plan']);
+  } finally {
+    child.kill();
+  }
+});
+
+test('HTTP flow steps: the list is checked when saved and before a run, the server steps stay, and the board\'s lanes follow it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-flowsteps-'));
+  const data = path.join(dir, 'data');
+  const workdir = path.join(dir, 'work');
+  const skill = (name, input, output) => {
+    fs.mkdirSync(path.join(workdir, '.claude', 'skills', name), { recursive: true });
+    fs.writeFileSync(path.join(workdir, '.claude', 'skills', name, 'SKILL.md'), ['---', `name: ${name}`, 'metadata:', '  docket-gits-layer: step', `  docket-gits-input: ${input}`, `  docket-gits-output: ${output}`, '---', ''].join('\n'));
+  };
+  skill('zz-docs', 'tickets', 'code');
+  skill('zz-review', 'flow-pull-request', 'findings');
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, PORT: String(port), PATH: '', CLAUDE_CONFIG_DIR: path.join(dir, 'claude') } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const session = await signUp(port, data);
+    const call = async (p, body, method = body ? 'POST' : 'GET') => {
+      const r = await fetch(`http://localhost:${port}${p}`, { method, headers: session, body: body && JSON.stringify(body) });
+      return { status: r.status, data: await r.json() };
+    };
+    assert.equal((await call('/api/config', { workdir, flowViews: [{ name: 'Background', how: 'section', required: false }] }, 'PUT')).status, 200);
+    const ids = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report'];
+    const list = (...extra) => ids.flatMap((id) => [{ id }, ...extra.filter(([, after]) => after === id).map(([s]) => s)]);
+    const refused = async (flowSteps) => {
+      const r = await call('/api/config', { flowSteps }, 'PUT');
+      assert.equal(r.status, 400);
+      return r.data.error;
+    };
+    // Settings of before have no list: the flow is docket-gits' own
+    assert.equal((await call('/api/board')).data.config.flowSteps, null);
+    // A server step can't go, nor move before another
+    assert.deepEqual(await refused(list().filter((s) => s.id !== 'gate')), { code: 'flowStepMissing', params: { step: 'gate' } });
+    assert.deepEqual(await refused(list().map((s) => (s.id === 'gate' ? { id: 'merge' } : s.id === 'merge' ? { id: 'gate' } : s))), { code: 'flowStepFixed', params: { step: 'gate', other: 'merge' } });
+    // A step whose input no earlier step gives, or whose output no later step takes
+    assert.deepEqual(await refused(list().filter((s) => s.id !== 'plan')), { code: 'flowStepInput', params: { step: 'code', input: 'tickets' } });
+    assert.equal((await refused(list([{ id: 'late', slot: 'code', skill: 'zz-docs' }, 'test']))).code, 'flowStepOutput');
+    // An added step's skill must declare its slot's input and output
+    const wrong = await refused(list([{ id: 'docs', slot: 'code', skill: 'zz-review' }, 'code']));
+    assert.deepEqual([wrong.code, wrong.params.step, wrong.params.skill], ['stepMismatch', 'docs', 'zz-review']);
+    assert.equal((await refused(list([{ id: 'docs', slot: 'code', skill: 'zz-gone' }, 'code']))).code, 'stepNotFound');
+    assert.equal((await call('/api/board')).data.config.flowSteps, null);
+    // A list that keeps the chain is saved, with the requirements board's lanes for its steps
+    const steps = list([{ id: 'docs', slot: 'code', skill: 'zz-docs', name: 'Docs' }, 'code'], [{ id: 'api', slot: 'loop', skill: 'zz-review' }, 'loop']);
+    const lanes = { requirements: [{ id: 'todo', name: 'To do', states: ['intake', 'plan'] }, { id: 'work', name: 'Work', states: ['code', 'docs', 'push', 'loop', 'api', 'test'] }, { id: 'rest', name: 'Rest', states: ['update', 'show', 'gate', 'merge', 'report', 'waiting', 'done'] }] };
+    const saved = await call('/api/config', { flowSteps: steps, lanes }, 'PUT');
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.deepEqual(saved.data.config.flowSteps.map((s) => s.id), ['plan', 'code', 'docs', 'push', 'loop', 'api', 'test', 'update', 'show', 'gate', 'merge', 'report']);
+    assert.deepEqual(saved.data.config.lanes.requirements, lanes.requirements);
+    // Lanes that leave a state of these steps out are not kept
+    const partial = await call('/api/config', { lanes: { requirements: lanes.requirements.slice(1) } }, 'PUT');
+    assert.deepEqual(partial.data.config.lanes.requirements, lanes.requirements);
+    // Before a run: the added step's skill changed since it was saved, so the flow doesn't start, and says why
+    assert.equal((await call('/api/consent', {})).status, 200);
+    const text = '# Export\nUsers can export orders as CSV.';
+    const { id } = (await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).data;
+    const draft = async () => (await call('/api/board')).data.requirements.find((r) => r.id === id);
+    // The checks of the draft run on their own (sections only here: no AI run)
+    let r = await draft();
+    for (let i = 0; i < 50 && r.check?.status !== 'done'; i++) r = await new Promise((ok) => setTimeout(ok, 20)).then(draft);
+    const start = () => call('/api/requirements/start', { id, seen: r.draftHash, skipped: r.check.questions.map((q) => q.id) });
+    skill('zz-docs', 'tickets', 'findings');
+    const blocked = await start();
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.data.error.code, 'flowStepsBroken');
+    assert.match(blocked.data.error.params.what, /zz-docs can't be the skill of the docs step/);
+    assert.equal((await draft()).job, null);
+    // Fixed: the job starts with the steps it will run, pinned
+    skill('zz-docs', 'tickets', 'code');
+    assert.equal((await start()).status, 200);
+    assert.deepEqual((await draft()).job.steps.map((s) => s.id), saved.data.config.flowSteps.map((s) => s.id));
   } finally {
     child.kill();
   }

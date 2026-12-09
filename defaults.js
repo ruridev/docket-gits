@@ -151,6 +151,8 @@ const DEFAULT_CONFIG = {
   // the samples, in the language of the screen, until the user edits the list
   flowViews: null,
   flowHuman: {},
+  // The requirements flow's steps, in order (flowsteps.js): null is docket-gits' own list
+  flowSteps: null,
   flowWarnRounds: 5,
   flowStopRounds: 15,
   flowLoopRounds: 3,
