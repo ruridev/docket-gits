@@ -364,3 +364,15 @@ test('requirements: further repositories come in order, each once, with a branch
   assert.throws(() => requirements.create({ ...base, more: [{ repo: 'alice/web', base: '--force' }] }), /branch name/);
   assert.throws(() => requirements.create({ ...base, more: 'alice/web' }), /list/);
 });
+
+test('prompts: with git only the loop is told there is no pull request, and no URL is passed to its skill', () => {
+  const { prompts } = require('./flow');
+  const { roleHead } = require('./skills');
+  const { actNote } = require('./prompts');
+  const req = pinnedReq();
+  req.job.pr = { repo: req.repo, number: null, url: null, head: 'docket/req-x', base: 'main' };
+  const head = roleHead({}, 'loop', req.job.pr);
+  assert.doesNotMatch(head, /null/);
+  assert.match(prompts.loop(head, req), /no pull request \(this workspace uses git only\): the change is the branch docket\/req-x against main/);
+  assert.match(actNote({ repo: 'alice/shop', url: null, branch: 'docket/req-x', flow: req.id, mine: true }), /reaches only the branch docket\/req-x of alice\/shop;/);
+});

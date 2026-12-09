@@ -112,7 +112,8 @@ function invocation(ref, agent = 'claude') {
 }
 
 // The start of a run's prompt for a role: its skill, called with the pull request
-const roleHead = (cfg, role, pr) => `${invocation(roleSkill(cfg, role), cfg?.agent)}${pr ? ` ${pr.url}` : ''}`;
+// pr: a pull request; with git only, a branch with no URL: the skill is called without one
+const roleHead = (cfg, role, pr) => `${invocation(roleSkill(cfg, role), cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
 
 // ---------- The plugin in Claude Code ----------
 

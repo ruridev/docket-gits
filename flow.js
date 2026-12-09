@@ -166,7 +166,7 @@ Review the change against the requirement below: does it do what the requirement
 ${requirementBlock(req)}
 
 ## How this run works
-- This pull request was opened by docket-gits' requirements flow for the user. Push your fix commits with docket-act; don't merge: docket-gits merges it once its own checks pass.`,
+- ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read. There are no comments to read or write.` : 'This pull request was opened by docket-gits\' requirements flow for the user.'} Push your fix commits with docket-act; don't merge: docket-gits merges it once its own checks pass.`,
   report: (head, req, job) => `${head} the requirements flow below, for the user who started it
 
 ## What happened
