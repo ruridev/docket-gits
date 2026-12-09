@@ -29,7 +29,7 @@ const text = (v, max) => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n').repl
 
 // ---------- Steps ----------
 
-// The steps an AI runs. ask: question and answer only, with no tools at all (the requirement check, the report);
+// The steps an AI runs. ask: question and answer only, reading nothing but their skills' files (the requirement check, the report);
 // the others read the repository and run commands in the sandbox (plan and show read, code and loop also write)
 const AI_STEPS = ['check', 'plan', 'code', 'loop', 'show', 'report'];
 const ASK_STEPS = ['check', 'report'];

@@ -202,7 +202,8 @@ function workdirPlugin(workdir, home = homeNow()) {
 // skills: docket-gits' own skills for the run (skills.js runPlugin): dir, the plugin to load for this run only (null:
 // the user installed it), and skills, the folder composite skills read action skills from
 // fence: false runs it without the sandbox (agentSettings); the rules for Claude's own tools stay
-function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow(), skills = null, fence = true }) {
+// addDir: false leaves the working directory out (a question-and-answer step, which reads no code)
+function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act = null, home = homeNow(), skills = null, fence = true, addDir = true }) {
   const plugin = workdir && workdirPlugin(workdir, home);
   for (const dir of [...(fence ? PNPM_LOCKS : []), runTmpOf(ws)]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const settings = agentSettings({ ws, workdir, dataDir, envPath, act, fence, ...network });
@@ -212,7 +213,7 @@ function agentArgs({ ws, workdir, dataDir, envPath, deny = [], network = {}, act
   const readable = [...(plugin ? [plugin, fs.realpathSync(path.join(workdir, '.claude', 'skills'))] : []), ...(skills?.skills ? [skills.skills] : [])];
   if (readable.length) settings.permissions = { allow: readable.map((p) => `Read(${abs(p)}/**)`) };
   return ['--settings', JSON.stringify(settings), '--setting-sources', 'user',
-    ...(workdir ? ['--add-dir', workdir] : []), ...(plugin ? ['--plugin-dir', plugin] : []), ...(skills?.dir ? ['--plugin-dir', skills.dir] : []),
+    ...(workdir && addDir ? ['--add-dir', workdir] : []), ...(plugin ? ['--plugin-dir', plugin] : []), ...(skills?.dir ? ['--plugin-dir', skills.dir] : []),
     '--strict-mcp-config', '--disallowedTools', [...agentToolDeny({ workdir, dataDir }), ...deny].join(',')];
 }
 

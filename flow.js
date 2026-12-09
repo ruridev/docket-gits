@@ -23,7 +23,7 @@
 //   merge   docket-act's merge rule (act.mergeChecked): only this flow's own pull request, only the head the checks
 //           and the gate passed (mergeOpen below), and only while that head still holds the latest base (else back
 //           to update). Others' pull requests are never merged
-//   report  the report step writes what was done for the user: a question-and-answer step, with no tools, from what
+//   report  the report step writes what was done for the user: a question-and-answer step (no tool but reading its skills' files), from what
 //           the flow kept (like the requirement checks before the start gate)
 // The user can have the flow wait after a step (settings flowHuman: plan, code before it is pushed, loop, test (with
 // the update step) before the merge, report before the card is done). Such a wait only adds a person: the checks, the
@@ -165,7 +165,7 @@ ${escapeXml(req.draft)}
 </requirement>
 
 ## How this run works
-- This step only answers: it has no tools, so check from the text above.`,
+- This step only answers: it can read its skills' files and nothing else, so check from the text above.`,
   plan: (head, req, rules = '') => `${head} the requirement below, for the repository ${req.repo} (base branch ${req.base})
 ${req.span ? `
 ## Several repositories
@@ -227,7 +227,7 @@ ${job.plan || 'none'}
 ${job.tickets.length ? ticketsText(job) : 'none'}
 
 ## How this run works
-- This step only answers: it has no tools, so write the report from what is above.
+- This step only answers: it can read its skills' files and nothing else, so write the report from what is above.
 
 ${requirementBlock(req)}`,
 };
@@ -246,7 +246,7 @@ ${requirementBlock(req)}`,
  *   prWorktree(pr) → ws             the pull request's worktree at its head (prepareWorkspace)
  *   run(step, prompt, { ws, pr, mode: 'read' | 'code' | 'ask' | 'show', tag, flow }) → { ok, answer, error, logName, queued }
  *                                   an AI run with the step's skill; answer: its tag's JSON, checked against the
- *                                   step's output. ask: no tools and no worktree (ws null); show: reads, may test,
+ *                                   step's output. ask: no tool but reading skills, no worktree (ws null); show: reads, may test,
  *                                   docket-act only reads
  *   newCommits(ws) → { tip, files, risky }   commits past ws.startSha (tip null: none) and their risky paths
  *   push(ws, tip, { branch, pr }) → pr | null   pushes them (first time: opens the pull request and returns it)

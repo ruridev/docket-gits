@@ -133,9 +133,13 @@ test('sanitizeConfig: the flow\'s settings are kept only in their shape', () => 
   assert.equal(sanitizeConfig({ flowViews: null }).flowViews, null);
 });
 
-test('question-and-answer steps run with no tools at all, and with the plugin so their skill is there', () => {
+test('question-and-answer steps can only read their skills\' files, and run with the plugin so their skill is there', () => {
   const args = claudeArgs('ask', { cwd: '/tmp/empty', workdir: '/tmp' }, { repos: {}, runMaxTurns: 7 }, 'alice/shop', null, { dir: '/plugin', skills: '/plugin/skills' });
-  assert.equal(args[args.indexOf('--tools') + 1], '');
+  // A step skill follows the function skills it uses from their files, so the one tool is Read, allowed in the skills only
+  assert.equal(args[args.indexOf('--tools') + 1], 'Read');
+  assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]).permissions.allow, ['Read(//plugin/skills/**)']);
+  // The working directory (the user's clones) is not added: the step reads someone else's text and nothing of the user's
+  assert.ok(!args.includes('--add-dir'));
   assert.ok(!args.includes('Bash'));
   assert.ok(!args.includes('acceptEdits'));
   assert.equal(args[args.indexOf('--max-turns') + 1], '7');

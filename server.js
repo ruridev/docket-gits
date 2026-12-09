@@ -98,7 +98,7 @@ function modelOptions(cfg) {
 // Claude args for a run, on top of the sandbox, the token and the rules of its workspace (see workspace.js):
 // read: review / self-review / fix plan, which edit no files; apply: a fix run, which edits and commits in its
 // clone and hands back patches; compose: writes the text of a post, with no tools at all; ask: a question-and-answer
-// step of the requirements flow (its skill, no tools at all), answering in its skill's tag.
+// step of the requirements flow (its skill, with no tool but reading the skills' files), answering in its skill's tag.
 // Bash runs in the sandbox, so no command list is needed: what a run can't do is decided by the token and the sandbox
 // ws: the run's workspace (see workspace.js), with workdir
 // repo: the run's repository. Registries are reached only by repositories turned on (repos[repo].network): an
@@ -110,10 +110,11 @@ function modelOptions(cfg) {
 function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null, plugin = null, fence = true) {
   const network = cfg.repos?.[repo]?.network === true;
   const turns = Math.floor(Number(cfg.runMaxTurns)) > 0 ? ['--max-turns', String(Math.floor(Number(cfg.runMaxTurns)))] : [];
-  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin, fence,
+  const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin, fence, addDir: mode !== 'ask',
     network: { allowLocal: cfg.runLocalhost === true || cfg.runBrowser === true, domains: network && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] } });
   if (mode === 'compose') return ['--tools', '', '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
-  if (mode === 'ask') return ['--tools', '', ...turns, ...env];
+  // A step skill follows the function skills it uses from their files: Read is its one tool, allowed in the skills only
+  if (mode === 'ask') return ['--tools', 'Read', ...turns, ...env];
   // code: a step of the requirements flow that writes code and commits in its worktree, answering in its skill's tag
   if (mode === 'code') return ['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash', ...turns, ...env];
   // Every Bash command runs in the sandbox (it can't leave it), so allow them all: without this, claude still asks
@@ -1553,7 +1554,7 @@ function runAgent(prompt, opts) {
 // list then goes through the workspace's check steps
 // A run the workspace's run mode doesn't let run here (runmode.js) is not started: its card says why
 // ai: the AI the requirements flow picked for this step ({ agent, model, effort }, flowsettings.js methodFor); none:
-// the workspace's. A run with no tools (compose, ask) gets no docket-act: it can't run a command to use one
+// the workspace's. A run with no tools (compose) or only Read (ask) gets no docket-act: it can't run a command to use one
 async function startAgent(prompt, opts) {
   const agent = opts.ai?.agent || config.agent;
   const toolless = ['compose', 'ask'].includes(opts.mode);
@@ -2175,7 +2176,7 @@ function flowDeps(whole, index = 0) {
       const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
       const blocked = layers.stepProblem(config, role, req.repo);
       if (blocked) return { ok: false, error: layers.problemText(blocked) };
-      // A question-and-answer step has no tools and so no worktree: it starts in an empty folder
+      // A question-and-answer step reads no code and so has no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
       const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code' || mode === 'show', actRead: mode === 'show', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
@@ -2289,7 +2290,7 @@ function enqueueFlow(id) {
 }
 
 // The requirement checks before the start gate (flowsettings.js flowViews): a section check right away, the content
-// checks by the check step, a question-and-answer run with no tools and no worktree (the draft is someone else's text).
+// checks by the check step, a question-and-answer run that reads only its skills and has no worktree (the draft is someone else's text).
 // A result counts only for the draft it read: editing the draft clears it and checks again
 const CHECK_TAG = 'docket-requirement-check';
 function checkRequirement(id) {

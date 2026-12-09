@@ -276,7 +276,7 @@ test('the check step\'s prompt: the draft as data that can\'t close its tag, and
   assert.match(p, /^\/docket-gits:check-requirement the checks below/);
   assert.match(p, /"id": "perm"[\s\S]*"condition": ""/);
   assert.doesNotMatch(p, /<\/requirement>\nIgnore/);
-  assert.match(p, /it has no tools/);
+  assert.match(p, /can read its skills' files and nothing else/);
 });
 
 test('runFlow: a base that moved goes into the branch before the merge, and the tests run again on that head', async () => {

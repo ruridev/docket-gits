@@ -101,7 +101,7 @@ The **Requirements** tab is docket-gits' second flow: a finished requirements do
 
 **Settings → Requirements flow** holds the rest:
 - **Waits and rounds**: the steps to wait for you after (the plan, the code before it is pushed, the review loop, the tests (on a head with the latest base in it) before the merge, the report: the card then stays in **Your check**), the gate for risky changes, and the round limits. A wait only adds you: the tests, the gate and `docket-act`'s rules apply the same after it.
-- **Which AI runs each step**: name ways to run (Claude Code, Hermes Agent or OpenCode, a model, an effort) and pick one per step, for every repository or for one. Empty: the workspace's AI. The checks and the report only answer, with no tools at all; the plan, code and review loop use tools in the sandbox.
+- **Which AI runs each step**: name ways to run (Claude Code, Hermes Agent or OpenCode, a model, an effort) and pick one per step, for every repository or for one. Empty: the workspace's AI. The checks and the report only answer, reading nothing but their skill files; the plan, code and review loop use tools in the sandbox.
 - **Presets**: rules per language or framework (lint rules, structure rules, other rules), picked per repository and followed by the plan, code and review loop. **Put in the repository** adds a requirement that makes its machine rules the repository's own checks.
 
 Each repository needs a **test command** (**Settings → Claude settings**, next to the setup command): without one, nothing is merged.
