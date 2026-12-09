@@ -3,12 +3,15 @@
 // run on the draft (flowsettings.js); the card's dialog shows the text on the left and the questions on the right, and
 // starting pins exactly the text shown with the answers (its hash goes with the request). After that the card moves
 // along the lanes with its job; one that waits for the user stays in its lane, marked, and the dialog says what to do.
+// The flow's steps and the board's lanes are the workspace's (flowsteps.js): a card sits in the lane its state is in.
 // Uses app.js' helpers ($, esc, tr, api, toast, load, board, confirmTwice, armedLabel, safeUrl, ago).
 
-const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report', 'done'];
-const REQ_LANES = ['intake', 'plan', 'develop', 'merge', 'human', 'done'];
-const REQ_LANE_OF = { plan: 'plan', code: 'develop', push: 'develop', loop: 'develop', test: 'develop', update: 'merge', show: 'merge', gate: 'merge', merge: 'merge', report: 'merge', done: 'human' };
-const REQ_LANE_COLOR = { intake: 'var(--muted)', plan: 'var(--accent)', develop: 'var(--orange)', merge: 'var(--merged)', human: 'var(--warn)', done: 'var(--ok)' };
+// The look and names of the lanes docket-gits starts with (app.js' lanes editor uses them too)
+const REQ_LANE_LOOK = { intake: ['var(--muted)', 'rf.lane.intake'], plan: ['var(--accent)', 'rf.lane.plan'], develop: ['var(--orange)', 'rf.lane.develop'], merge: ['var(--merged)', 'rf.lane.merge'], human: ['var(--warn)', 'rf.lane.human'], done: ['var(--ok)', 'rf.lane.done'] };
+const reqStepsOf = (job = null) => (job?.steps?.length ? job.steps : DocketFlowSteps.stepsOf(board.config));
+const reqLanes = () => DocketFlowSteps.lanesFor(board.config?.lanes?.requirements, reqStepsOf()).map((l) => ({
+  ...l, label: l.name || (REQ_LANE_LOOK[l.id] ? tr(REQ_LANE_LOOK[l.id][1]) : l.id), color: REQ_LANE_LOOK[l.id]?.[0] || 'var(--muted)',
+}));
 
 let reqShown = '';
 let reqAttnOnly = false;
@@ -25,14 +28,13 @@ function reqCurrent(r) {
   return parts.find((p) => ['held', 'failed', 'running'].includes(p.job?.state)) || parts.find((p) => p.job?.state !== 'done') || parts[parts.length - 1];
 }
 
-// The lane a card sits in: its current job's step, the human lane while it waits after its report, done once every
-// repository is done
-function reqLane(r) {
-  if (!r.job) return 'intake';
-  const j = reqCurrent(r).job;
-  if (!j || j.state === 'done') return 'done';
-  if (j.state === 'held' && j.hold === 'human' && j.after === 'report') return 'human';
-  return REQ_LANE_OF[j.step] || 'plan';
+// The lane a card sits in: the one its state is in (not started, its current job's step, waiting for the user after
+// the last step, done once every repository is done). A step the workspace no longer has goes with the first step's
+function reqLane(r, lanes = reqLanes()) {
+  const j = r.job ? reqCurrent(r).job : null;
+  const state = r.job && !j ? 'done' : DocketFlowSteps.stateOf(j, reqStepsOf(j));
+  const first = reqStepsOf()[0].id;
+  return (lanes.find((l) => l.states.includes(state)) || lanes.find((l) => l.states.includes(first)) || lanes[0]).id;
 }
 
 // Whether the card needs the user: something to decide or answer, or a step that failed, in any repository
@@ -42,7 +44,15 @@ function reqAttn(r) {
   return r.check?.status === 'failed' || (r.check?.status === 'done' && r.check.questions.length > 0 && r.check.hash === r.draftHash);
 }
 
-const reqStep = (step) => tr(`req.step.${REQ_STEPS.includes(step) ? step : 'plan'}`);
+// A step's name: docket-gits' own in the page's language, one the user added by its name or skill
+function reqStepName(id, steps) {
+  if (id === 'done' || DocketFlowSteps.BUILTIN.includes(id)) return tr(`req.step.${id}`);
+  const s = steps.find((x) => x.id === id);
+  return s ? s.name || s.skill : id;
+}
+const reqStep = (step, job = null) => reqStepName(step, reqStepsOf(job));
+// A state of the requirements board, for the lanes editor (app.js)
+const reqStateLabel = (st, steps) => (['intake', 'waiting', 'done'].includes(st) ? tr(`st.requirements.${st}`) : reqStepName(st, steps));
 // Busy: a job runs, or waits its turn while none of the others waits for the user or failed
 const reqBusy = (r) => {
   const jobs = reqParts(r).map((p) => p.job);
@@ -66,9 +76,9 @@ function reqChips(r, part = null) {
     return chip('draft', tr('rf.draft'));
   }
   const out = [];
-  if (j.state === 'running') out.push(chip('', `<span class="spin"></span> ${esc(reqStep(j.step))}`));
+  if (j.state === 'running') out.push(chip('', `<span class="spin"></span> ${esc(reqStep(j.step, j))}`));
   else if (j.state === 'queued') out.push(chip('', tr('req.state.queued')));
-  else if (j.state === 'held') out.push(chip('hold', j.hold === 'human' ? tr('rf.waitAfter', { step: esc(reqStep(j.after)) }) : tr('req.state.held'), tr(`req.hold.${j.hold}`)));
+  else if (j.state === 'held') out.push(chip('hold', j.hold === 'human' ? tr('rf.waitAfter', { step: esc(reqStep(j.after, j)) }) : tr('req.state.held'), tr(`req.hold.${j.hold}`)));
   else if (j.state === 'failed') out.push(chip('err', tr('req.state.failed')));
   // Together: through its checks, waiting for the other repositories before the merges
   else if (j.state === 'ready') out.push(chip('', tr('req.state.ready')));
@@ -92,7 +102,8 @@ function reqCard(r) {
 
 function renderRequirements() {
   const list = board.requirements || [];
-  const sig = JSON.stringify([list, lang, reqAttnOnly]);
+  const lanes = reqLanes();
+  const sig = JSON.stringify([list, lang, reqAttnOnly, lanes]);
   if (sig !== reqShown) {
     reqShown = sig;
     const attn = list.filter(reqAttn).length;
@@ -101,10 +112,11 @@ function renderRequirements() {
     $('#requirements').innerHTML = `<div class="req-bar"><h2>${tr('req.head')}</h2><span class="grow"></span>
         <button data-req-attn class="${reqAttnOnly ? 'on' : ''}" aria-pressed="${reqAttnOnly}" ${attn || reqAttnOnly ? '' : 'disabled'}>${tr('rf.attn', { n: attn })}</button></div>
       <p class="muted">${tr('req.help')}</p>
-      <div class="board req-board">${REQ_LANES.map((l) => {
-        const cards = shown.filter((r) => reqLane(r) === l).sort((a, b) => b.createdAt - a.createdAt);
-        const add = l === 'intake' ? `<span class="grow"></span><button data-req-new ${repos.length ? '' : `disabled title="${esc(tr('req.noRepos'))}"`}>${tr('rf.add')}</button>` : '';
-        return `<section class="lane" data-req-lane="${l}"><h2><span class="dot" style="border-color:${REQ_LANE_COLOR[l]}"></span>${tr(`rf.lane.${l}`)}<span class="count">${cards.length}</span>${add}</h2>
+      <div class="board req-board">${lanes.map((l) => {
+        const cards = shown.filter((r) => reqLane(r, lanes) === l.id).sort((a, b) => b.createdAt - a.createdAt);
+        // New requirements start in the lane of the cards not started yet
+        const add = l.states.includes('intake') ? `<span class="grow"></span><button data-req-new ${repos.length ? '' : `disabled title="${esc(tr('req.noRepos'))}"`}>${tr('rf.add')}</button>` : '';
+        return `<section class="lane" data-req-lane="${esc(l.id)}"><h2><span class="dot" style="border-color:${l.color}"></span>${esc(l.label)}<span class="count">${cards.length}</span>${add}</h2>
           ${cards.map(reqCard).join('') || `<div class="muted" style="padding:4px">${tr('none')}</div>`}</section>`;
       }).join('')}</div>
       ${repos.length ? '' : `<p><a href="#settings">${tr('req.noRepos')}</a></p>`}`;
@@ -202,7 +214,7 @@ function reqTabBody(r, tab, part) {
   const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${esc(rd.code || '—')}</td>
     <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>` : '—'}</td>
     <td>${rd.findings ? rd.findings.length : '—'}</td></tr>`).join('');
-  return `<div class="form-row"><label>${tr('rf.now')}</label><div class="chips">${reqChips(r, part)}<span class="chip">${esc(reqStep(j.step))}</span></div></div>
+  return `<div class="form-row"><label>${tr('rf.now')}</label><div class="chips">${reqChips(r, part)}<span class="chip">${esc(reqStep(j.step, j))}</span></div></div>
     ${j.pr ? `<div class="form-row"><label>${tr('rf.pr')}</label><span>${reqPrHtml(part.repo, j.pr)}</span></div>` : ''}
     ${j.gate ? `<div class="form-row"><label>${tr('rf.gate')}</label><span>${j.gate.off ? tr('rf.gateOff') : j.gate.risky.length ? `${j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(' ')}${j.gate.approved ? ` <span class="chip ok">${tr('rf.approved')}</span>` : ''}` : tr('rf.gateClear')}</span></div>` : ''}
     ${rows ? `<table class="repos req-rounds"><thead><tr><th>${tr('rf.round')}</th><th>${tr('rf.code')}</th><th>${tr('rf.tests')}</th><th>${tr('rf.findings')}</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
@@ -407,10 +419,54 @@ const FLOW_ASK_STEPS = ['check', 'report'];
 const FLOW_HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
 const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };
 const flowViewsOf = (cfg) => (Array.isArray(cfg.flowViews) ? cfg.flowViews : board.flow?.samples || []);
+
+// ---- The flow's steps (flowsteps.js): AI steps can be added, removed and moved; the server's steps stay as they are ----
+const FLOW_KINDS = Object.keys(DocketFlowSteps.AI);
+// The step skills that fit a kind of step: the plugin's and the user's own that declare its input and output (sk: the
+// settings dialog's /api/skills/app answer)
+function flowStepSkills(kind, sk) {
+  const io = DocketFlowSteps.AI[kind];
+  const fits = (s) => s.layer === 'step' && s.input === io.input && s.output === io.output;
+  return [...(sk?.skills || []).filter(fits).map((s) => `docket-gits:${s.name}`), ...(sk?.user || []).filter(fits).map((s) => s.name)];
+}
+// What breaks the steps being edited, in the page's language (null: they keep the chain)
+function flowStepsProblem(list) {
+  const r = DocketFlowSteps.cleanSteps(list);
+  if (!r.error) return null;
+  const p = { ...r.error.params };
+  for (const k of ['step', 'other']) if (p[k]) p[k] = reqStepName(p[k], list);
+  if (p.taker) p.taker = reqStepName(p.taker, list);
+  return tr(`err.${r.error.code}`, p);
+}
+function flowStepsHtml(cfg, sk) {
+  const list = DocketFlowSteps.stepsOf({ flowSteps: Array.isArray(cfg.flowSteps) ? cfg.flowSteps : null });
+  const steps = Array.isArray(cfg.flowSteps) ? cfg.flowSteps : list;
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+  const rows = steps.map((s, i) => {
+    const kind = DocketFlowSteps.kindOf(s);
+    const server = DocketFlowSteps.isServer(s);
+    const io = DocketFlowSteps.AI[kind];
+    const own = !DocketFlowSteps.BUILTIN.includes(s.id);
+    const name = own ? `<input data-fst="name" data-fst-i="${i}" maxlength="40" value="${esc(s.name || '')}" placeholder="${esc(s.skill || '')}" aria-label="${esc(tr('rf.st.name'))}"> <span class="muted">${tr(`rf.ai.${kind}`)}</span>` : esc(tr(`req.step.${s.id}`));
+    const skill = server ? `<span class="muted">${tr('rf.st.fixed')}</span>`
+      : own ? `<select data-fst="skill" data-fst-i="${i}" aria-label="${esc(tr('rf.st.skill'))}">${[...new Set([...(s.skill ? [s.skill] : []), ...flowStepSkills(kind, sk)])].map((ref) => opt(ref, ref, s.skill)).join('')}</select>`
+        : `<span class="muted">${tr('rf.st.slotSkill')}</span>`;
+    const btns = server ? '' : `<button data-fst-move="-1" data-fst-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-fst-move="1" data-fst-i="${i}" ${i === steps.length - 1 ? 'disabled' : ''} aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-fst-del data-fst-i="${i}">${tr('lanes.remove')}</button>`;
+    return `<tr><td>${i + 1}</td><td>${name}${server ? ` <span class="chip">${tr('rf.st.server')}</span>` : ''}</td><td>${io ? `<code>${io.input}</code> → <code>${io.output}</code>` : '<span class="muted">—</span>'}</td><td>${skill}</td><td class="lane-btns">${btns}</td></tr>`;
+  }).join('');
+  const problem = flowStepsProblem(steps);
+  return `<h4>${tr('rf.st.title')}</h4>
+      <p class="muted">${tr('rf.st.help')}</p>
+      <table class="repos flow-steps"><thead><tr><th></th><th>${tr('rf.st.step')}</th><th>${tr('sk.io')}</th><th>${tr('rf.st.skill')}</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      ${problem ? `<p class="chip err" data-fst-problem>${esc(problem)}</p>` : ''}
+      <p><select data-fst-kind aria-label="${esc(tr('rf.st.kind'))}">${FLOW_KINDS.map((k) => opt(k, tr(`rf.ai.${k}`), '')).join('')}</select> <button data-fst-add ${steps.length >= DocketFlowSteps.MAX_STEPS ? 'disabled' : ''}>${tr('rf.st.add')}</button> <button data-fst-reset ${Array.isArray(cfg.flowSteps) ? '' : 'disabled'}>${tr('rf.st.reset')}</button></p>`;
+}
+// The steps as an editable list in cfg (a copy of docket-gits' own the first time)
+const flowStepsEdit = (cfg) => (Array.isArray(cfg.flowSteps) ? cfg.flowSteps : (cfg.flowSteps = structuredClone(DocketFlowSteps.DEFAULT_STEPS)));
 const newFlowId = () => Math.random().toString(36).slice(2, 10);
 
 const FlowSettings = {
-  html(cfg) {
+  html(cfg, sk = null) {
     const views = flowViewsOf(cfg);
     const repos = Object.keys(cfg.repos || {});
     const methods = cfg.flowMethods || [];
@@ -455,6 +511,7 @@ const FlowSettings = {
       ${Array.isArray(cfg.flowViews) ? '' : `<p class="muted">${tr('rf.s.samples')}</p>`}
       <table class="repos flow-views"><thead><tr><th>${tr('rf.s.viewName')}</th><th>${tr('rf.s.how')}</th><th>${tr('rf.s.check')}</th><th>${tr('rf.s.when')}</th><th>${tr('rf.required')}</th><th></th></tr></thead><tbody>${viewRows}</tbody></table>
       <p><button data-fv-add ${views.length >= 50 ? 'disabled' : ''}>${tr('rf.s.addCheck')}</button> <button data-fv-samples ${Array.isArray(cfg.flowViews) ? '' : 'disabled'}>${tr('rf.s.useSamples')}</button></p>
+      ${flowStepsHtml(cfg, sk)}
       <h4>${tr('rf.s.waits')}</h4>
       <p class="muted">${tr('rf.s.waitsHelp')}</p>
       ${FLOW_HUMAN_STEPS.map((s) => `<div class="form-row"><label><input type="checkbox" data-fh="${s}" ${cfg.flowHuman?.[s] ? 'checked' : ''}> ${tr(`rf.s.wait.${s}`)}</label></div>`).join('')}
@@ -487,6 +544,11 @@ const FlowSettings = {
 
   // An edit in the pane: true when it changes what the pane shows
   input(t, cfg) {
+    if (t.dataset.fst) {
+      const s = flowStepsEdit(cfg)[Number(t.dataset.fstI)];
+      s[t.dataset.fst] = t.value;
+      return t.dataset.fst === 'skill';
+    }
     if (t.dataset.fv) {
       if (!Array.isArray(cfg.flowViews)) cfg.flowViews = structuredClone(flowViewsOf(cfg));
       const v = cfg.flowViews[Number(t.dataset.fvI)];
@@ -526,8 +588,30 @@ const FlowSettings = {
   },
 
   // A button in the pane: true when it was one of the pane's (and the pane must be drawn again)
-  async click(t, cfg) {
-    const i = Number(t.dataset.fvI ?? t.dataset.fmI ?? t.dataset.fpI);
+  async click(t, cfg, sk = null) {
+    const i = Number(t.dataset.fvI ?? t.dataset.fmI ?? t.dataset.fpI ?? t.dataset.fstI);
+    if (t.dataset.fstMove || t.matches('[data-fst-del]')) {
+      const steps = flowStepsEdit(cfg);
+      if (t.dataset.fstMove) {
+        const j = i + Number(t.dataset.fstMove);
+        if (j >= 0 && j < steps.length) [steps[i], steps[j]] = [steps[j], steps[i]];
+      } else if (!DocketFlowSteps.isServer(steps[i])) steps.splice(i, 1);
+      return true;
+    }
+    if (t.matches('[data-fst-add]')) {
+      // A new step of the kind picked, with the first skill that fits, after the last step of that kind (or last)
+      const steps = flowStepsEdit(cfg);
+      const kind = t.parentElement.querySelector('[data-fst-kind]').value;
+      let n = 1;
+      while (steps.some((s) => s.id === `step-${n}`)) n++;
+      const at = steps.map((s) => DocketFlowSteps.kindOf(s)).lastIndexOf(kind);
+      steps.splice(at < 0 ? steps.length : at + 1, 0, { id: `step-${n}`, slot: kind, skill: flowStepSkills(kind, sk)[0] || `docket-gits:step-${kind}`, name: '' });
+      return true;
+    }
+    if (t.matches('[data-fst-reset]')) {
+      cfg.flowSteps = null;
+      return true;
+    }
     if (t.dataset.fvMove || t.matches('[data-fv-del], [data-fv-add]')) {
       if (!Array.isArray(cfg.flowViews)) cfg.flowViews = structuredClone(flowViewsOf(cfg));
       const v = cfg.flowViews;

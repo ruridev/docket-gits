@@ -33,7 +33,11 @@ const LANE_LOOK = {
 };
 // Tab badges count cards waiting on someone: review requests and reviews under way, and every lane of my pull requests
 const BADGE_STATES = ['requested', 'queued', 'reviewing'];
-const defaultLaneName = (v, id) => (LANE_LOOK[v][id] ? tr(LANE_LOOK[v][id][1]) : '');
+// The requirements board's look is flowpage.js' (REQ_LANE_LOOK)
+const defaultLaneName = (v, id) => {
+  const look = (v === 'requirements' ? REQ_LANE_LOOK : LANE_LOOK[v])[id];
+  return look ? tr(look[1]) : '';
+};
 const laneDefs = (v, lanes = board.config?.lanes) => DocketLanes.lanesOf(lanes, v).map((l) => ({
   ...l, view: v, label: l.name || defaultLaneName(v, l.id) || l.id, color: LANE_LOOK[v][l.id]?.[0] || 'var(--muted)',
   badge: v === 'receive' || l.states.some((st) => BADGE_STATES.includes(st)),
@@ -1402,7 +1406,7 @@ async function openSettings() {
   const PANE_KEYS = {
     workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
-    'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
+    'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1419,18 +1423,25 @@ async function openSettings() {
   let easyOk = false;
   // Marks a setting that is the same in every workspace
   const allWs = `<span class="all-ws">${tr('allWs')}</span>`;
-  // Lanes being edited: both boards, valid by construction (every state picks exactly one lane)
-  const VIEWS = ['review', 'receive'];
-  let lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.lanesOf(cfg.lanes, v))]));
+  // Lanes being edited: the three boards, valid by construction (every state picks exactly one lane). The
+  // requirements board's states are the steps being edited (flowsteps.js): its lanes are fitted to them
+  const VIEWS = ['review', 'receive', 'requirements'];
+  const reqStepsNow = () => DocketFlowSteps.stepsOf(cfg);
+  const lanesOfView = (lanes, v) => (v === 'requirements' ? DocketFlowSteps.lanesFor(lanes?.requirements, reqStepsNow()) : DocketLanes.lanesOf(lanes, v));
+  const statesOfView = (v) => (v === 'requirements' ? DocketFlowSteps.statesOf(reqStepsNow()) : DocketLanes.STATES[v]);
+  const stateLabel = (v, st) => (v === 'requirements' ? reqStateLabel(st, reqStepsNow()) : tr(`st.${v}.${st}`));
+  let lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(lanesOfView(cfg.lanes, v))]));
   let lanesChanged = false;
+  const lanesToSave = () => ({ ...lanesDraft, requirements: DocketFlowSteps.lanesFor(lanesDraft.requirements, reqStepsNow()) });
   const lanesEditor = () => VIEWS.map((v) => {
+    if (v === 'requirements') lanesDraft.requirements = DocketFlowSteps.lanesFor(lanesDraft.requirements, reqStepsNow());
     const lanes = lanesDraft[v];
     const label = (l) => l.name || defaultLaneName(v, l.id) || l.id;
     return `<h4>${tr(`tab.${v}`)}</h4>
       <table class="repos lanes-edit"><tbody>${lanes.map((l, i) => `<tr><td><input data-lane-v="${v}" data-lane-i="${i}" maxlength="40" value="${esc(l.name)}" placeholder="${esc(defaultLaneName(v, l.id) || tr('lanes.newName'))}"></td>
         <td class="lane-btns"><button data-lane-move="-1" data-lane-v="${v}" data-lane-i="${i}" title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}" ${i === 0 ? 'disabled' : ''}>↑</button><button data-lane-move="1" data-lane-v="${v}" data-lane-i="${i}" title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}" ${i === lanes.length - 1 ? 'disabled' : ''}>↓</button><button data-lane-del data-lane-v="${v}" data-lane-i="${i}" ${lanes.length === 1 ? 'disabled' : ''}>${tr('lanes.remove')}</button></td></tr>`).join('')}</tbody></table>
       <p><button data-lane-add="${v}" ${lanes.length >= DocketLanes.MAX_LANES ? 'disabled' : ''}>${tr('lanes.add')}</button></p>
-      <table class="repos"><thead><tr><th>${tr('lanes.state')}</th><th>${tr('lanes.states')}</th></tr></thead><tbody>${DocketLanes.STATES[v].map((st) => `<tr><td>${tr(`st.${v}.${st}`)}</td>
+      <table class="repos"><thead><tr><th>${tr('lanes.state')}</th><th>${tr('lanes.states')}</th></tr></thead><tbody>${statesOfView(v).map((st) => `<tr><td>${esc(stateLabel(v, st))}</td>
         <td><select data-state-v="${v}" data-state="${st}">${lanes.map((l, i) => `<option value="${i}" ${l.states.includes(st) ? 'selected' : ''}>${esc(label(l))}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
   }).join('');
   const redrawLanes = () => { dlg.querySelector('[data-lanes-edit]').innerHTML = lanesEditor(); };
@@ -1446,7 +1457,11 @@ async function openSettings() {
       <div class="form-row"><label><input type="checkbox" data-chk="on" data-chk-i="${i}" ${c.on !== false ? 'checked' : ''}> ${tr('chk.on')}</label><span class="lane-btns"><button data-chk-move="-1" data-chk-i="${i}" ${i === 0 ? 'disabled' : ''} title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-chk-move="1" data-chk-i="${i}" ${i === cfg.checks.length - 1 ? 'disabled' : ''} title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-chk-del data-chk-i="${i}">${tr('lanes.remove')}</button></span></div>
     </div>`).join('')}<p><button data-chk-add ${cfg.checks.length >= 10 ? 'disabled' : ''}>${tr('chk.add')}</button></p>`;
   const redrawChecks = () => { dlg.querySelector('[data-checks-edit]').innerHTML = checksEditor(); };
-  const redrawFlow = () => { dlg.querySelector('[data-flow-settings]').innerHTML = FlowSettings.html(cfg); };
+  // The steps edited there are the requirements board's states: its lanes are drawn again with them
+  const redrawFlow = () => {
+    dlg.querySelector('[data-flow-settings]').innerHTML = FlowSettings.html(cfg, appSk);
+    redrawLanes();
+  };
   let pane = nextSettingsPane || PANES[0];
   nextSettingsPane = null;
   // Unlike other settings, the screen theme is applied and saved immediately (so you can preview while choosing)
@@ -1590,7 +1605,7 @@ async function openSettings() {
           ${resetBtn('agent-checks')}
         </div>
         <div class="settings-pane" data-pane-body="agent-flow">
-          <div data-flow-settings>${FlowSettings.html(cfg)}</div>
+          <div data-flow-settings>${FlowSettings.html(cfg, appSk)}</div>
           ${resetBtn('agent-flow')}
         </div>
         <div class="settings-pane" data-pane-body="agent-roadmap">
@@ -1754,7 +1769,7 @@ async function openSettings() {
           }
         }
         if (kind(imported.lanes) === 'object') {
-          lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.lanesOf(imported.lanes, v))]));
+          lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(lanesOfView(imported.lanes, v))]));
           lanesChanged = true;
         }
         // A file from before the layers has roles instead of steps, and maybe its own prompts (the per-repository
@@ -1788,7 +1803,7 @@ async function openSettings() {
     const t = ev.target;
     // A redraw would reformat the textarea being edited, so only toggle visibility
     if (t.dataset.themePick !== undefined) return setTheme(t.dataset.themePick);
-    if (t.closest('[data-flow-settings]') && await FlowSettings.click(t, cfg)) return redrawFlow();
+    if (t.closest('[data-flow-settings]') && await FlowSettings.click(t, cfg, appSk)) return redrawFlow();
     // Copy to customise: a default skill of any layer under a new name into the user's skills folder (a copied step
     // skill can then be picked for its step)
     if (t.matches('[data-sk-copy]')) {
@@ -1891,7 +1906,7 @@ async function openSettings() {
     const reset = t.dataset.paneReset;
     if (reset) {
       if (reset === 'lanes') {
-        lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(DocketLanes.DEFAULT_LANES[v])]));
+        lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(lanesOfView(null, v))]));
         lanesChanged = true;
       }
       if (reset === 'theme') return setTheme('');
@@ -1917,7 +1932,7 @@ async function openSettings() {
       // runEnv may hold passwords: it stays on this machine
       const { consentVersion, runEnv: _env, ...config } = cfg;
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify({ config: { ...config, ...(lanesChanged && { lanes: lanesDraft }) }, uiLang, theme: uiTheme }, null, 2)], { type: 'application/json' }));
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({ config: { ...config, ...(lanesChanged && { lanes: lanesToSave() }) }, uiLang, theme: uiTheme }, null, 2)], { type: 'application/json' }));
       a.download = 'docket-settings.json';
       a.click();
       URL.revokeObjectURL(a.href);
@@ -1927,7 +1942,7 @@ async function openSettings() {
       // On failure, keep the dialog open with the inputs intact and notify
       try {
         // runModeConfirm: the user ticked the easy mode warning (the server refuses easy mode without it)
-        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesDraft }), uiLang, runModeConfirm: easyOk } });
+        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesToSave() }), uiLang, runModeConfirm: easyOk } });
         if (wsName.trim() !== board.workspace?.name) await api('/api/workspaces', { method: 'PUT', body: { id: board.workspace.id, name: wsName } });
       } catch (err) {
         return toast(err.message);
