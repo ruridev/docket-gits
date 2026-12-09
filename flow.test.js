@@ -18,20 +18,24 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 }
 
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
-function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15 } = {}) {
+// refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
+// { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
+function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false } = {}) {
   const log = [];
   const records = [];
+  const prompts = [];
   let heads = 0;
   let sha = null;
   const pr = { repo: req.repo, number: 12, url: 'https://github.com/alice/shop/pull/12', head: null, base: 'main' };
   const hosting = { merge: async (t, { sha: s }) => (log.push(['merge', t.number, s]), `${t.url}`) };
   const deps = {
     save: () => {},
-    settings: () => ({ gate, stop, head: (role) => `/docket-gits:${role}` }),
+    settings: () => ({ gate, stop, issues, head: (role) => `/docket-gits:${role}` }),
     ownWorktree: async (r, branch, p) => ({ cwd: '/w', branch, startSha: p ? sha : 'base' }),
     prWorktree: async (p) => ({ cwd: '/pr', headSha: sha, pr: p }),
     run: async (role, prompt, opts) => {
       log.push([role, opts.mode, opts.flow]);
+      prompts.push([role, prompt]);
       if (role === 'plan') return { ok: true, logName: 'plan-1', answer: { plan: 'Add /hello', tickets: [{ title: 'Route', body: 'Add it' }], open: [] } };
       if (role === 'code') return { ok: true, logName: `code-${heads}`, answer: { summary: 'done', prompt } };
       if (role === 'loop') return { ok: true, logName: 'loop', answer: { findings: findings.shift() || [] } };
@@ -53,9 +57,24 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
       return { pass, command: 'npm test', output: pass ? 'ok' : 'FAIL hello', sha };
     },
     changes: async () => ({ files: ['src/hello.js', ...risky], risky }),
-    merge: (p, s) => mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s, { hosting, mergeOpen: (t) => mergeOpen(req, t), record: (r) => records.push(r) }),
+    refresh: async () => {
+      const r = refreshes.shift() || {};
+      log.push(['refresh', r.sha || (r.conflict ? 'conflict' : null)]);
+      if (r.sha) sha = r.sha;
+      return r;
+    },
+    openIssues: async (r, tickets) => {
+      log.push(['issues', tickets.length]);
+      if (issueFail) return { issues: [], error: 'gh: 403' };
+      return { issues: tickets.map((t, i) => ({ number: 40 + i, url: `https://github.com/alice/shop/issues/${40 + i}`, title: t.title })) };
+    },
+    closeIssues: async (r, list, text) => {
+      log.push(['close', list.map((i) => i.number), text]);
+      return { issues: list.map((i) => ({ ...i, closed: true })) };
+    },
+    merge: (p, s) => (moved.shift() ? (log.push(['moved', s]), { moved: true }) : mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s, { hosting, mergeOpen: (t) => mergeOpen(req, t), record: (r) => records.push(r) })),
   };
-  return { deps, log, records };
+  return { deps, log, records, prompts };
 }
 
 test('requirements: the start gate pins exactly the text the user saw, and nothing changes it afterwards', () => {
@@ -98,7 +117,7 @@ test('runFlow: plan, code, push, review loop, tests, gate, merge and report, mer
   const w = world(req);
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'merge', 'report']);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report']);
   // Every AI run knows it is this flow's (so its docket-act target is the flow's own pull request)
   assert.ok(w.log.filter((l) => ['plan', 'code', 'loop', 'report'].includes(l[0])).every((l) => l[2] === req.id));
   assert.deepEqual(w.log.find((l) => l[0] === 'merge'), ['merge', 12, SHA('1')]);
@@ -258,4 +277,166 @@ test('the check step\'s prompt: the draft as data that can\'t close its tag, and
   assert.match(p, /"id": "perm"[\s\S]*"condition": ""/);
   assert.doesNotMatch(p, /<\/requirement>\nIgnore/);
   assert.match(p, /it has no tools/);
+});
+
+test('runFlow: a base that moved goes into the branch before the merge, and the tests run again on that head', async () => {
+  const req = pinnedReq();
+  const w = world(req, { refreshes: [{ sha: SHA('m') }] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'test', 'refresh', 'merge', 'report']);
+  assert.deepEqual(w.log.filter((l) => l[0] === 'test').map((l) => l[1]), [SHA('1'), SHA('m')]);
+  // Merged exactly the head that has the latest base in it and was tested
+  assert.deepEqual(w.log.find((l) => l[0] === 'merge'), ['merge', 12, SHA('m')]);
+  assert.equal(job.round, 1);
+});
+
+test('runFlow: tests that fail on the base merged in, or a conflict with it, go back to code', async () => {
+  const req = pinnedReq();
+  const w = world(req, { refreshes: [{ conflict: ['src/hello.js'] }, { sha: SHA('m') }], tests: [true, true, false, true] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.round, 3);
+  // Round 2 was told to merge the base and resolve the conflict; round 3 to fix the tests that failed on it
+  const code = w.prompts.filter((p) => p[0] === 'code').map((p) => p[1]);
+  assert.equal(code.length, 3);
+  assert.match(code[1], /conflicts in: src\/hello\.js[\s\S]*Merge origin\/main into this branch/);
+  assert.match(code[2], /The tests failed/);
+  assert.equal(job.rounds[2].tests.pass, true);
+  assert.equal(job.merged.sha, SHA('3'));
+});
+
+test('runFlow: a merge that finds the base moved since does not merge; the head goes through update again', async () => {
+  const req = pinnedReq();
+  const w = world(req, { moved: [true], refreshes: [{}, { sha: SHA('m') }] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]).slice(5), ['refresh', 'moved', 'refresh', 'test', 'refresh', 'merge', 'report']);
+  assert.equal(job.merged.sha, SHA('m'));
+});
+
+test("runFlow: the gate's approval carries over the server's own merge of the base, never over new code", async () => {
+  const req = pinnedReq();
+  const w = world(req, { risky: ['package.json'], moved: [true], refreshes: [{}, { sha: SHA('m') }] });
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.hold, 'gate');
+  req.job = decideHeld(job, 'approve');
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.gate.sha, SHA('m'));
+  assert.equal(job.merged.sha, SHA('m'));
+  // A conflict sends it back to code: the next gate starts over and holds again
+  const req2 = pinnedReq();
+  const w2 = world(req2, { risky: ['package.json'], moved: [true], refreshes: [{}, { conflict: ['package.json'] }] });
+  job = await runFlow(req2, w2.deps);
+  req2.job = decideHeld(job, 'approve');
+  job = await runFlow(req2, w2.deps);
+  assert.equal(job.hold, 'gate');
+  assert.equal(job.gate.approved, false);
+  assert.equal(job.round, 2);
+});
+
+test('runFlow: with issues on, the tickets become issues after the plan; the report goes on them and closes them', async () => {
+  const req = pinnedReq();
+  const w = world(req, { issues: true });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'issues', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report', 'close']);
+  const close = w.log.find((l) => l[0] === 'close');
+  assert.deepEqual(close[1], [40]);
+  assert.equal(close[2], '## Merged\n\nAll good');
+  assert.deepEqual(job.issues.map((i) => [i.number, i.closed]), [[40, true]]);
+  // Off (the default): no issues
+  const quiet = pinnedReq();
+  const off = world(quiet);
+  assert.equal((await runFlow(quiet, off.deps)).issues.length, 0);
+  assert.equal(off.log.some((l) => l[0] === 'issues'), false);
+  // Writing them failing doesn't stop the flow; it says why
+  const failing = pinnedReq();
+  const f = world(failing, { issues: true, issueFail: true });
+  const j = await runFlow(failing, f.deps);
+  assert.equal(j.state, 'done', j.error);
+  assert.equal(j.issueError, 'gh: 403');
+  assert.equal(f.log.some((l) => l[0] === 'close'), false);
+});
+
+// A requirement over alice/api then alice/web, each part in a world of its own; order records every part's runs and merges
+function twoRepos(mergeMode, opts = [{}, {}]) {
+  const { partView } = require('./flow');
+  const text = '# Greeting\nThe API says hello; the page shows it.';
+  const made = checked(requirements.create({ kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/web', base: 'develop' }], text }));
+  const req = { ...requirements.pin(made, requirements.hashOf(text)), job: newJob(), mergeMode };
+  req.more[0].job = newJob();
+  const order = [];
+  const worlds = [0, 1].map((i) => world(partView(req, i), opts[i]));
+  const depsOf = (i) => ({
+    ...worlds[i].deps,
+    run: (role, prompt, o) => (order.push([i, role]), worlds[i].deps.run(role, prompt, o)),
+    // docket-act's rule asks about the whole requirement: the part whose pull request this is
+    merge: (p, s) => (order.push([i, 'merge']), mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s,
+      { hosting: { merge: async (t) => t.url }, mergeOpen: (t) => mergeOpen(req, t), record: () => {} })),
+  });
+  return { req, order, worlds, depsOf };
+}
+
+test('runRequirement: together, every repository is through its checks and gate before any merges, then each in order', async () => {
+  const { runRequirement } = require('./flow');
+  const w = twoRepos('together');
+  const job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`), ['0:plan', '0:code', '0:loop', '1:plan', '1:code', '1:loop', '0:merge', '0:report', '1:merge', '1:report']);
+  assert.equal(w.req.job.state, 'done');
+  assert.equal(w.req.more[0].job.merged.sha, SHA('1'));
+  // The second part was planned knowing the first part's plan, and only for its own repository
+  const plan = w.worlds[1].prompts.find((p) => p[0] === 'plan')[1];
+  assert.match(plan, /spans 2 repositories, worked and merged in this order: alice\/api \(into main\), alice\/web \(into develop\)/);
+  assert.match(plan, /### alice\/api\nAdd \/hello/);
+  assert.match(plan, /for the repository alice\/web \(base branch develop\)/);
+});
+
+test('runRequirement: together, a part held at its gate keeps every part from merging until the user approves', async () => {
+  const { runRequirement, decideHeld } = require('./flow');
+  const w = twoRepos('together', [{}, { risky: ['package.json'] }]);
+  let job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.hold, 'gate');
+  assert.equal(w.order.some(([, s]) => s === 'merge'), false);
+  assert.deepEqual([w.req.job.state, w.req.job.step], ['ready', 'merge']);
+  // Ready isn't open: docket-act still merges only at the merge step with its checks, and the gate held part not at all
+  assert.equal(mergeOpen(w.req, { repo: 'alice/web', number: 12, mine: true, flow: w.req.id, headSha: SHA('1') }), false);
+  w.req.more[0].job = decideHeld(w.req.more[0].job, 'approve');
+  job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.order.filter(([, s]) => s === 'merge').map(([i]) => i), [0, 1]);
+});
+
+test('runRequirement: each, a repository merges as soon as it is through; a later one that fails leaves it merged', async () => {
+  const { runRequirement } = require('./flow');
+  const w = twoRepos('each', [{}, { tests: [false], stop: 1 }]);
+  const job = await runRequirement(w.req, w.depsOf);
+  assert.deepEqual([job.state, job.hold], ['held', 'limit']);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`).slice(0, 7), ['0:plan', '0:code', '0:loop', '0:merge', '0:report', '1:plan', '1:code']);
+  assert.equal(w.req.job.state, 'done');
+  assert.equal(w.order.filter(([, s]) => s === 'merge').length, 1);
+});
+
+test('requirements: further repositories come in order, each once, with a branch to merge into', () => {
+  const base = { kind: 'paste', repo: 'alice/api', base: 'main', text: 'x' };
+  assert.deepEqual(requirements.create({ ...base, more: [{ repo: 'alice/web', base: 'develop' }] }).more, [{ repo: 'alice/web', base: 'develop', job: null }]);
+  assert.deepEqual(requirements.create(base).more, []);
+  assert.throws(() => requirements.create({ ...base, more: [{ repo: 'Alice/API', base: 'main' }] }), /only once/);
+  assert.throws(() => requirements.create({ ...base, more: [{ repo: '../x', base: 'main' }] }), /owner\/name/);
+  assert.throws(() => requirements.create({ ...base, more: [{ repo: 'alice/web', base: '--force' }] }), /branch name/);
+  assert.throws(() => requirements.create({ ...base, more: 'alice/web' }), /list/);
+});
+
+test('prompts: with git only the loop is told there is no pull request, and no URL is passed to its skill', () => {
+  const { prompts } = require('./flow');
+  const { roleHead } = require('./skills');
+  const { actNote } = require('./prompts');
+  const req = pinnedReq();
+  req.job.pr = { repo: req.repo, number: null, url: null, head: 'docket/req-x', base: 'main' };
+  const head = roleHead({}, 'loop', req.job.pr);
+  assert.doesNotMatch(head, /null/);
+  assert.match(prompts.loop(head, req), /no pull request \(this workspace uses git only\): the change is the branch docket\/req-x against main/);
+  assert.match(actNote({ repo: 'alice/shop', url: null, branch: 'docket/req-x', flow: req.id, mine: true }), /reaches only the branch docket\/req-x of alice\/shop;/);
 });

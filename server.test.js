@@ -741,6 +741,15 @@ test('sanitizeConfig: folders runs can\'t read are kept normalized; anything els
   assert.deepEqual(DEFAULT_CONFIG.runDenyRead, []);
 });
 
+test("sanitizeConfig: the Git hosting is GitHub or git only; a repository's remote is a git address, never an option or a helper", () => {
+  assert.deepEqual(sanitizeConfig({ hosting: 'git' }), { hosting: 'git' });
+  assert.deepEqual(sanitizeConfig({ hosting: 'gitlab' }), {});
+  assert.equal(DEFAULT_CONFIG.hosting, 'github');
+  const remote = (r) => sanitizeConfig({ repos: { 'o/r': { test: 'npm test', remote: r } } }).repos['o/r'].remote;
+  for (const ok of ['https://git.example.com/o/r.git', 'ssh://git@git.example.com/o/r.git', 'git@git.example.com:o/r.git', 'file:///srv/git/r.git', path.resolve('/srv/git/r.git')]) assert.equal(remote(ok), ok);
+  for (const bad of ['ext::sh -c touch% /tmp/x', '--upload-pack=touch /tmp/x', 'fd::3', 'relative/r.git', 'https://a b', 'https://x\ny', '']) assert.equal(remote(bad), undefined, bad);
+});
+
 test('readTail: reads only the tail and drops the cut-off first line', () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-tail-')), 'a.out');
   fs.writeFileSync(file, 'line1\nline2\nline3\n');
@@ -1888,6 +1897,29 @@ test('HTTP requirements: the start gate pins only the text the user saw, with th
     assert.equal((await call('/api/requirements/draft', { id, text: 'Delete all orders.' })).status, 409);
     assert.equal((await call('/api/requirements/start', { id, seen: requirements.hashOf('Delete all orders.') })).status, 409);
     assert.equal((await board()).pinned.text, pinned.pinned.text);
+
+    // Over two repositories: each gets its job when it starts, and the merge mode of the settings is pinned with it
+    assert.equal((await call('/api/requirements', { kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/api', base: 'dev' }], text })).status, 400);
+    const two = (await (await call('/api/requirements', { kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/web', base: 'develop' }], text })).json()).id;
+    const twoOf = async () => (await (await call('/api/board')).json()).requirements.find((r) => r.id === two);
+    // Its checks are the section checks above: the required one answered, the other skipped
+    const twoCheck = (await twoOf()).check;
+    const twoAnswers = Object.fromEntries(twoCheck.questions.filter((q) => q.required).map((q) => [q.id, 'A CSV file downloads.']));
+    const twoSkipped = twoCheck.questions.filter((q) => !q.required).map((q) => q.id);
+    assert.equal((await call('/api/requirements/start', { id: two, seen: (await twoOf()).draftHash, answers: twoAnswers, skipped: twoSkipped })).status, 200);
+    let r2 = await twoOf();
+    for (let i = 0; i < 50 && r2.job.state !== 'failed'; i++) {
+      await new Promise((done) => setTimeout(done, 100));
+      r2 = await twoOf();
+    }
+    // The first repository stopped (no working directory); the second waits its turn, and was never started
+    assert.equal(r2.mergeMode, 'together');
+    assert.deepEqual([r2.job.state, r2.more[0].repo, r2.more[0].job.state, r2.more[0].job.step], ['failed', 'alice/web', 'queued', 'plan']);
+    // Nothing of the second is waiting for the user; the requirement can start over, every repository on a new branch
+    assert.equal((await call('/api/requirements/held', { id: two, part: 1, action: 'resume' })).status, 409);
+    assert.equal((await call('/api/requirements/restart', { id: two })).status, 200);
+    r2 = await twoOf();
+    assert.deepEqual([r2.job.attempt, r2.more[0].job.attempt], [2, 2]);
     // A content check needs the check step (an AI run, which can't start here): until it has run, nothing starts
     assert.equal((await call('/api/config', { flowViews: [{ name: 'Permissions', how: 'content', check: 'Who may use it?', required: true }] }, 'PUT')).status, 200);
     const other = (await (await call('/api/requirements', { kind: 'paste', repo: 'alice/shop', base: 'main', text })).json()).id;

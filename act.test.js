@@ -234,3 +234,39 @@ test('docket-act: a run that sent or queued a comment says so (wrote), so the bo
     await run.close();
   }
 });
+
+test("issueChecked: the flow writes issues only in its own repository, and comments and closes only the ones it opened", async () => {
+  const { issueChecked } = require('./act');
+  const { github } = require('./hosting');
+  const calls = [];
+  // GitHub's issue calls, through a gh that records what it is asked
+  const gh = async (args, input) => {
+    calls.push([args.slice(1).filter((a) => !a.startsWith('-')).join(' '), input && JSON.parse(input)]);
+    return JSON.stringify({ number: 31, html_url: 'https://github.com/alice/shop/issues/31' });
+  };
+  const records = [];
+  const deps = { hosting: github({ gh }), record: (r) => records.push(r) };
+  const own = { repo: 'alice/shop', flow: 'r1', flowRepo: 'alice/shop', issues: [] };
+  const opened = await issueChecked('issue-open', own, { title: 'Route', body: 'Add /hello' }, deps);
+  assert.deepEqual(opened, { ok: true, number: 31, url: 'https://github.com/alice/shop/issues/31' });
+  const mine = { ...own, issues: [31], number: 31 };
+  assert.equal((await issueChecked('issue-comment', mine, { body: 'Report' }, deps)).ok, true);
+  assert.equal((await issueChecked('issue-close', mine, {}, deps)).ok, true);
+  assert.deepEqual(calls, [
+    ['POST repos/alice/shop/issues', { title: 'Route', body: 'Add /hello' }],
+    ['POST repos/alice/shop/issues/31/comments', { body: 'Report' }],
+    ['PATCH repos/alice/shop/issues/31', { state: 'closed', state_reason: 'completed' }],
+  ]);
+  // Refused, and nothing reaches the hosting: another repository, an issue the flow didn't open, no flow
+  for (const [action, target] of [['issue-open', { ...own, repo: 'alice/other' }], ['issue-comment', { ...mine, number: 7 }], ['issue-close', { ...mine, number: 7 }], ['issue-open', { ...own, flow: undefined }]]) {
+    assert.equal((await issueChecked(action, target, { title: 't', body: 'b' }, deps)).ok, false, `${action} ${target.repo}#${target.number}`);
+  }
+  assert.equal(calls.length, 3);
+  assert.deepEqual(records.map((r) => r.outcome), ['sent', 'sent', 'sent', 'refused', 'refused', 'refused', 'refused']);
+  // Git only has no issues
+  const none = await issueChecked('issue-open', own, { title: 't' }, { hosting: gitOnly({ git: async () => '' }), record: () => {} });
+  assert.match(none.error, /no issues/);
+  // And a run can't ask for them through docket-act at all
+  const f = fakes({ mine: true });
+  for (const action of ['issue-open', 'issue-comment', 'issue-close']) assert.match((await handle({ target: { ...f.target, flow: 'r1' }, sent: 0, queued: [] }, { action, body: 'x' }, f.deps)).error, /unknown action/);
+});

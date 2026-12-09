@@ -260,8 +260,10 @@ function findClone(workdir, repo, depth = 3) {
   return found[0] || null;
 }
 
-// DOCKET_CLONE_BASE: a local folder of <owner>/<name>.git repositories to clone from instead of GitHub (tests)
-const remoteOf = (repo) => (process.env.DOCKET_CLONE_BASE ? path.join(process.env.DOCKET_CLONE_BASE, `${repo}.git`) : `https://github.com/${repo}.git`);
+// DOCKET_CLONE_BASE: a local folder of <owner>/<name>.git repositories to clone from instead of GitHub (tests).
+// The repository's remote in the settings (repos[repo].remote), else GitHub
+const remoteOf = (repo) => (process.env.DOCKET_CLONE_BASE ? path.join(process.env.DOCKET_CLONE_BASE, `${repo}.git`)
+  : current()?.config?.repos?.[repo]?.remote || `https://github.com/${repo}.git`);
 
 // The clone worktrees are made from, kept by docket-gits under HOME/repos. When the user has a clone of the
 // repository under workdir, its objects are borrowed (--reference), so the first clone is quick
@@ -286,10 +288,14 @@ function withLock(key, fn) {
 
 // The git config of runs and the setup command (GIT_CONFIG_GLOBAL): a name and email, nothing else. The workspace's
 // own (commitName, commitEmail), else the user's
-async function writeGitConfig(home = homeNow()) {
+async function commitIdentity() {
   const cfg = current()?.config || {};
   const get = (key, own) => (own?.trim() ? Promise.resolve(own.trim()) : git(['config', '--global', '--get', key]).then((v) => v.trim(), () => ''));
   const [name, email] = await Promise.all([get('user.name', cfg.commitName), get('user.email', cfg.commitEmail)]);
+  return { name, email };
+}
+async function writeGitConfig(home = homeNow()) {
+  const { name, email } = await commitIdentity();
   const quote = (v) => `"${v.replace(/[\\"]/g, (c) => `\\${c}`).replace(/\n/g, ' ')}"`;
   fs.writeFileSync(path.join(home, 'gitconfig'), `[user]\n${name ? `\tname = ${quote(name)}\n` : ''}${email ? `\temail = ${quote(email)}\n` : ''}`);
 }
@@ -407,6 +413,36 @@ async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), k
     await writeGitConfig(home);
     fs.mkdirSync(ghDirOf(home), { recursive: true, mode: 0o700 });
     return { cwd, clone, gitDir, adminDir, headSha: startSha, startSha, base: req.base, branch, sourceClone: findClone(workdir, req.repo) };
+  });
+}
+
+// Whether sha already holds origin's latest base branch (fetched first). The caller holds the clone's lock
+async function holdsBaseNow(clone, base, sha) {
+  await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+  return git(['-C', clone, 'merge-base', '--is-ancestor', `refs/remotes/origin/${base}`, sha]).then(() => true, () => false);
+}
+const holdsBase = (clone, base, sha) => withLock(clone, () => holdsBaseNow(clone, base, sha));
+
+// Just before the requirements flow merges (flow.js update step): origin's latest base into the flow's branch.
+// ws: prepareFlowBranch at the pushed head (its startSha). Resolves to {} when that head already holds the base, else
+// to { sha }, a merge commit made in the worktree (not pushed), or { conflict: [files] } with the merge undone.
+// The server makes it with the workspace's commit name and email, else the user's; never signed, never with hooks
+async function mergeBase(ws) {
+  const who = await commitIdentity();
+  return withLock(ws.clone, async () => {
+    if (await holdsBaseNow(ws.clone, ws.base, ws.startSha)) return {};
+    const wt = [`--git-dir=${ws.adminDir}`, `--work-tree=${ws.cwd}`];
+    const opts = { cwd: ws.cwd };
+    try {
+      await git(['-c', `user.name=${who.name || 'docket-gits'}`, '-c', `user.email=${who.email || 'docket-gits@localhost'}`, '-c', 'commit.gpgsign=false', ...wt,
+        'merge', '--no-ff', '--no-edit', '-m', `Merge ${ws.base} into ${ws.branch}`, `refs/remotes/origin/${ws.base}`], opts);
+    } catch (e) {
+      const files = (await git([...wt, 'diff', '--name-only', '--diff-filter=U'], opts).catch(() => '')).split('\n').filter(Boolean);
+      await git([...wt, 'merge', '--abort'], opts).catch(() => {});
+      if (!files.length) throw e;
+      return { conflict: files };
+    }
+    return { sha: (await git([...wt, 'rev-parse', 'HEAD'], opts)).trim() };
   });
 }
 
@@ -542,4 +578,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { prepareFlowBranch, removeFlowBranch, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

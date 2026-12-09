@@ -141,3 +141,29 @@ test('flow settings pane: samples until edited, waits per step, the step × repo
   p.run('FlowSettings.click({ dataset: { fmI: "0" }, matches: (s) => s === "[data-fm-del]" }, cfg)');
   assert.deepEqual(JSON.parse(JSON.stringify(p.ctx.cfg.flowStepMethods)), { default: {}, repos: { 'alice/web': {} } });
 });
+
+test('a requirement over two repositories: its card follows the part at work, and the dialog shows each part and its branch', () => {
+  const two = req('m', {
+    pinned, mergeMode: 'together',
+    job: job({ step: 'done', state: 'done', merged: { sha: 'c'.repeat(40) }, pr: { repo: 'alice/shop', number: 7, url: 'https://github.com/alice/shop/pull/7' } }),
+    more: [{ repo: 'alice/web', base: 'develop', job: job({ step: 'update', state: 'held', hold: 'gate', pr: { repo: 'alice/web', number: null, url: null, head: 'docket/req-m' } }) }],
+  });
+  const p = page({ requirements: [two], config: { repos: { 'alice/shop': {}, 'alice/web': {} } } });
+  assert.equal(p.ctx.reqLane(two), 'merge');
+  assert.equal(p.ctx.reqAttn(two), true);
+  p.run('renderRequirements()');
+  const card = p.el('requirements').innerHTML;
+  assert.match(card, /alice\/shop<\/span><span class="chip">alice\/web/);
+  assert.match(card, /Repository 2 of 2/);
+  p.run(`reqOpen = { id: 'm', tab: 'progress', part: null, shown: '' }; renderReqDialog()`);
+  const dlg = p.el('req-dlg').innerHTML;
+  // The decision names its repository and answers for that part
+  assert.match(dlg, /<b>alice\/web<\/b>: /);
+  assert.match(dlg, /data-req-held="approve" data-req="m" data-req-part="1"/);
+  assert.match(dlg, /data-req-part-tab="0"/);
+  // Git only: the branch instead of a pull request; the update step by name
+  assert.match(dlg, /alice\/web <code>docket\/req-m<\/code>/);
+  assert.match(dlg, /Bring in the latest base/);
+  p.run(`reqOpen = { id: 'm', tab: 'report', part: 0, shown: '' }; renderReqDialog()`);
+  assert.match(p.el('req-dlg').innerHTML, /href="https:\/\/github.com\/alice\/shop\/pull\/7"/);
+});

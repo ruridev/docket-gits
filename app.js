@@ -260,7 +260,7 @@ function render() {
     const v = a.dataset.view;
     if (v === 'plan') return a.classList.toggle('on', v === view());
     if (v === 'requirements') {
-      const n = (board.requirements || []).filter((r) => r.job?.state === 'held').length;
+      const n = (board.requirements || []).filter((r) => [r.job, ...(r.more || []).map((m) => m.job)].some((j) => j?.state === 'held')).length;
       a.querySelector('.badges').innerHTML = n ? `<span class="badge" style="background:var(--warn)" title="${esc(tr('req.held'))}">${n}</span>` : '';
       return a.classList.toggle('on', v === view());
     }
@@ -1374,8 +1374,8 @@ async function openSettings() {
           <h4>${tr('s.setup')}</h4>
           <p class="muted">${tr('s.setup.help')}</p>
           <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th><th title="${esc(tr('s.test.help'))}">${tr('s.test')}</th></tr></thead>
-            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td></tr>`).join('')}</tbody>
+            <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th><th title="${esc(tr('s.test.help'))}">${tr('s.test')}</th><th title="${esc(tr('s.remote.help'))}">${tr('s.remote')}</th></tr></thead>
+            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td><td><input data-repo="${esc(r)}" data-field="remote" spellcheck="false" placeholder="https://github.com/${esc(r)}.git" value="${esc(cfg.repos[r].remote || '')}"></td></tr>`).join('')}</tbody>
           </table>`;
   };
   // The skill of each role: its default (the plugin's), the plugin's other judgment and composite skills, the user's own
@@ -1404,9 +1404,9 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
-    'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
+    'agent-flow': ['flowViews', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'roles', 'reviewPrompt', 'fixPrompt', 'runMaxTurns', 'runMaxMinutes'],
     'agent-run': ['maxConcurrent', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
@@ -1493,6 +1493,8 @@ async function openSettings() {
           <p class="muted">${tr('s.gh.help')}</p>
           <div class="form-row"><label>${tr('s.ghTokenEnv')}</label><input data-cfg="ghTokenEnv" spellcheck="false" placeholder="WORK_GH_TOKEN" value="${esc(cfg.ghTokenEnv || '')}"></div>
           <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
+          <div class="form-row"><label>${tr('s.hosting')}</label><select data-cfg="hosting">${['github', 'git'].map((h) => `<option value="${h}" ${(cfg.hosting || 'github') === h ? 'selected' : ''}>${tr(`s.hosting.${h}`)}</option>`).join('')}</select></div>
+          <p class="muted">${tr('s.hosting.help')}</p>
           ${board.run?.sandbox ? '' : `<h4>${tr('s.runMode')}</h4>
           <p class="muted">${tr('s.runMode.help')}</p>
           <div class="form-row"><label>${tr('s.runMode')}</label><select data-cfg="runMode" data-run-mode>${['safe', 'easy'].map((m) => `<option value="${m}" ${(cfg.runMode || 'safe') === m ? 'selected' : ''}>${tr(`s.runMode.${m}`)}</option>`).join('')}</select></div>
@@ -1734,7 +1736,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'flowGate', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns'];
+        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;

@@ -11,13 +11,13 @@ const { startGateway } = require('./browser');
 const jail = require('./jail');
 const runmode = require('./runmode');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { prepareFlowBranch, removeFlowBranch, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
 const flow = require('./flow');
 const flowsettings = require('./flowsettings');
 const { sampleViews } = require('./flowtexts');
-const { tokenSource, github } = require('./hosting');
+const { tokenSource, github, gitOnly } = require('./hosting');
 const act = require('./act');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
@@ -412,6 +412,8 @@ async function fetchAuthorComment(pr) {
 // (separate runs could overwrite state.prs with an older result that finished later)
 function refreshFromGitHub() {
   const w = W();
+  // Git only: there are no pull requests to fetch
+  if (gitOnlyNow()) return Promise.resolve();
   return (w.refreshing ||= fetchFromGitHub().finally(() => (w.refreshing = null)));
 }
 
@@ -1067,8 +1069,10 @@ async function ghIn(args, input) {
   });
 }
 
-// The workspace's Git hosting (hosting.js). Its account: the board's viewer, else the login the settings name
-const hostingNow = () => github({ gh: ghIn, login: () => state.viewer?.login || config.ghUser || '' });
+// The workspace's Git hosting (hosting.js): GitHub, or git only. Its account: the board's viewer, else the login the
+// settings name
+const gitOnlyNow = () => config.hosting === 'git';
+const hostingNow = () => (gitOnlyNow() ? gitOnly({ git, login: () => config.ghUser || '' }) : github({ gh: ghIn, login: () => state.viewer?.login || config.ghUser || '' }));
 
 // Writes to the user's own pull requests: sent right away only when the settings say so, and at most this many a run
 // What docket-act's rules read of a workspace's settings. The run mode (runmode.js) is not among them: its defense
@@ -1106,7 +1110,9 @@ function recordAct(entry) {
 const mergeOpen = (target) => flow.mergeOpen(W().requirements.find((r) => r.id === target.flow), target);
 
 // The requirement whose flow opened pr, if flowId names one: a run's target is the flow's only when both agree
-const flowOf = (flowId, pr) => (flowId ? W().requirements.find((r) => r.id === flowId && r.job?.pr && r.job.pr.number === pr.number && r.repo.toLowerCase() === pr.repo.toLowerCase()) || null : null);
+// (with git only, pr is the flow's branch: number null, head the branch). Any of its repositories' parts
+const flowOf = (flowId, pr) => (flowId ? W().requirements.find((r) => r.id === flowId && r.job && flow.partsOf(r).some((p) => p.job?.pr && p.job.pr.number === pr.number
+  && (pr.number != null || p.job.pr.head === pr.head) && p.repo.toLowerCase() === pr.repo.toLowerCase())) || null : null);
 
 // The pinned target of a run on pr in its worktree ws. Mine: the pull request's author is the workspace's own account.
 // flowId: the run is a step of that requirement's flow (its target is the flow's own pull request)
@@ -1114,14 +1120,17 @@ async function actTarget(pr, ws, flowId = null) {
   const account = await hostingNow().account().catch(() => '');
   const author = pr.author?.login || null;
   const own = flowOf(flowId, pr);
+  // Git only has no authors to compare: the flow's own branch, which the server made for the user, is the user's
+  const mine = gitOnlyNow() ? Boolean(own) : Boolean(account && author && account.toLowerCase() === author.toLowerCase());
   return { repo: pr.repo, number: pr.number, url: pr.url, branch: pr.head || null, base: pr.base || null, headSha: ws.headSha, clone: ws.clone, local: ws.branch,
-    author, mine: Boolean(account && author && account.toLowerCase() === author.toLowerCase()), ...(own && { flow: own.id }) };
+    author, mine, ...(own && { flow: own.id }) };
 }
 
 // Opens the docket-act socket of a run on a pull request's worktree; null for runs with no worktree (a post's text).
 // readOnly: check steps, which only read
 async function openAct({ pr, ws, key, logName: log, actRead = false, flow: flowId = null }) {
-  if (!pr?.number || !ws?.gitDir) return null;
+  // A pull request; with git only, the flow's own branch once it is pushed
+  if (!ws?.gitDir || !(pr?.number || (gitOnlyNow() && flowId && pr?.head))) return null;
   const w = W();
   // The socket answers outside any request or job: every call it makes is put back in the run's workspace, so it
   // uses that workspace's login, settings and lists only
@@ -1293,6 +1302,15 @@ async function applyPlan(url, file, { addToProject = true, commit = false } = {}
 }
 
 // Accept only known settings, and only with the same type as the default (so wrong types don't crash later)
+// A repository's remote as the settings may hold it, or null: an https, ssh, git or file URL, user@host:path, or an
+// absolute path. Never anything git would read as an option or a remote helper (ext::, fd::)
+function remoteAddress(value) {
+  const s = typeof value === 'string' ? value.trim() : '';
+  if (!s || s.length > 500 || s.startsWith('-') || /[\u0000-\u001f\u007f\s]/.test(s) || /^[\w+.-]+::/.test(s)) return null;
+  if (/^(https?|ssh|git|file):\/\/./.test(s) || /^[\w.-]+@[\w.-]+:[^/]/.test(s) || path.isAbsolute(s)) return s;
+  return null;
+}
+
 function sanitizeConfig(body) {
   const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
   // Consent is recorded only via /api/consent
@@ -1313,6 +1331,17 @@ function sanitizeConfig(body) {
   if ('checks' in out) out.checks = cleanChecks(out.checks);
   // A repository's test command, the requirements flow's machine check: one line
   if ('repos' in out) out.repos = Object.fromEntries(Object.entries(out.repos).map(([k, v]) => [k, v && typeof v === 'object' && typeof v.test === 'string' ? { ...v, test: v.test.replace(/[\r\n]+/g, ' ').trim().slice(0, 2000) } : v]));
+  // A repository's remote: a git address git clones with its usual transports, never an option or a helper (ext::)
+  if ('repos' in out) {
+    out.repos = Object.fromEntries(Object.entries(out.repos).map(([k, v]) => {
+      if (!v || typeof v !== 'object' || !('remote' in v)) return [k, v];
+      const { remote, ...rest } = v;
+      const r = remoteAddress(remote);
+      return [k, r ? { ...rest, remote: r } : rest];
+    }));
+  }
+  if ('hosting' in out && !['github', 'git'].includes(out.hosting)) delete out.hosting;
+  if ('flowMergeMode' in out && !flow.MERGE_MODES.includes(out.flowMergeMode)) delete out.flowMergeMode;
   // The requirement-source MCP: a name, the server's config as Claude Code takes it, and the read tools it may use
   if ('flowMcp' in out) {
     const m = out.flowMcp;
@@ -2025,30 +2054,44 @@ async function setupIn(ws, repo) {
   if (!setup.ok) throw new Error(`the setup command failed: ${String(setup.output || '').split('\n').pop()}`);
 }
 
-// What the flow (flow.js runFlow) needs from the server, for one requirement
-function flowDeps(req) {
+// Pushes the flow's commits to its branch: never forced, the first push makes a branch that isn't there, later ones go
+// on from where the flow left it (ws.startSha)
+async function pushFlow(ws, tip, branch, pr, repo) {
+  const remote = (await git(['-C', ws.clone, 'ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] || null;
+  if (pr ? remote !== ws.startSha : remote) throw new Error(`the branch ${branch} on the hosting is not where this flow left it`);
+  await git(['-C', ws.clone, 'push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`]);
+  recordAct({ run: 'flow', repo, number: pr?.number || null, action: 'push', mine: true, outcome: 'sent' });
+}
+
+// What the flow (flow.js runFlow) needs from the server, for one part of a requirement (index: 0 for its repository,
+// 1.. for the further ones). req below is that part's view; the whole requirement is what is kept
+function flowDeps(whole, index = 0) {
+  const req = flow.partView(whole, index);
   const workdir = repoCwd(req.repo);
   const unsafe = cwdError(workdir);
+  const ownWorktree = async (r, branch, pr, { keep = false } = {}) => {
+    if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
+    const ws = { ...(await prepareFlowBranch(r, branch, pr, { workdir, keep })), workdir };
+    if (!keep) await setupIn(ws, r.repo);
+    return ws;
+  };
   const prWorktree = async (pr) => {
     if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
+    // Git only: no pull request; the flow's own branch at its head on the remote
+    if (gitOnlyNow()) return ownWorktree(req, req.job.branch, pr);
     const ws = await withWorkspace(flowPr(req), workdir, async (w) => w, true, true);
     if (ws.ok === false) throw new Error(typeof ws.error === 'string' ? ws.error : ws.error?.params?.message || ws.error?.code || 'the worktree could not be prepared');
     return ws;
   };
   return {
-    save: () => putRequirement(req),
+    save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
-    settings: () => ({ gate: config.flowGate !== false, ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+    settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
       head: (role, pr) => skills.roleHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr) }),
-    ownWorktree: async (r, branch, pr, { keep = false } = {}) => {
-      if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
-      const ws = { ...(await prepareFlowBranch(r, branch, pr, { workdir, keep })), workdir };
-      if (!keep) await setupIn(ws, r.repo);
-      return ws;
-    },
+    ownWorktree,
     prWorktree,
     run: async (role, prompt, { ws, pr, mode, tag }) => {
-      const name = logName(`req-${req.id}`, role);
+      const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
       // A question-and-answer step has no tools and so no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
@@ -2066,13 +2109,12 @@ function flowDeps(req) {
       return { tip, ...changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', ws.startSha, tip]), config.riskyPaths) };
     },
     push: async (ws, tip, { branch, pr }) => {
-      const remote = (await git(['-C', ws.clone, 'ls-remote', 'origin', `refs/heads/${branch}`])).split(/\s/)[0] || null;
-      // Never forced: the first push makes a branch that isn't there, later ones go on from where it is
-      if (pr ? remote !== ws.startSha : remote) throw new Error(`the branch ${branch} on the hosting is not where this flow left it`);
-      await git(['-C', ws.clone, 'push', '--quiet', 'origin', `${tip}:refs/heads/${branch}`]);
-      recordAct({ run: 'flow', repo: req.repo, number: pr?.number || null, action: 'push', mine: true, outcome: 'sent' });
+      await pushFlow(ws, tip, branch, pr, req.repo);
       if (pr) return null;
-      const body = `${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
+      // Git only: the pushed branch is all there is (no pull request)
+      if (gitOnlyNow()) return { repo: req.repo, number: null, url: null, head: branch, base: req.base, author: { login: null } };
+      const refs = (req.job.issues || []).map((i) => `#${i.number}`).join(', ');
+      const body = `${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
       const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.title, head: branch, base: req.base, body });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
       return { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
@@ -2090,8 +2132,43 @@ function flowDeps(req) {
       const ws = await prWorktree(pr);
       return changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', `refs/remotes/origin/${r.base}...${sha}`]), [...(Array.isArray(config.riskyPaths) ? config.riskyPaths : []), ...flow.MERGE_RISKY]);
     },
+    // The update step: origin's latest base into the flow's branch at its pushed head, pushed as a merge commit
+    refresh: async (r, job) => {
+      if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
+      const ws = await prepareFlowBranch(r, job.branch, job.pr, { workdir });
+      const made = await mergeBase(ws);
+      if (!made.sha) return { ...made, head: ws.startSha };
+      await pushFlow(ws, made.sha, job.branch, job.pr, r.repo);
+      return { sha: made.sha };
+    },
+    // The tickets as issues of the repository, and the report on them: through docket-act's rule (only the flow's own)
+    openIssues: async (r, tickets) => {
+      const issues = [];
+      for (const t of tickets) {
+        const body = `${t.body}\n\n---\nA ticket of the requirement "${r.title}" (pinned at SHA-256 \`${r.pinned.hash}\`), worked by docket-gits' requirements flow.`;
+        const made = await act.issueChecked('issue-open', { repo: r.repo, flow: r.id, flowRepo: r.repo }, { title: t.title, body }, { hosting: hostingNow(), record: recordAct });
+        if (!made.ok) return { issues, error: made.error };
+        issues.push({ number: made.number, url: made.url, title: t.title });
+      }
+      return { issues };
+    },
+    closeIssues: async (r, list, text) => {
+      const issues = list.map((i) => ({ ...i }));
+      const own = { repo: r.repo, flow: r.id, flowRepo: r.repo, issues: issues.map((i) => i.number) };
+      for (const i of issues.filter((x) => !x.closed)) {
+        for (const [action, input] of [['issue-comment', { body: `${text}\n\n---\nReport of docket-gits' requirements flow.` }], ['issue-close', {}]]) {
+          const done = await act.issueChecked(action, { ...own, number: i.number }, input, { hosting: hostingNow(), record: recordAct });
+          if (!done.ok) return { issues, error: done.error };
+        }
+        i.closed = true;
+      }
+      return { issues };
+    },
     merge: async (pr, sha, r) => {
-      const target = await actTarget(flowPr(r), { headSha: sha }, r.id);
+      // Only a head that holds origin's latest base was tested as it will be merged
+      const clone = await ensureClone(r.repo, { workdir });
+      if (!(await holdsBase(clone, r.base, sha))) return { moved: true };
+      const target = await actTarget(flowPr(r), { headSha: sha, clone }, r.id);
       return act.mergeChecked(target, sha, { hosting: hostingNow(), mergeOpen, record: recordAct });
     },
   };
@@ -2099,14 +2176,30 @@ function flowDeps(req) {
 
 // Queues a requirement's job (its state 'queued'). It runs one step after another in the queue, one per repository
 // at a time like runs that test
+// A requirement over several repositories runs its parts in order (flow.js runRequirement); one whose parts wait for each
+// other (ready) goes on too
+// other (ready) goes on too. A part left queued behind one that stopped is only waiting its turn: what is in the run queue
+// or running is flowActive (by workspace and requirement)
+const flowWaiting = (r) => flow.partsOf(r).some((p) => ['queued', 'ready'].includes(p.job?.state));
+const flowActive = new Map();
+const flowBusy = (r) => (flowActive.get(`${W().id}:${r.id}`) || 0) > 0;
 function enqueueFlow(id) {
   const req = requirementOf(id);
-  if (!req?.job || req.job.state !== 'queued') return;
+  if (!req?.job || !flowWaiting(req)) return;
+  const active = `${W().id}:${id}`;
+  flowActive.set(active, (flowActive.get(active) || 0) + 1);
   enqueue({ key: `req:${id}`, repo: req.repo, run: async () => {
-    const r = requirementOf(id);
-    if (!r?.job || r.job.state !== 'queued') return;
-    const job = await flow.runFlow(r, flowDeps(r));
-    if (job.state === 'done') await removeFlowBranch(r, {}).catch((e) => console.error(`flow ${id}: ${e.message}`));
+    try {
+      const r = requirementOf(id);
+      if (!r?.job || !flowWaiting(r)) return;
+      await flow.runRequirement(r, (i) => flowDeps(r, i));
+      for (const p of flow.partsOf(r)) {
+        if (p.job?.state === 'done') await removeFlowBranch(flow.partView(r, p.index), {}).catch((e) => console.error(`flow ${id}: ${e.message}`));
+      }
+    } finally {
+      if (flowActive.get(active) > 1) flowActive.set(active, flowActive.get(active) - 1);
+      else flowActive.delete(active);
+    }
   } });
   pump();
 }
@@ -2358,20 +2451,30 @@ async function handleRequirements(req, res, url, body) {
       readByMcp(r.id);
     } else if (url.pathname === '/api/requirements/start') {
       if (r.job) return fail(409, 'requirementState');
-      putRequirement({ ...requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }), job: flow.newJob(null) });
+      // Every repository gets its job; the merge mode is pinned with the text
+      putRequirement({ ...requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }), job: flow.newJob(null), more: (r.more || []).map((m) => ({ ...m, job: flow.newJob(null) })),
+        mergeMode: flow.MERGE_MODES.includes(config.flowMergeMode) ? config.flowMergeMode : 'together' });
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/held') {
-      putRequirement({ ...r, job: flow.decideHeld(r.job, body.action) });
+      // part: which repository's job (0: the requirement's own)
+      const part = Number.isInteger(body.part) && body.part >= 0 && body.part <= (r.more || []).length ? body.part : 0;
+      putRequirement(flow.withPartJob(r, part, flow.decideHeld(flow.partsOf(r)[part].job, body.action)));
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/restart') {
-      // A new attempt from the plan, on a branch of its own; the pinned text stays
-      if (!r.job || !['failed', 'held'].includes(r.job.state)) return fail(409, 'requirementState');
-      await removeFlowBranch(r, {}).catch(() => {});
-      putRequirement({ ...r, job: flow.newJob(r.job) });
+      // A new attempt from the plan, on a branch of its own, for every repository not merged yet; the pinned text stays
+      const parts = flow.partsOf(r);
+      if (!r.job || flowBusy(r) || !parts.some((p) => ['failed', 'held'].includes(p.job?.state))) return fail(409, 'requirementState');
+      let next = r;
+      for (const p of parts.filter((x) => x.job?.state !== 'done')) {
+        await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
+        next = flow.withPartJob(next, p.index, flow.newJob(p.job));
+      }
+      putRequirement(next);
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/delete') {
       // The runs' records stay where they are; only the card goes
-      if (['queued', 'running'].includes(r.job?.state) || r.reading?.status === 'running') return fail(409, 'running');
+      if (flowBusy(r) || r.reading?.status === 'running') return fail(409, 'running');
+      for (const p of flow.partsOf(r).slice(1)) await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
       await removeFlowBranch(r, {}).catch(() => {});
       W().requirements = W().requirements.filter((x) => x.id !== r.id);
       saveRequirements();
@@ -2887,10 +2990,9 @@ function startWorkspace() {
   if (interrupted.length) savePending();
   // Jobs of the requirements flow go on from the step they were at; an MCP reading step that was running is read again
   for (const r of w.requirements) {
-    if (r.job && ['queued', 'running'].includes(r.job.state)) {
-      r.job.state = 'queued';
-      enqueueFlow(r.id);
-    }
+    const parts = r.job ? flow.partsOf(r) : [];
+    for (const p of parts) if (p.job?.state === 'running') p.job.state = 'queued';
+    if (parts.some((p) => ['queued', 'ready'].includes(p.job?.state))) enqueueFlow(r.id);
     if (r.reading?.status === 'running') readByMcp(r.id);
     if (r.check?.status === 'running' && !r.pinned) checkRequirement(r.id);
   }
