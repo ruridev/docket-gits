@@ -21,7 +21,7 @@ test('appSkills: every skill has a kind; actions are fixed and kept from an AI c
   const list = skills.appSkills();
   const byKind = (k) => list.filter((s) => s.kind === k).map((s) => s.name);
   assert.deepEqual(byKind('action'), ['comment', 'line-comment', 'merge', 'push', 'read-pr', 'reply']);
-  assert.deepEqual(byKind('judgment'), ['fix-finding', 'report', 'review']);
+  assert.deepEqual(byKind('judgment'), ['fix-finding', 'implement', 'plan', 'report', 'review']);
   assert.deepEqual(byKind('composite'), ['address-comments', 'review-line-comments', 'review-summary-comment', 'self-review-loop']);
   for (const s of list) {
     const text = fs.readFileSync(path.join(s.dir, 'SKILL.md'), 'utf8');
@@ -104,4 +104,15 @@ test('skillsHash: the same skills hash the same whatever the line endings', () =
   assert.equal(skills.skillsHash(a), skills.skillsHash(b));
   fs.writeFileSync(path.join(b, 'x', 'SKILL.md'), 'other');
   assert.notEqual(skills.skillsHash(a), skills.skillsHash(b));
+});
+
+test('CONTRACTS: the requirements flow\'s plan and code answers keep their shape', () => {
+  assert.equal(skills.checkAnswer('plan', { plan: 'Add a route', tickets: [{ title: 'Route', body: 'Add /hello' }] }), null);
+  assert.match(skills.checkAnswer('plan', { plan: 'x', tickets: [] }), /at least one ticket/);
+  assert.match(skills.checkAnswer('plan', { tickets: [{ title: 't', body: '' }] }), /plan is missing/);
+  assert.match(skills.checkAnswer('plan', { plan: 'x', tickets: [{ body: 'b' }] }), /no title/);
+  assert.equal(skills.checkAnswer('code', { summary: 'done' }), null);
+  assert.match(skills.checkAnswer('code', null), /no <docket-code>/);
+  // Each role of the flow has a plugin skill of a kind a role may use
+  for (const role of ['plan', 'code', 'loop', 'report']) assert.match(skills.roleSkill({}, role), /^docket-gits:(plan|implement|self-review-loop|report)$/);
 });

@@ -1,7 +1,7 @@
 {
   "name": "docket-gits",
   "version": "0.1.0",
-  "description": "The skills docket-gits runs are made of: actions on the pull request (through docket-act), judgments (review, fix one finding, report) and composites of them.",
+  "description": "The skills docket-gits runs are made of: actions on the pull request (through docket-act), judgments (review, plan, implement, fix one finding, report) and composites of them.",
   "author": { "name": "ruridev" },
   "repository": "https://github.com/ruridev/docket-gits",
   "license": "MIT",

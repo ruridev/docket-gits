@@ -37,6 +37,12 @@ const ROLES = {
   fix: { skill: 'address-comments', output: 'fix-plan' },
   // Fixing the self-review findings the user agreed with
   selfFix: { skill: 'fix-finding', output: null },
+  // The requirements flow (flow.js): the plan and its tickets, the code, the loop of self-review and fixes on the
+  // flow's own pull request, and the report for the user
+  plan: { skill: 'plan', output: 'plan' },
+  code: { skill: 'implement', output: 'code' },
+  loop: { skill: 'self-review-loop', output: 'findings' },
+  report: { skill: 'report', output: 'report' },
 };
 
 const unquote = (v) => v.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
@@ -267,6 +273,21 @@ const CONTRACTS = {
   fix(a) {
     if (!a || typeof a !== 'object') return 'no <docket-fix> block with a JSON object';
     if (!(a.commit === null || (isText(a.commit) && /^[0-9a-f]{7,64}$/i.test(a.commit)))) return 'commit is not a commit SHA or null';
+    if (!isText(a.summary)) return 'summary is not text';
+    return null;
+  },
+  plan(a) {
+    if (!a || typeof a !== 'object') return 'no <docket-plan> block with a JSON object';
+    if (!isText(a.plan) || !a.plan.trim()) return 'plan is missing';
+    if (!Array.isArray(a.tickets) || a.tickets.length === 0) return 'tickets is not a list of at least one ticket';
+    for (const [i, t] of a.tickets.entries()) {
+      if (!t || typeof t !== 'object' || !isText(t.title) || !t.title.trim()) return `ticket ${i + 1} has no title`;
+      if (!isText(t.body)) return `ticket ${i + 1} has no body`;
+    }
+    return null;
+  },
+  code(a) {
+    if (!a || typeof a !== 'object') return 'no <docket-code> block with a JSON object';
     if (!isText(a.summary)) return 'summary is not text';
     return null;
   },
