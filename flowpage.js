@@ -250,6 +250,9 @@ function openReqDialog(id) {
 
 // ---------- A new requirement ----------
 
+// A repository's merge target the user confirmed in the settings, else main
+const baseOf = (repo) => board.config.repos?.[repo]?.base || 'main';
+
 function openReqNew() {
   const dlg = $('#req-new-dlg');
   const repos = Object.keys(board.config.repos || {});
@@ -257,7 +260,7 @@ function openReqNew() {
   dlg.innerHTML = `<div class="dlg-head"><h3>${tr('rf.newTitle')}</h3><button data-close>${tr('close')}</button></div>
     <div class="dlg-body req-new">
       <div class="form-row"><label>${tr('repo')}</label><select data-reqf="repo">${repos.map((r) => `<option>${esc(r)}</option>`).join('')}</select></div>
-      <div class="form-row"><label>${tr('req.base')}</label><input data-reqf="base" value="main" spellcheck="false"></div>
+      <div class="form-row"><label>${tr('req.base')}</label><input data-reqf="base" value="${esc(baseOf(repos[0]))}" spellcheck="false"></div>
       <div class="form-row"><label>${tr('req.more')}</label><textarea data-reqf="more" rows="2" spellcheck="false" placeholder="${esc(tr('req.morePh'))}"></textarea></div>
       <div class="form-row"><label>${tr('req.title')}</label><input data-reqf="title" maxlength="200" placeholder="${esc(tr('req.titlePh'))}"></div>
       <div class="form-row"><label>${tr('req.from')}</label><select data-reqf="kind"><option value="paste">${tr('req.kind.paste')}</option><option value="file">${tr('req.kind.file')}</option><option value="mcp" ${mcp ? '' : 'disabled'}>MCP${mcp ? ` (${esc(board.config.flowMcp.name)})` : ''}</option></select></div>
@@ -271,6 +274,10 @@ function openReqNew() {
 }
 
 document.addEventListener('change', (ev) => {
+  if (ev.target.matches?.('[data-reqf="repo"]')) {
+    const base = document.querySelector('#req-new-dlg [data-reqf="base"]');
+    if (base) base.value = baseOf(ev.target.value);
+  }
   if (ev.target.matches?.('[data-reqf="kind"]')) {
     for (const el of document.querySelectorAll('[data-reqf-for]')) el.hidden = el.dataset.reqfFor !== ev.target.value;
   }
@@ -347,7 +354,7 @@ document.addEventListener('click', async (ev) => {
     const kind = f('kind').value;
     const body = { repo: f('repo').value, base: f('base').value.trim(), title: f('title').value.trim(), kind };
     // Further repositories, one a line: owner/name and the branch to merge into (main when left out)
-    const more = f('more').value.split('\n').map((l) => l.trim().split(/\s+/)).filter((w) => w[0]).map(([repo, base]) => ({ repo, base: base || 'main' }));
+    const more = f('more').value.split('\n').map((l) => l.trim().split(/\s+/)).filter((w) => w[0]).map(([repo, base]) => ({ repo, base: base || baseOf(repo) }));
     if (more.length) body.more = more;
     if (kind === 'paste') body.text = f('text').value;
     if (kind === 'mcp') body.ref = f('ref').value.trim();
@@ -412,6 +419,9 @@ const FLOW_HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
 const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };
 const flowViewsOf = (cfg) => (Array.isArray(cfg.flowViews) ? cfg.flowViews : board.flow?.samples || []);
 const newFlowId = () => Math.random().toString(36).slice(2, 10);
+// The merge targets AI suggested for the repositories (the server's /api/repos/base-suggestions)
+let baseSuggests = {};
+const settledBase = (s) => !s || !['queued', 'running'].includes(s.status);
 
 // Importing checks from another workspace: the list after adding the picked ones. A picked check with the name of one
 // here takes its place (the import box shows that and leaves it unpicked until the user picks it); past 50 checks the
@@ -504,10 +514,28 @@ const FlowSettings = {
       const cur = cfg.repos[r]?.preset || '';
       const p = presets.find((x) => x.id === cur);
       return `<tr><td>${esc(r)}</td><td><select data-frp="${esc(r)}">${opt('', tr('rf.s.noPreset'), cur)}${presets.map((x) => opt(x.id, esc(x.name), cur)).join('')}</select></td>
-        <td>${p ? ruleCount(p) : '—'}</td><td><input data-frp-base="${esc(r)}" value="main" spellcheck="false" style="width:8em" aria-label="${esc(tr('req.base'))}"></td>
+        <td>${p ? ruleCount(p) : '—'}</td><td><input data-frp-base="${esc(r)}" value="${esc(cfg.repos[r]?.base || 'main')}" spellcheck="false" style="width:8em" aria-label="${esc(tr('req.base'))}"></td>
         <td><button data-frp-put="${esc(r)}" ${p && board.config.repos?.[r]?.preset === cur ? '' : `disabled title="${esc(tr('rf.s.saveFirst'))}"`}>${tr('rf.s.putIn')}</button></td></tr>`;
     }).join('')}</tbody></table>` : `<p class="muted">${tr('req.noRepos')}</p>`;
+    // Each repository's merge target (with the AI's suggestion, used only when the user picks it), merge method and commit rules
+    const suggestion = (r) => {
+      const s = baseSuggests[r];
+      const cur = cfg.repos[r]?.base || '';
+      if (!settledBase(s)) return `<div class="muted">${tr('rf.s.suggesting')}</div>`;
+      if (s?.status === 'done' && s.base !== cur) return `<div class="muted">${tr('rf.s.suggested', { base: `<b>${esc(s.base)}</b>`, why: esc(s.why) })} <button data-frm-use="${esc(r)}">${tr('rf.s.useIt')}</button></div>`;
+      if (s?.status === 'failed') return `<div class="muted">${tr('rf.s.suggestFailed', { msg: esc(s.error || '') })} <button data-frm-ask="${esc(r)}">${tr('rf.s.askAi')}</button></div>`;
+      return s ? '' : `<div><button data-frm-ask="${esc(r)}">${tr('rf.s.askAi')}</button></div>`;
+    };
+    const field = (r, k, label, ph, width) => `<input data-frm="${k}" data-frm-repo="${esc(r)}" value="${esc(cfg.repos[r]?.[k] || '')}" placeholder="${esc(ph)}" spellcheck="false" style="width:${width}" aria-label="${esc(`${r} ${tr(label)}`)}">`;
+    const repoMerge = repos.length ? `<table class="repos"><thead><tr><th>${tr('repo')}</th><th>${tr('rf.s.base')}</th><th>${tr('rf.s.method')}</th><th>${tr('rf.s.pattern')}</th><th>${tr('rf.s.prefix')}</th><th title="${esc(tr('rf.s.branchHelp'))}">${tr('rf.s.branch')}</th></tr></thead><tbody>${repos.map((r) => `<tr><td>${esc(r)}</td>
+        <td>${field(r, 'base', 'rf.s.base', 'main', '8em')}${suggestion(r)}</td>
+        <td><select data-frm="mergeMethod" data-frm-repo="${esc(r)}" aria-label="${esc(`${r} ${tr('rf.s.method')}`)}">${['merge', 'squash', 'rebase'].map((m) => opt(m, tr(`rf.method.${m}`), cfg.repos[r]?.mergeMethod || 'merge')).join('')}</select></td>
+        <td>${field(r, 'commitPattern', 'rf.s.pattern', '^(feat|fix): ', '12em')}</td><td>${field(r, 'commitPrefix', 'rf.s.prefix', 'chore: ', '7em')}</td><td>${field(r, 'branchPattern', 'rf.s.branch', 'docket/req-{id}', '12em')}</td></tr>`).join('')}</tbody></table>
+      <p class="muted">${tr('rf.s.branchHelp')}</p>` : `<p class="muted">${tr('req.noRepos')}</p>`;
     return `<h3>${tr('req.flow')}</h3>
+      <h4>${tr('rf.s.merge')}</h4>
+      <p class="muted">${tr('rf.s.mergeHelp')}</p>
+      ${repoMerge}
       <h4>${tr('rf.s.checks')}</h4>
       <p class="muted">${tr('rf.s.checksHelp')}</p>
       ${Array.isArray(cfg.flowViews) ? '' : `<p class="muted">${tr('rf.s.samples')}</p>`}
@@ -544,8 +572,17 @@ const FlowSettings = {
       <p class="muted">${tr('s.flowMcp.help')}</p>`;
   },
 
+  // The suggestions as the server has them now
+  async loadSuggestions() {
+    baseSuggests = (await api('/api/repos/base-suggestions')).suggestions || {};
+  },
+
   // An edit in the pane: true when it changes what the pane shows
   input(t, cfg, redraw = () => {}) {
+    if (t.dataset.frm) {
+      cfg.repos[t.dataset.frmRepo] = { ...cfg.repos[t.dataset.frmRepo], [t.dataset.frm]: t.value };
+      return false;
+    }
     if (t.matches?.('[data-fvi-from]')) {
       loadImport(t.value, flowViewsOf(cfg)).then(redraw);
       return true;
@@ -595,6 +632,31 @@ const FlowSettings = {
   // A button in the pane: true when it was one of the pane's (and the pane must be drawn again)
   async click(t, cfg) {
     const i = Number(t.dataset.fvI ?? t.dataset.fmI ?? t.dataset.fpI);
+    // The user picks the AI's suggestion: it is saved with the rest of the settings, never before
+    if (t.dataset.frmUse) {
+      cfg.repos[t.dataset.frmUse] = { ...cfg.repos[t.dataset.frmUse], base: baseSuggests[t.dataset.frmUse]?.base || '' };
+      return true;
+    }
+    if (t.dataset.frmAsk) {
+      const repo = t.dataset.frmAsk;
+      t.disabled = true;
+      try {
+        await api('/api/repos/base-suggest', { method: 'POST', body: { repo } });
+      } catch (err) {
+        toast(err.message);
+        t.disabled = false;
+        return false;
+      }
+      baseSuggests[repo] = { status: 'queued' };
+      const pane = t.closest('[data-flow-settings]');
+      if (pane) pane.innerHTML = FlowSettings.html(cfg);
+      // Until it is done, for a few minutes at most
+      for (let n = 0; n < 90 && !settledBase(baseSuggests[repo]); n++) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await FlowSettings.loadSuggestions().catch(() => {});
+      }
+      return true;
+    }
     if (t.dataset.fvMove || t.matches('[data-fv-del], [data-fv-add]')) {
       if (!Array.isArray(cfg.flowViews)) cfg.flowViews = structuredClone(flowViewsOf(cfg));
       const v = cfg.flowViews;

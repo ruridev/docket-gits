@@ -433,8 +433,9 @@ const holdsBase = (clone, base, sha) => withLock(clone, () => holdsBaseNow(clone
 // Just before the requirements flow merges (flow.js update step): origin's latest base into the flow's branch.
 // ws: prepareFlowBranch at the pushed head (its startSha). Resolves to {} when that head already holds the base, else
 // to { sha }, a merge commit made in the worktree (not pushed), or { conflict: [files] } with the merge undone.
-// The server makes it with the workspace's commit name and email, else the user's; never signed, never with hooks
-async function mergeBase(ws) {
+// The server makes it with the workspace's commit name and email, else the user's; never signed, never with hooks.
+// message: its message (the repository's commit prefix before it, commitrules.js)
+async function mergeBase(ws, { message = `Merge ${ws.base} into ${ws.branch}` } = {}) {
   const who = await commitIdentity();
   return withLock(ws.clone, async () => {
     if (await holdsBaseNow(ws.clone, ws.base, ws.startSha)) return {};
@@ -442,7 +443,7 @@ async function mergeBase(ws) {
     const opts = { cwd: ws.cwd };
     try {
       await git(['-c', `user.name=${who.name || 'docket-gits'}`, '-c', `user.email=${who.email || 'docket-gits@localhost'}`, '-c', 'commit.gpgsign=false', ...wt,
-        'merge', '--no-ff', '--no-edit', '-m', `Merge ${ws.base} into ${ws.branch}`, `refs/remotes/origin/${ws.base}`], opts);
+        'merge', '--no-ff', '--no-edit', '-m', message, `refs/remotes/origin/${ws.base}`], opts);
     } catch (e) {
       const files = (await git([...wt, 'diff', '--name-only', '--diff-filter=U'], opts).catch(() => '')).split('\n').filter(Boolean);
       await git([...wt, 'merge', '--abort'], opts).catch(() => {});
@@ -585,4 +586,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

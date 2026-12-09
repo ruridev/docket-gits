@@ -3,7 +3,8 @@
 // The Git hosting of a workspace, as docket-act (act.js) uses it. Everything that differs between hostings lives
 // behind this one shape, so docket-act and the runs never know which hosting they talk to:
 //   { name, can: Set of actions it has, account(), read(target, what), comment(target, body),
-//     lineComment(target, { path, line, body }), reply(target, { id, body }), merge(target, { sha }),
+//     lineComment(target, { path, line, body }), reply(target, { id, body }), merge(target, { sha }) (by the
+//     repository's merge method: target.merge = { method, title, who }, merging.js, never anything but the tested files),
 //     and where can has 'issues': openIssue(repo, { title, body }) → { number, url }, commentIssue(repo, number, body),
 //     closeIssue(repo, number) (the requirements flow's tickets, written by the server only: act.issueChecked) }
 // target: a run's pinned target (see act.js). Pushing is plain git and the same everywhere, so it is not here.
@@ -11,6 +12,7 @@
 // "git only" has no pull requests: no comments or reviews, only what git itself can tell and do.
 
 const { execFile } = require('node:child_process');
+const { methodOf, mergeResult, checkMerged } = require('./merging');
 
 const READS = ['view', 'diff', 'files', 'comments', 'checks'];
 
@@ -44,8 +46,9 @@ const lines = (out) => String(out).split('\n').filter(Boolean).map((l) => JSON.p
 /**
  * GitHub. gh(args, input): runs gh with the workspace's login and resolves to stdout (server.js gives it).
  * login: the workspace's account when already known (the board's viewer, or the ghUser setting).
+ * git: runs git (server.js gives it): a merge is checked on the target's clone before and after GitHub makes it.
  */
-function github({ gh, login = () => '' }) {
+function github({ gh, git = null, login = () => '' }) {
   const pr = (t) => `repos/${t.repo}/pulls/${t.number}`;
   const api = (args, input) => gh(['api', ...args], input);
   const post = (endpoint, body) => api(['-X', 'POST', endpoint, '--input', '-'], JSON.stringify(body)).then((out) => (out ? JSON.parse(out) : {}));
@@ -77,7 +80,16 @@ function github({ gh, login = () => '' }) {
     comment: (t, body) => post(`repos/${t.repo}/issues/${t.number}/comments`, { body }).then((r) => r.html_url || null),
     lineComment: (t, { path, line, body }) => post(`${pr(t)}/comments`, { body, commit_id: t.headSha, path, line, side: 'RIGHT' }).then((r) => r.html_url || null),
     reply: (t, { id, body }) => post(`${pr(t)}/comments/${id}/replies`, { body }).then((r) => r.html_url || null),
-    merge: (t, { sha }) => api(['-X', 'PUT', `${pr(t)}/merge`, '--input', '-'], JSON.stringify({ sha })).then(() => t.url || null),
+    // GitHub refuses when the head is no longer sha; the clone checks that the result has exactly sha's files
+    merge: async (t, { sha }) => {
+      const method = methodOf(t.merge?.method);
+      const checked = git && t.clone ? await mergeResult(git, t.clone, { base: t.base, sha, method, title: t.merge?.title, who: t.merge?.who }) : null;
+      const body = { sha, merge_method: method, ...(method !== 'rebase' && t.merge?.title && { commit_title: t.merge.title }) };
+      const out = await api(['-X', 'PUT', `${pr(t)}/merge`, '--input', '-'], JSON.stringify(body));
+      const made = (out ? JSON.parse(out) : {}).sha;
+      if (checked && made) await checkMerged(git, t.clone, { base: t.base, made, tree: checked.tree, sha });
+      return t.url || null;
+    },
     openIssue: (repo, { title, body }) => post(`repos/${repo}/issues`, { title, body }).then((r) => ({ number: r.number, url: r.html_url || null })),
     commentIssue: (repo, number, body) => post(`repos/${repo}/issues/${number}/comments`, { body }).then((r) => r.html_url || null),
     closeIssue: (repo, number) => api(['-X', 'PATCH', `repos/${repo}/issues/${number}`, '--input', '-'], JSON.stringify({ state: 'closed', state_reason: 'completed' })).then(() => null),
@@ -86,7 +98,8 @@ function github({ gh, login = () => '' }) {
 
 /**
  * Git only: no pull requests on the hosting. git(args) runs git as server.js does; the target's clone has the
- * branch and its base. Reads come from git; merging fast-forwards the base branch to the checked tip.
+ * branch and its base. Reads come from git; merging makes, in the clone, the commit the base becomes by the
+ * repository's merge method (merging.js) and pushes the base to it, never forced.
  */
 function gitOnly({ git, login = () => '' }) {
   const range = (t) => [`refs/remotes/origin/${t.base}`, t.headSha];
@@ -105,11 +118,8 @@ function gitOnly({ git, login = () => '' }) {
       return { branch: t.branch, base: t.base, headSha: t.headSha, commits: log };
     },
     merge: async (t, { sha }) => {
-      await git(['-C', t.clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${t.base}:refs/remotes/origin/${t.base}`]);
-      await git(['-C', t.clone, 'merge-base', '--is-ancestor', `refs/remotes/origin/${t.base}`, sha]).catch(() => {
-        throw new Error(`${t.branch} is not ahead of ${t.base}: merge it by hand`);
-      });
-      await git(['-C', t.clone, 'push', '--quiet', 'origin', `${sha}:refs/heads/${t.base}`]);
+      const made = await mergeResult(git, t.clone, { base: t.base, sha, method: t.merge?.method, title: t.merge?.title || `Merge ${t.branch} into ${t.base}`, who: t.merge?.who });
+      await git(['-C', t.clone, 'push', '--quiet', 'origin', `${made.sha}:refs/heads/${t.base}`]);
       return null;
     },
   };

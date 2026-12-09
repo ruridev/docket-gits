@@ -495,8 +495,10 @@ test("mergeBase: origin's latest base goes into the flow's branch as a merge com
   const main = moveMain('c.js', 'theirs\n');
   assert.equal(await holdsBase(ws.clone, 'main', head), false);
   ws = await prepareFlowBranch(req, branch, pr, { workdir, home });
-  const made = await mergeBase(ws);
+  // With the message the server writes (the repository's commit prefix first, commitrules.js)
+  const made = await mergeBase(ws, { message: 'chore: Merge main into docket/req-r1' });
   assert.match(made.sha, /^[0-9a-f]{40}$/);
+  assert.equal(sh(ws.clone, 'log', '-1', '--format=%s', made.sha), 'chore: Merge main into docket/req-r1');
   assert.deepEqual(sh(ws.clone, 'rev-list', '--parents', '-n', '1', made.sha).split(' ').slice(1), [head, main]);
   assert.equal(await holdsBase(ws.clone, 'main', made.sha), true);
   // Not pushed: the branch on origin is still where the flow left it
@@ -510,7 +512,7 @@ test("mergeBase: origin's latest base goes into the flow's branch as a merge com
   assert.equal(sh(ws.cwd, 'status', '--porcelain'), '');
 });
 
-test('git only: the flow merges by moving the base to exactly the checked head, holding the latest base; nothing else', async (t) => {
+test('git only: the flow merges exactly the checked head (a merge commit by default), holding the latest base; nothing else', async (t) => {
   const { prepareFlowBranch, mergeBase, holdsBase, git } = require('./workspace');
   const { gitOnly } = require('./hosting');
   const { mergeChecked } = require('./act');
@@ -544,11 +546,13 @@ test('git only: the flow merges by moving the base to exactly the checked head, 
   assert.equal((await merge(atMerge(sha), sha, { ...target, mine: false })).ok, false);
   assert.equal(sh(origin, 'rev-parse', 'main'), before);
 
-  // The checked head that holds the latest base: main moves to exactly it
+  // The checked head that holds the latest base: main gets a merge commit of exactly it (merging.js)
   assert.equal(await holdsBase(ws.clone, 'main', sha), true);
   const done = await merge(atMerge(sha), sha);
   assert.equal(done.ok, true, done.error);
-  assert.equal(sh(origin, 'rev-parse', 'main'), sha);
+  assert.equal(sh(origin, 'rev-parse', 'main^2'), sha);
+  assert.equal(sh(origin, 'rev-parse', 'main^{tree}'), sh(origin, 'rev-parse', `${sha}^{tree}`));
+  assert.equal(sh(origin, 'log', '-1', '--format=%s', 'main'), `Merge ${branch} into main`);
   assert.deepEqual(records.map((r) => r.outcome), ['refused', 'refused', 'refused', 'sent']);
 
   // A head that no longer holds the latest base is never pushed over it

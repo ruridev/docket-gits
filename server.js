@@ -11,13 +11,16 @@ const { startGateway } = require('./browser');
 const jail = require('./jail');
 const runmode = require('./runmode');
 const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
-const { prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
 const flow = require('./flow');
 const flowsettings = require('./flowsettings');
 const { sampleViews } = require('./flowtexts');
 const { tokenSource, github, gitOnly } = require('./hosting');
+const merging = require('./merging');
+const commitrules = require('./commitrules');
+const basesuggest = require('./basesuggest');
 const act = require('./act');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
@@ -58,7 +61,7 @@ const needsConsent = () => (Number(config.consentVersion) || 0) < CONSENT_VERSIO
 // APIs that start claude. Rejected before consent
 const RUN_PATHS = ['/api/review', '/api/post', '/api/mine/run', '/api/mine/apply', '/api/mine/apply-comments', '/api/setup/suggest',
   '/api/requirements', '/api/requirements/start', '/api/requirements/held', '/api/requirements/restart', '/api/requirements/read',
-  '/api/requirements/draft', '/api/requirements/check', '/api/requirements/preset'];
+  '/api/requirements/draft', '/api/requirements/check', '/api/requirements/preset', '/api/repos/base-suggest'];
 
 // Errors shown in the UI are returned as language-neutral codes and translated in the browser
 const E = (code, params) => ({ code, ...(params && { params }) });
@@ -1089,7 +1092,7 @@ async function ghIn(args, input) {
 // The workspace's Git hosting (hosting.js): GitHub, or git only. Its account: the board's viewer, else the login the
 // settings name
 const gitOnlyNow = () => config.hosting === 'git';
-const hostingNow = () => (gitOnlyNow() ? gitOnly({ git, login: () => config.ghUser || '' }) : github({ gh: ghIn, login: () => state.viewer?.login || config.ghUser || '' }));
+const hostingNow = () => (gitOnlyNow() ? gitOnly({ git, login: () => config.ghUser || '' }) : github({ gh: ghIn, git, login: () => state.viewer?.login || config.ghUser || '' }));
 
 // Writes to the user's own pull requests: sent right away only when the settings say so, and at most this many a run
 // What docket-act's rules read of a workspace's settings. The run mode (runmode.js) is not among them: its defense
@@ -1131,6 +1134,15 @@ const mergeOpen = (target) => flow.mergeOpen(W().requirements.find((r) => r.id =
 const flowOf = (flowId, pr) => (flowId ? W().requirements.find((r) => r.id === flowId && r.job && flow.partsOf(r).some((p) => p.job?.pr && p.job.pr.number === pr.number
   && (pr.number != null || p.job.pr.head === pr.head) && p.repo.toLowerCase() === pr.repo.toLowerCase())) || null : null);
 
+// What the flow's own target carries of its repository's settings: how it merges (merging.js: the method, the title
+// of the commit the server or the hosting writes, and who writes it) and the commit rule its pushes keep (commitrules.js)
+async function flowRules(req, pr) {
+  const rules = commitrules.rulesOf(repoOf(pr.repo));
+  const method = merging.methodOf(repoOf(pr.repo).mergeMethod);
+  const title = commitrules.mergeTitle(rules, { method, title: req.title, branch: pr.head, base: pr.base, number: pr.number });
+  return { merge: { method, title, who: await commitIdentity() }, ...(rules.pattern && { commitPattern: rules.pattern }) };
+}
+
 // The pinned target of a run on pr in its worktree ws. Mine: the pull request's author is the workspace's own account.
 // flowId: the run is a step of that requirement's flow (its target is the flow's own pull request)
 async function actTarget(pr, ws, flowId = null) {
@@ -1140,7 +1152,7 @@ async function actTarget(pr, ws, flowId = null) {
   // Git only has no authors to compare: the flow's own branch, which the server made for the user, is the user's
   const mine = gitOnlyNow() ? Boolean(own) : Boolean(account && author && account.toLowerCase() === author.toLowerCase());
   return { repo: pr.repo, number: pr.number, url: pr.url, branch: pr.head || null, base: pr.base || null, headSha: ws.headSha, clone: ws.clone, local: ws.branch,
-    author, mine, ...(own && { flow: own.id }) };
+    author, mine, ...(own && { flow: own.id, ...(await flowRules(own, pr)) }) };
 }
 
 // Opens the docket-act socket of a run on a pull request's worktree; null for runs with no worktree (a post's text).
@@ -1407,6 +1419,22 @@ function sanitizeConfig(body) {
       const r = remoteAddress(remote);
       return [k, r ? { ...rest, remote: r } : rest];
     }));
+  }
+  // A repository's merge target the user confirmed (the requirements flow's default base), its merge method and its
+  // commit rules (merging.js, commitrules.js): a field that can't be kept is dropped
+  if ('repos' in out) {
+    for (const v of Object.values(out.repos)) {
+      if (!v || typeof v !== 'object') continue;
+      if ('base' in v && !(typeof v.base === 'string' && (v.base.trim() === '' || requirements.BRANCH.test(v.base.trim())))) delete v.base;
+      else if ('base' in v) v.base = v.base.trim();
+      if ('mergeMethod' in v && !(v.mergeMethod === '' || merging.METHODS.includes(v.mergeMethod))) delete v.mergeMethod;
+      for (const k of Object.keys(commitrules.clean)) {
+        if (!(k in v)) continue;
+        const kept = commitrules.clean[k](v[k]);
+        if (kept === undefined) delete v[k];
+        else v[k] = kept;
+      }
+    }
   }
   if ('hosting' in out && !['github', 'git'].includes(out.hosting)) delete out.hosting;
   if ('flowMergeMode' in out && !flow.MERGE_MODES.includes(out.flowMergeMode)) delete out.flowMergeMode;
@@ -2225,6 +2253,7 @@ function flowDeps(whole, index = 0) {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+      commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
       show: Boolean(layers.stepRef(config, 'show', req.repo)),
       head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr, req.repo) }),
@@ -2248,9 +2277,9 @@ function flowDeps(whole, index = 0) {
     },
     newCommits: async (ws) => {
       const tip = (await git(['-C', ws.clone, 'rev-parse', '--verify', `refs/heads/${ws.branch}`])).trim();
-      if (tip === ws.startSha) return { tip: null, files: [], risky: [] };
+      if (tip === ws.startSha) return { tip: null, files: [], risky: [], commits: [] };
       await git(['-C', ws.clone, 'merge-base', '--is-ancestor', ws.startSha, tip]).catch(() => { throw new Error('the commits do not build on the branch: nothing may be rewritten'); });
-      return { tip, ...changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', ws.startSha, tip]), config.riskyPaths) };
+      return { tip, commits: await act.commitsOf(git, ws.clone, ws.startSha, tip), ...changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', ws.startSha, tip]), config.riskyPaths) };
     },
     push: async (ws, tip, { branch, pr }) => {
       await pushFlow(ws, tip, branch, pr, req.repo);
@@ -2280,7 +2309,7 @@ function flowDeps(whole, index = 0) {
     refresh: async (r, job) => {
       if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
       const ws = await prepareFlowBranch(r, job.branch, job.pr, { workdir });
-      const made = await mergeBase(ws);
+      const made = await mergeBase(ws, { message: commitrules.serverMessage(commitrules.rulesOf(repoOf(r.repo)), `Merge ${r.base} into ${job.branch}`) });
       if (!made.sha) return { ...made, head: ws.startSha };
       await pushFlow(ws, made.sha, job.branch, job.pr, r.repo);
       return { sha: made.sha };
@@ -2380,6 +2409,47 @@ function checkRequirement(id) {
       putRequirement({ ...now, check: done(answer, name) });
     } catch (e) {
       fail(e.message);
+    }
+  } });
+  pump();
+}
+
+// The merge target an AI suggests for a repository when it is added (basesuggest.js): the function skill suggest-base,
+// a question-and-answer run on the branches and recent history the server read from the clone. Kept apart from the
+// settings, per workspace: { [repo]: { status: 'queued' | 'running' | 'done' | 'failed', base, why, error, log, at } }.
+// Only the user's confirming in the settings makes it the repository's merge target (repos[repo].base)
+const BASE_TAG = 'docket-base';
+const saveBaseSuggestions = () => writeJson(wsFile('base-suggestions.json'), W().baseSuggestions);
+const suggestingBase = (repo) => ['queued', 'running'].includes(W().baseSuggestions[repo]?.status);
+function suggestBase(repo) {
+  if (suggestingBase(repo)) return;
+  const set = (v) => {
+    W().baseSuggestions[repo] = { ...v, at: Date.now() };
+    saveBaseSuggestions();
+  };
+  set({ status: 'queued' });
+  enqueue({ key: `base:${repo}`, repo, run: async () => {
+    set({ status: 'running' });
+    const name = logName(`base-${repo}`, 'suggest');
+    let ran = false;
+    try {
+      const workdir = repoCwd(repo);
+      if (cwdError(workdir)) throw new Error('the working directory of this repository is not set, or is not safe for runs');
+      const clone = await ensureClone(repo, { workdir });
+      const history = await withLock(clone, () => basesuggest.historyOf(git, clone));
+      if (!history.branches.length) throw new Error('the repository has no branches yet');
+      const head = skills.invocation(skills.pluginRef('suggest-base'), config.agent);
+      ran = true;
+      const res = await runForTag(BASE_TAG, basesuggest.prompt(head, repo, history), { key: null, ws: emptyDir(), pr: { repo }, readOnly: true, mode: 'ask', checks: false, logName: name });
+      if (!res.ok) throw new Error(typeof res.error === 'string' ? res.error : res.error?.params?.message || res.error?.code || 'the run failed');
+      const answer = extractTagJson(res.result, BASE_TAG);
+      const broken = layers.checkAnswer('base-suggestion', answer);
+      if (broken) throw new Error(`the answer: ${broken}`);
+      const made = basesuggest.suggestionOf(answer, history);
+      if (made.error) throw new Error(made.error);
+      set({ status: 'done', ...made, log: name });
+    } catch (e) {
+      set({ status: 'failed', error: String(e.message || e).trim().split('\n').pop().slice(0, 300), log: ran ? name : null });
     }
   } });
   pump();
@@ -2881,10 +2951,24 @@ async function handleWorkspace(req, res, url) {
     const cleared = Array.isArray(body?.stepsNotice) && body.stepsNotice.length === 0;
     const added = moved.saved.stepsNotice || [];
     const notice = added.length ? { stepsNotice: [...(cleared ? [] : config.stepsNotice || []), ...added] } : cleared ? { stepsNotice: [] } : {};
+    const had = new Set(Object.keys(config.repos || {}));
     setConfig({ ...clean, ...picked.patch, ...notice });
+    // A repository added without a merge target: an AI suggests one, for the user to confirm
+    if (!needsConsent()) for (const [repo, m] of Object.entries(config.repos || {})) if (!had.has(repo) && !m?.base && !W().baseSuggestions[repo]) suggestBase(repo);
     pump();
     schedulePoll();
     return send(res, 200, { config: W().config });
+  }
+
+  // The merge targets AI suggested for the repositories, and asking again for one (never applied: the user confirms
+  // one in the settings, which saves it as the repository's base)
+  if (req.method === 'GET' && url.pathname === '/api/repos/base-suggestions') return send(res, 200, { suggestions: W().baseSuggestions });
+  if (req.method === 'POST' && url.pathname === '/api/repos/base-suggest') {
+    const repo = String(body?.repo || '');
+    if (!Object.hasOwn(config.repos || {}, repo)) return send(res, 404, { error: 'not found' });
+    if (suggestingBase(repo)) return send(res, 409, { error: E('running') });
+    suggestBase(repo);
+    return send(res, 200, { ok: true });
   }
 
   // A setup command for what the card's last review could not check: proposed by AI, applied only by the user
@@ -3093,6 +3177,8 @@ function openWorkspace({ id, name }) {
   };
   loadActs(w);
   w.requirements = readJson(path.join(dir, 'requirements.json'), []);
+  // A suggestion's run isn't recovered after a restart
+  w.baseSuggestions = Object.fromEntries(Object.entries(readJson(path.join(dir, 'base-suggestions.json'), {})).map(([repo, s]) => [repo, ['queued', 'running'].includes(s?.status) ? { ...s, status: 'failed', error: 'stopped by a restart' } : s]));
   openWs.set(id, w);
   inWorkspace(w, startWorkspace);
   return w;

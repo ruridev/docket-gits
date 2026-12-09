@@ -14,7 +14,7 @@ The finding to fix: $ARGUMENTS
 1. If the working tree has changes you did not make, change nothing and say why (they may be the user's work).
 2. Change only what this finding needs. Follow the repository's own rules (AGENTS.md, CONTRIBUTING and the like).
 3. When the run may run tests, run the ones that cover the change.
-4. Commit once, with a message in the style of the repository's recent commits. Don't push: the skill or step that called this one decides.
+4. Commit once, with a message in the style of the repository's recent commits; when the input gives commit rules, the subject matches them. Don't push: the skill or step that called this one decides.
 5. If the finding is wrong or can't be fixed here, change nothing and say why.
 
 ## Answer
