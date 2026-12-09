@@ -31,7 +31,7 @@ const { spawn } = require('node:child_process');
 const jail = require('./jail');
 const { copyForHermes } = require('./skills');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv } = require('./workspace');
-const { KINDS: TURNS, localBase, portOf, jsonIn, openRecord, skillOf, copySkill, oneAtATime } = require('./hermes');
+const { KINDS: TURNS, localBase, portOf, jsonIn, openRecord, skillOf, copySkill } = require('./hermes');
 
 // What a kind of run may do: compose writes text only; read may run commands but not edit files (the sandbox keeps
 // the worktree read-only unless it runs tests); apply may change the worktree. The web stays off: the sandbox has no
@@ -129,12 +129,9 @@ function runConfig({ base, model, spec }) {
  * skillsDirs: the user's Claude Code skills folders, where a skill the prompt calls is found. logBase: <base>.out / .err
  * get the output. meta: what the run is (kind, repository, pull request, ...), the first line of its record.
  * fence: false runs it without the sandbox (easy mode, runmode.js). onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
+ * How many run at once on the PC, and when, is the server's (localgate.js).
  */
-function runOpenCode(opts) {
-  return oneAtATime(() => runOnce(opts));
-}
-
-function runOnce({ opencode = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDirs = [], dataDir: appData, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
+function runOpenCode({ opencode = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDirs = [], dataDir: appData, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
   if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'OpenCode runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run. On Windows, run docket-gits in Docker.' });
   const base = localBase(opencode.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of OpenCode (an address on this PC) in Settings → This workspace.' });
