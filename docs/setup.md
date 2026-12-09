@@ -108,7 +108,7 @@ The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes 
 | `DOCKET_RELAY` | | Docker only: ports of model servers on the host, comma-separated, reached at the container's `127.0.0.1` |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` | | Where your OpenCode keeps its config and sign-ins, as OpenCode reads them; docket-gits looks in the same places |
 | `DOCKET_RELAY_HOST` | `host.docker.internal` | Docker only: where `DOCKET_RELAY` connects to |
-| `DOCKET_FRAME_ANCESTORS` | `'self' http://localhost:4600 http://127.0.0.1:4600` | Pages allowed to embed docket-gits in a frame (`Content-Security-Policy: frame-ancestors`). Set `"'self'"` to allow no other page |
+| `DOCKET_FRAME_ANCESTORS` | `'self'` | Pages allowed to embed docket-gits in a frame (`Content-Security-Policy: frame-ancestors`). By default no other page may. To embed it in a local page of yours, add that page's origin, for example `"'self' http://127.0.0.1:8000"` |
 
 ## Troubleshooting
 

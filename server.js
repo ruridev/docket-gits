@@ -54,8 +54,9 @@ const projectCacheFile = () => wsFile('sprint-cache.json');
 // What fix runs handed back (patches, replies...), waiting for the user to publish them
 const resultsDir = () => wsFile('results');
 const auth = createAuth({ file: path.join(DATA_DIR, 'auth.json'), cookie: 'docket_gits_session', header: 'x-docket' });
-// The docket portal embeds this app in an iframe. X-Frame-Options can't allow-list, so use CSP only
-const FRAME_ANCESTORS = process.env.DOCKET_FRAME_ANCESTORS || "'self' http://localhost:4600 http://127.0.0.1:4600";
+// Only this app's own pages may frame it, unless DOCKET_FRAME_ANCESTORS names others (for example a local page of
+// yours that embeds it). X-Frame-Options can't allow-list, so use CSP only
+const FRAME_ANCESTORS = process.env.DOCKET_FRAME_ANCESTORS?.trim() || "'self'";
 
 // Bump when the "before you use" notice changes significantly (asks everyone to accept again)
 const CONSENT_VERSION = 2;
