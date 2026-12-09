@@ -22,7 +22,7 @@ function page(boardData) {
     structuredClone,
   };
   vm.createContext(ctx);
-  for (const f of ['i18n.js', 'flowpage.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
+  for (const f of ['i18n.js', 'flowsteps.js', 'flowpage.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
   return { ctx, el, run: (code) => vm.runInContext(code, ctx) };
 }
 
@@ -257,4 +257,69 @@ test('requirement cards: one whose run waits for a local-model run says why', ()
   assert.match(html, /Waiting for memory: 1.5 GB free, 4 GB needed/);
   assert.match(html, /Waiting for a local-model run \(at most 1 at once on this PC\)/);
   assert.equal(html.match(/Waiting for/g).length, 2);
+});
+
+test('requirements board: the workspace\'s lanes and steps; a step the user added shows by its name and sits in a lane', () => {
+  const steps = [{ id: 'plan' }, { id: 'code' }, { id: 'docs', slot: 'code', skill: 'write-docs', name: 'Docs' }, { id: 'push' }, { id: 'loop' }, { id: 'test' }, { id: 'update' }, { id: 'show' }, { id: 'gate' }, { id: 'merge' }, { id: 'report' }];
+  const lanes = { requirements: [
+    { id: 'todo', name: 'To <b>do</b>', states: ['intake', 'plan'] },
+    { id: 'work', name: '', states: ['code', 'docs', 'push', 'loop', 'test'] },
+    { id: 'ship', name: 'Ship', states: ['update', 'show', 'gate', 'merge', 'report', 'waiting', 'done'] },
+  ] };
+  const list = [
+    req('a'),
+    req('b', { pinned, job: job({ step: 'docs', steps }) }),
+    req('c', { pinned, job: job({ step: 'done', state: 'done', steps }) }),
+    // A job started with a step the workspace no longer has goes with the first step's lane
+    req('d', { pinned, job: job({ step: 'old', steps: [...steps, { id: 'old', slot: 'report', skill: 'x' }] }) }),
+  ];
+  const p = page({ requirements: list, config: { repos: { 'alice/shop': {} }, flowSteps: steps, lanes } });
+  assert.deepEqual(list.map((r) => p.ctx.reqLane(r)), ['todo', 'work', 'ship', 'todo']);
+  p.run('renderRequirements()');
+  const html = p.el('requirements').innerHTML;
+  assert.match(html, /To &lt;b&gt;do&lt;\/b&gt;<span class="count">2<\/span>/);
+  // A lane left unnamed by the user has no default name: its id
+  assert.match(html, /work<span class="count">1<\/span>/);
+  assert.match(html, /<span class="spin"><\/span> Docs/);
+  // New requirements come in the lane of the cards not started
+  assert.match(html, /data-req-lane="todo"><h2>[\s\S]*?data-req-new/);
+  // Settings of before: docket-gits' own lanes for docket-gits' own steps
+  const old = page({ requirements: list.slice(0, 1), config: { repos: {} } });
+  assert.equal(old.ctx.reqLane(list[0]), 'intake');
+  assert.equal(old.run('reqStateLabel("waiting", DocketFlowSteps.DEFAULT_STEPS)'), 'Waiting for you after the last step');
+});
+
+test('flow settings pane: the steps can be added, moved and removed, the server steps stay, and a broken chain says why', () => {
+  const p = page({ requirements: [], config: { repos: {} } });
+  p.ctx.sk = { skills: [{ name: 'step-code', layer: 'step', input: 'tickets', output: 'code' }, { name: 'step-loop', layer: 'step', input: 'flow-pull-request', output: 'findings' }], user: [{ name: 'my-review', layer: 'step', input: 'flow-pull-request', output: 'findings' }, { name: 'my-report', layer: 'step', input: 'flow-record', output: 'report' }] };
+  p.ctx.cfg = { repos: {}, flowSteps: null };
+  let html = p.run('FlowSettings.html(cfg, sk)');
+  // docket-gits' own steps: the server's fixed, without buttons; no problem shown
+  assert.match(html, /<td>3<\/td><td>Push <span class="chip">Server<\/span><\/td><td><span class="muted">—<\/span><\/td><td><span class="muted">Fixed<\/span><\/td><td class="lane-btns"><\/td>/);
+  assert.match(html, /data-fst-del data-fst-i="3"/);
+  assert.doesNotMatch(html, /data-fst-problem/);
+  assert.match(html, /data-fst-reset disabled/);
+  // Adding a review step: after the last review step, with the first skill that fits
+  const click = (attrs, sel, kind = '') => p.run(`FlowSettings.click({ dataset: ${JSON.stringify(attrs)}, matches: (s) => s === ${JSON.stringify(sel)}, parentElement: { querySelector: () => ({ value: ${JSON.stringify(kind)} }) } }, cfg, sk)`);
+  click({}, '[data-fst-add]', 'loop');
+  assert.deepEqual(JSON.parse(JSON.stringify(p.ctx.cfg.flowSteps[4])), { id: 'step-1', slot: 'loop', skill: 'docket-gits:step-loop', name: '' });
+  html = p.run('FlowSettings.html(cfg, sk)');
+  assert.match(html, /data-fst="skill" data-fst-i="4"[^>]*><option value="docket-gits:step-loop" selected>docket-gits:step-loop<\/option><option value="my-review" >my-review<\/option><\/select>/);
+  p.run('FlowSettings.input({ dataset: { fst: "skill", fstI: "4" }, value: "my-review" }, cfg)');
+  assert.equal(p.ctx.cfg.flowSteps[4].skill, 'my-review');
+  // Moved after the tests, what it finds would go nowhere: the pane says so, naming the steps
+  click({ fstMove: '1', fstI: '4' }, '');
+  assert.deepEqual(p.ctx.cfg.flowSteps.map((s) => s.id).slice(3, 7), ['loop', 'test', 'step-1', 'update']);
+  html = p.run('FlowSettings.html(cfg, sk)');
+  assert.match(html, /data-fst-problem>The step my-review gives findings, but no Tests step after it takes it\./);
+  click({ fstMove: '-1', fstI: '5' }, '');
+  assert.doesNotMatch(p.run('FlowSettings.html(cfg, sk)'), /data-fst-problem/);
+  // A server step can't be removed from here; docket-gits' plan can, and the pane says the code step lacks its tickets
+  click({ fstI: '2' }, '[data-fst-del]');
+  assert.ok(p.ctx.cfg.flowSteps.some((s) => s.id === 'push'));
+  click({ fstI: '0' }, '[data-fst-del]');
+  assert.match(p.run('FlowSettings.html(cfg, sk)'), /data-fst-problem>The step Code takes tickets, which no step before it gives\./);
+  // Back to docket-gits' own
+  click({}, '[data-fst-reset]');
+  assert.equal(p.ctx.cfg.flowSteps, null);
 });

@@ -33,9 +33,10 @@
   // The lanes of view, valid ones as saved or else the defaults
   const lanesOf = (lanes, view) => (cleanView(lanes?.[view], view) || DEFAULT_LANES[view]);
 
-  // A view's lanes if they are valid (ids unique, names short, every state in exactly one lane), else null
-  function cleanView(list, view) {
-    if (!Array.isArray(list) || list.length === 0 || list.length > MAX_LANES || !STATES[view]) return null;
+  // A view's lanes if they are valid (ids unique, names short, every state in exactly one lane), else null. states:
+  // the view's states when they are not fixed (the requirements board's are its steps', flowsteps.js)
+  function cleanView(list, view, states = STATES[view]) {
+    if (!Array.isArray(list) || list.length === 0 || list.length > MAX_LANES || !states) return null;
     const seen = new Set();
     const ids = new Set();
     const out = [];
@@ -43,21 +44,21 @@
       if (!lane || typeof lane.id !== 'string' || !/^[a-z0-9-]{1,24}$/.test(lane.id) || ids.has(lane.id)) return null;
       if (typeof lane.name !== 'string' || lane.name.length > NAME_MAX || !Array.isArray(lane.states)) return null;
       for (const st of lane.states) {
-        if (!STATES[view].includes(st) || seen.has(st)) return null;
+        if (!states.includes(st) || seen.has(st)) return null;
         seen.add(st);
       }
       ids.add(lane.id);
       out.push({ id: lane.id, name: lane.name.trim(), states: [...lane.states] });
     }
-    return seen.size === STATES[view].length ? out : null;
+    return seen.size === states.length ? out : null;
   }
 
-  // Lanes to save: both views valid, or null
-  function cleanLanes(lanes) {
+  // Lanes to save: every view valid, or null. more: the states of views whose states are not fixed, by view
+  function cleanLanes(lanes, more = {}) {
     if (!lanes || typeof lanes !== 'object' || Array.isArray(lanes)) return null;
     const out = {};
     for (const view of Object.keys(lanes)) {
-      const clean = cleanView(lanes[view], view);
+      const clean = cleanView(lanes[view], view, more[view] || STATES[view]);
       if (!clean) return null;
       out[view] = clean;
     }

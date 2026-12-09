@@ -489,3 +489,79 @@ test('the report step\'s record says what the review loop found and what the tes
   const unreviewed = prompts.report('/docket-gits:step-report', req, { ...job, rounds: [{ ...job.rounds[0], findings: null, tests: null }] });
   assert.match(unreviewed, /Review loop: did not answer\. Tests: not run/);
 });
+
+// ---------- The workspace's steps (flowsteps.js) ----------
+
+const flowsteps = require('./flowsteps');
+const withSteps = (list, ...added) => added.reduce((l, [step, after]) => l.flatMap((s) => (s.id === after ? [s, step] : [s])), list);
+
+test('runFlow: steps the user added run in their place with their own skill, and the tests go back to the first code step', async () => {
+  const req = pinnedReq();
+  const steps = withSteps(flowsteps.DEFAULT_STEPS, [{ id: 'docs', slot: 'code', skill: 'write-docs' }, 'code'], [{ id: 'api', slot: 'loop', skill: 'review-api' }, 'loop']);
+  req.job = newJob(null, 1, steps);
+  assert.equal(req.job.step, 'plan');
+  const w = world(req, { tests: [false, true], findings: [[], [{ severity: 'must', title: 'Undocumented route', body: 'x', fix: 'document it' }], [], []] });
+  const order = [];
+  const { run, settings } = w.deps;
+  w.deps.settings = () => ({ ...settings(), head: (role, pr, step) => (step ? `/${step.skill}` : `/docket-gits:${role}`) });
+  w.deps.run = (role, prompt, opts) => (order.push(opts.step ? `${opts.step.id}(${role})` : role), run(role, prompt, opts));
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(order, ['plan', 'code', 'docs(code)', 'loop', 'api(loop)', 'code', 'docs(code)', 'loop', 'api(loop)', 'report']);
+  // The added steps are called by their own skill; the round counts once per pass from the first code step
+  assert.ok(w.prompts.some(([role, p]) => role === 'code' && p.startsWith('/write-docs ')));
+  assert.ok(w.prompts.some(([role, p]) => role === 'loop' && p.startsWith('/review-api ')));
+  assert.equal(job.round, 2);
+  // What every review step of a round found adds up, and is what the next round fixes first
+  assert.equal(job.rounds[0].findings.length, 1);
+  assert.match(w.prompts.filter(([role]) => role === 'code')[2][1], /Undocumented route/);
+  assert.equal(job.rounds[1].code, 'done\ndone');
+  assert.equal(job.merged.sha, SHA('2'));
+});
+
+test('runFlow: docket-gits\' own AI steps can be taken away, and the server steps still run in their order', async () => {
+  const req = pinnedReq();
+  req.job = newJob(null, 1, flowsteps.DEFAULT_STEPS.filter((s) => !['loop', 'report'].includes(s.id)));
+  const w = world(req);
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'test', 'refresh', 'merge']);
+  assert.equal(job.report, null);
+});
+
+test('runFlow: a job keeps the steps it started with, a job of before runs docket-gits\' own, and a list that breaks the chain runs nothing', async () => {
+  // Started before the steps were a list: no job.steps
+  const old = pinnedReq();
+  delete old.job.steps;
+  const w = world(old);
+  const job = await runFlow(old, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report']);
+  // A pinned list without the gate (edited by hand, say) fails before any run, and says why
+  for (const broken of [flowsteps.DEFAULT_STEPS.filter((s) => s.id !== 'gate'), withSteps(flowsteps.DEFAULT_STEPS, [{ id: 'late', slot: 'code', skill: 'x' }, 'test'])]) {
+    const req = pinnedReq();
+    req.job = { ...newJob(), steps: broken };
+    const w2 = world(req);
+    const out = await runFlow(req, w2.deps);
+    assert.equal(out.state, 'failed');
+    assert.match(out.error, /^the flow's steps: /);
+    assert.deepEqual(w2.log, []);
+  }
+});
+
+test('runFlow: the merge rule holds with the user\'s steps: nothing merges before the tests and the gate passed on that head', async () => {
+  const req = pinnedReq();
+  // A show step after the merge still runs on the tested head; the gate still stops a risky change first
+  req.job = newJob(null, 1, withSteps(flowsteps.DEFAULT_STEPS.filter((s) => s.id !== 'show'), [{ id: 'demo', slot: 'show', skill: 'record-demo' }, 'merge']));
+  const w = world(req, { risky: ['package.json'] });
+  const { run } = w.deps;
+  w.deps.run = (role, prompt, opts) => (role === 'show' ? (w.log.push(['show', opts.step.id]), Promise.resolve({ ok: true, answer: { items: [{ title: 'Demo', how: 'curl', result: 'hello' }] } })) : run(role, prompt, opts));
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.hold, 'gate');
+  assert.equal(w.log.some((l) => l[0] === 'merge' || l[0] === 'show'), false);
+  req.job = decideHeld(job, 'approve');
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.slice(-3).map((l) => l[0]), ['merge', 'show', 'report']);
+  assert.deepEqual(job.evidence.items.map((e) => e.title), ['Demo']);
+});

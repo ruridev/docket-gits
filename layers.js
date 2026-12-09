@@ -273,8 +273,9 @@ function stepProblem(cfg = {}, slot, repo = null) {
 const problemText = (p) => `${p.params.skill} can't be the skill of the ${p.params.step} step${p.params.repo ? ` of ${p.params.repo}` : ''}: ${p.params.what}`;
 
 // The start of a step's run: its skill for the repository, called with the pull request (pr: with git only a branch
-// without URL; before a pull request exists, repo names the repository)
-const stepHead = (cfg, slot, pr, repo = pr?.repo) => `${skills.invocation(stepRef(cfg, slot, repo), cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
+// without URL; before a pull request exists, repo names the repository). ref: a step the user added to the
+// requirements flow names its own skill (flowsteps.js)
+const stepHead = (cfg, slot, pr, repo = pr?.repo, ref = null) => `${skills.invocation(ref || stepRef(cfg, slot, repo), cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
 
 // ---------- Settings of before the layers ----------
 

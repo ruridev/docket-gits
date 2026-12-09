@@ -15,6 +15,7 @@ const { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBas
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
 const flow = require('./flow');
+const flowsteps = require('./flowsteps');
 const flowsettings = require('./flowsettings');
 const { sampleViews } = require('./flowtexts');
 const { tokenSource, github, gitOnly } = require('./hosting');
@@ -1392,7 +1393,7 @@ const moveOlder = (saved) => layers.migrateSettings(saved, { promptOf: sharedPro
 function sanitizeConfig(body) {
   const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
   // Consent is recorded only via /api/consent
-  const out = Object.fromEntries(Object.entries(body || {}).filter(([k, v]) => k in DEFAULT_CONFIG && k !== 'consentVersion' && k !== 'projectFields' && (kind(v) === kind(DEFAULT_CONFIG[k]) || (k === 'flowViews' && Array.isArray(v))) && !(typeof v === 'number' && !Number.isFinite(v))));
+  const out = Object.fromEntries(Object.entries(body || {}).filter(([k, v]) => k in DEFAULT_CONFIG && k !== 'consentVersion' && k !== 'projectFields' && (kind(v) === kind(DEFAULT_CONFIG[k]) || (['flowViews', 'flowSteps'].includes(k) && Array.isArray(v))) && !(typeof v === 'number' && !Number.isFinite(v))));
   // Where the workspace's GitHub token is found: a variable name or an account name, never anything else
   if ('ghTokenEnv' in out && !/^([A-Za-z_]\w{0,99})?$/.test(out.ghTokenEnv.trim())) delete out.ghTokenEnv;
   else if ('ghTokenEnv' in out) out.ghTokenEnv = out.ghTokenEnv.trim();
@@ -1452,6 +1453,12 @@ function sanitizeConfig(body) {
     else out.flowViews = v.views;
   }
   if ('flowHuman' in out) out.flowHuman = flowsettings.cleanHuman(out.flowHuman);
+  // The requirements flow's steps (flowsteps.js): null is docket-gits' own; a list that breaks the chain is not kept
+  if ('flowSteps' in out && out.flowSteps !== null) {
+    const r = flowsteps.cleanSteps(out.flowSteps);
+    if (r.error) delete out.flowSteps;
+    else out.flowSteps = r.steps;
+  }
   for (const k of ['flowWarnRounds', 'flowStopRounds', 'flowLoopRounds']) if (k in out) out[k] = flowsettings.cleanRounds(k, out[k]);
   if ('flowMethods' in out) out.flowMethods = flowsettings.cleanMethods(out.flowMethods);
   if ('flowStepMethods' in out) out.flowStepMethods = flowsettings.cleanStepMethods(out.flowStepMethods, out.flowMethods || config?.flowMethods || []);
@@ -1492,7 +1499,8 @@ function sanitizeConfig(body) {
   if ('opencodeRuns' in out && out.opencodeRuns.trim() && !denyPath(out.opencodeRuns)) delete out.opencodeRuns;
   else if ('opencodeRuns' in out) out.opencodeRuns = denyPath(out.opencodeRuns) || '';
   if ('lanes' in out) {
-    const lanes = cleanLanes(out.lanes);
+    // The requirements board's states are its steps' (flowsteps.js statesOf)
+    const lanes = cleanLanes(out.lanes, { requirements: flowsteps.statesOf(flowsteps.stepsOf({ flowSteps: 'flowSteps' in out ? out.flowSteps : config?.flowSteps })) });
     if (lanes) out.lanes = lanes;
     else delete out.lanes;
   }
@@ -2229,6 +2237,27 @@ async function pushFlow(ws, tip, branch, pr, repo) {
   recordAct({ run: 'flow', repo, number: pr?.number || null, action: 'push', mine: true, outcome: 'sent' });
 }
 
+// Why a step the user added to the requirements flow can't run with its skill, or null (layers.js slotProblem, with
+// the step's id)
+function addedStepProblem(cfg, step) {
+  const p = layers.slotProblem(cfg, step.slot, step.skill);
+  return p && { ...p, params: { ...p.params, step: step.id } };
+}
+
+// Why the requirements flow's steps can't be kept or run, or null: the chain (flowsteps.js), then the skill of each
+// step the user added. before: the steps saved until now, whose skills are not checked again on a save (as stepPicks)
+function flowStepsProblem(cfg, list, before = null) {
+  const r = flowsteps.cleanSteps(list);
+  if (r.error) return r.error;
+  const same = (s) => (before || []).some((b) => b.id === s.id && b.slot === s.slot && b.skill === s.skill);
+  for (const s of r.steps) if (s.skill && !same(s)) {
+    const p = addedStepProblem(cfg, s);
+    if (p) return p;
+  }
+  return null;
+}
+const flowStepsText = (p) => (p.code.startsWith('flowStep') ? flowsteps.problemText(p) : layers.problemText(p));
+
 // What the flow (flow.js runFlow) needs from the server, for one part of a requirement (index: 0 for its repository,
 // 1.. for the further ones). req below is that part's view; the whole requirement is what is kept
 function flowDeps(whole, index = 0) {
@@ -2256,13 +2285,15 @@ function flowDeps(whole, index = 0) {
       commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
       show: Boolean(layers.stepRef(config, 'show', req.repo)),
-      head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr, req.repo) }),
+      head: (role, pr, step) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr, req.repo, step?.skill) }),
     ownWorktree,
     prWorktree,
     // mode show: it reads and may run the tests and the browser, and its docket-act only reads (no commit goes out)
-    run: async (role, prompt, { ws, pr, mode, tag }) => {
-      const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
-      const blocked = layers.stepProblem(config, role, req.repo);
+    // step: a step the user added (flowsteps.js), run with its own skill as the step of its slot (role)
+    run: async (role, prompt, { ws, pr, mode, tag, step }) => {
+      const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, step?.id || role);
+      // Its skill is checked again just before it runs: it may have changed or gone since it was picked
+      const blocked = step ? addedStepProblem(config, step) : layers.stepProblem(config, role, req.repo);
       if (blocked) return { ok: false, error: layers.problemText(blocked) };
       // A question-and-answer step reads no code and so has no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
@@ -2272,7 +2303,7 @@ function flowDeps(whole, index = 0) {
       const answer = extractTagJson(res.result, tag);
       // The step's output (layers.js SLOTS), with the function answers in it
       const broken = layers.checkAnswer(layers.SLOTS[role].output, answer);
-      if (broken) return { ok: false, error: `the ${role} step's answer: ${broken}`, logName: name };
+      if (broken) return { ok: false, error: `the ${step?.id || role} step's answer: ${broken}`, logName: name };
       return { ok: true, answer, logName: name, queued: res.queued || [] };
     },
     newCommits: async (ws) => {
@@ -2666,8 +2697,12 @@ async function handleRequirements(req, res, url, body) {
       readByMcp(r.id);
     } else if (url.pathname === '/api/requirements/start') {
       if (r.job) return fail(409, 'requirementState');
-      // Every repository gets its job; the merge mode is pinned with the text
-      putRequirement({ ...requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }), job: flow.newJob(null), more: (r.more || []).map((m) => ({ ...m, job: flow.newJob(null) })),
+      // The workspace's steps keep the chain and their skills declare their slots, or nothing starts
+      const steps = flowsteps.stepsOf(config);
+      const broken = flowStepsProblem(config, steps);
+      if (broken) return send(res, 409, { error: E('flowStepsBroken', { what: flowStepsText(broken) }) });
+      // Every repository gets its job, with the steps it runs; the merge mode is pinned with the text
+      putRequirement({ ...requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }), job: flow.newJob(null, Date.now(), steps), more: (r.more || []).map((m) => ({ ...m, job: flow.newJob(null, Date.now(), steps) })),
         mergeMode: flow.MERGE_MODES.includes(config.flowMergeMode) ? config.flowMergeMode : 'together' });
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/held') {
@@ -2679,10 +2714,14 @@ async function handleRequirements(req, res, url, body) {
       // A new attempt from the plan, on a branch of its own, for every repository not merged yet; the pinned text stays
       const parts = flow.partsOf(r);
       if (!r.job || flowBusy(r) || !parts.some((p) => ['failed', 'held'].includes(p.job?.state))) return fail(409, 'requirementState');
+      // A new attempt runs the workspace's steps as they are now
+      const steps = flowsteps.stepsOf(config);
+      const broken = flowStepsProblem(config, steps);
+      if (broken) return send(res, 409, { error: E('flowStepsBroken', { what: flowStepsText(broken) }) });
       let next = r;
       for (const p of parts.filter((x) => x.job?.state !== 'done')) {
         await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
-        next = flow.withPartJob(next, p.index, flow.newJob(p.job));
+        next = flow.withPartJob(next, p.index, flow.newJob(p.job, Date.now(), steps));
       }
       putRequirement(next);
       enqueueFlow(r.id);
@@ -2756,7 +2795,7 @@ const FONTS = { '/fonts/pixel.ttf': 'fusion-pixel-12px-ko.ttf' };
 // served signed out too; the app's data comes from the API
 const CSS = 'text/css; charset=utf-8';
 const JS = 'text/javascript; charset=utf-8';
-const PAGE_FILES = { '/lanes.js': JS, '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/flowpage.js': JS, '/plan.js': JS, '/main.js': JS };
+const PAGE_FILES = { '/lanes.js': JS, '/flowsteps.js': JS, '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/flowpage.js': JS, '/plan.js': JS, '/main.js': JS };
 
 // Scripts only from this server, none inline. Images may come from anywhere (avatars, images in PR text); images
 // cannot run code
@@ -2944,6 +2983,11 @@ async function handleWorkspace(req, res, url) {
     // text whose new skill could not be written is not saved over: the user keeps it in the file
     const moved = moveOlder(fromPage(body));
     if (moved.failed.length) return send(res, 400, { error: E('stepsMoveFailed', { what: moved.failed.join(', ') }) });
+    // The requirements flow's steps: refused with the step that breaks the chain, or whose skill doesn't fit its slot
+    if (Array.isArray(moved.saved?.flowSteps)) {
+      const p = flowStepsProblem({ ...config, ...moved.saved }, moved.saved.flowSteps, flowsteps.stepsOf(config));
+      if (p) return send(res, 400, { error: E(p.code, p.params) });
+    }
     const clean = sanitizeConfig(moved.saved);
     const picked = stepPicks(clean);
     if (picked.error) return send(res, 400, { error: picked.error });

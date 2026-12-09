@@ -96,6 +96,44 @@ test("requirements flow: the code and loop steps get the repository's commit rul
   assert.equal(job.keepCommits, false);
 });
 
+test('requirements flow with steps the user added: an added code step gets the commit rules too, and a subject that breaks them goes back to the first code step', async () => {
+  const req = pinnedReq();
+  const steps = ['plan', 'docs', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report'].map((id) => (id === 'docs' ? { id, slot: 'code', skill: 'write-docs', name: 'Docs' } : { id }));
+  req.job = { ...req.job, steps };
+  const ran = [];
+  let round = 0;
+  let sha = null;
+  const deps = {
+    save: () => {},
+    settings: () => ({ gate: false, commit: commitrules.rulesOf({ commitPattern: '^feat: ' }), head: (role, pr, step) => `/${step?.skill || `docket-gits:step-${role}`}` }),
+    ownWorktree: async (r, branch) => ({ cwd: '/w', branch, startSha: 'f'.repeat(40) }),
+    prWorktree: async () => ({ cwd: '/pr', headSha: sha }),
+    run: async (role, prompt, opts) => {
+      ran.push([opts.step?.id || role, prompt]);
+      if (role === 'plan') return { ok: true, answer: { plan: 'p', tickets: [{ title: 't', body: 'b' }], open: [] } };
+      if (role === 'code') return { ok: true, answer: { summary: 'done' } };
+      if (role === 'loop') return { ok: true, answer: { findings: [] } };
+      return { ok: true, answer: { title: 'Done', body: 'ok' } };
+    },
+    newCommits: async () => {
+      round += 1;
+      return { tip: SHA(String(round)), files: ['a.js'], risky: [], commits: [{ sha: SHA(String(round)), subject: round === 1 ? 'Add hello' : 'feat: add hello', merge: false }] };
+    },
+    push: async (ws, tip) => ((sha = tip), { repo: req.repo, number: 3, url: null, head: req.job.branch, base: 'main' }),
+    test: async () => ({ pass: true, command: 'npm test', output: 'ok', sha }),
+    changes: async () => ({ files: [], risky: [] }),
+    refresh: async () => ({ head: sha }),
+    merge: async () => ({ ok: true }),
+  };
+  const job = await runFlow(req, deps);
+  assert.equal(job.state, 'done', job.error);
+  // Sent back to reword: from the first code step (the added one), as one more round
+  assert.deepEqual(ran.map(([id]) => id).slice(0, 6), ['plan', 'docs', 'code', 'docs', 'code', 'loop']);
+  assert.match(ran[3][1], /Reword them/);
+  for (const [id, p] of ran.filter(([id]) => ['docs', 'code', 'loop'].includes(id))) assert.match(p, /## Commit rules of this repository[\s\S]*`\^feat: `/, id);
+  assert.match(ran[1][1], /^\/write-docs /);
+});
+
 test("docket-act: a push to the flow's branch is refused while a subject breaks the repository's commit rule", async (t) => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-rules-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
