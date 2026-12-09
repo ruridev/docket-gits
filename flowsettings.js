@@ -30,8 +30,8 @@ const text = (v, max) => (typeof v === 'string' ? v.replace(/\r\n?/g, '\n').repl
 // ---------- Steps ----------
 
 // The steps an AI runs. ask: question and answer only, with no tools at all (the requirement check, the report);
-// the others read the repository and run commands in the sandbox (plan reads, code and loop also write)
-const AI_STEPS = ['check', 'plan', 'code', 'loop', 'report'];
+// the others read the repository and run commands in the sandbox (plan and show read, code and loop also write)
+const AI_STEPS = ['check', 'plan', 'code', 'loop', 'show', 'report'];
 const ASK_STEPS = ['check', 'report'];
 const isAsk = (step) => ASK_STEPS.includes(step);
 // The steps the flow can wait for the user after

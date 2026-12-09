@@ -230,7 +230,7 @@ test('runFlow: waits for the user after the steps the settings name, and goes on
   assert.throws(() => decideHeld(job, 'resume'), /not waiting/);
   req.job = decideHeld(job, 'approve');
   job = await runFlow(req, w.deps);
-  assert.deepEqual([job.hold, job.after, job.step], ['human', 'test', 'gate']);
+  assert.deepEqual([job.hold, job.after, job.step], ['human', 'test', 'show']);
   // The wait before the merge lets nothing through: the gate still stops the risky change
   req.job = decideHeld(job, 'approve');
   job = await runFlow(req, w.deps);
@@ -439,4 +439,41 @@ test('prompts: with git only the loop is told there is no pull request, and no U
   assert.doesNotMatch(head, /null/);
   assert.match(prompts.loop(head, req), /no pull request \(this workspace uses git only\): the change is the branch docket\/req-x against main/);
   assert.match(actNote({ repo: 'alice/shop', url: null, branch: 'docket/req-x', flow: req.id, mine: true }), /reaches only the branch docket\/req-x of alice\/shop;/);
+});
+
+test('runFlow: the show step is off until the user picks a skill for it; then it shows the tested head before the gate', async () => {
+  // Off: the flow goes from update to the gate without a run
+  let req = pinnedReq();
+  let w = world(req);
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(w.log.some((l) => l[0] === 'show'), false);
+  assert.equal(job.evidence, null);
+  // On: it runs on the pull request's worktree, reads only, and what it showed reaches the report
+  req = pinnedReq();
+  w = world(req);
+  const settings = w.deps.settings;
+  w.deps.settings = () => ({ ...settings(), show: true });
+  const run = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => (role === 'show'
+    ? (w.log.push([role, opts.mode, opts.flow]), w.prompts.push([role, prompt]), { ok: true, logName: 'show', answer: { items: [{ title: 'Hello answers', how: 'curl log', result: 'GET /hello -> 200', files: ['logs/hello.txt'] }] } })
+    : run(role, prompt, opts));
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  const order = w.log.map((l) => l[0]);
+  assert.ok(order.indexOf('show') > order.lastIndexOf('test') && order.indexOf('show') < order.indexOf('merge'));
+  assert.deepEqual(w.log.find((l) => l[0] === 'show'), ['show', 'show', req.id]);
+  assert.deepEqual(job.evidence, { sha: job.merged.sha, items: [{ title: 'Hello answers', how: 'curl log', result: 'GET /hello -> 200', files: ['logs/hello.txt'] }] });
+  assert.match(w.prompts.find((p) => p[0] === 'show')[1], /^\/docket-gits:show the change below, tested at /);
+  assert.match(w.prompts.find((p) => p[0] === 'report')[1], /- Shown: Hello answers \(curl log\): GET \/hello -> 200/);
+  // A show step whose answer doesn't keep its shape stops the flow before the gate (the server checks it: run fails)
+  req = pinnedReq();
+  w = world(req);
+  w.deps.settings = () => ({ ...settings(), show: true });
+  const plain = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => (role === 'show' ? { ok: false, error: 'the show step\'s answer: item 1 does not say how it was made' } : plain(role, prompt, opts));
+  job = await runFlow(req, w.deps);
+  assert.deepEqual([job.state, job.step], ['failed', 'show']);
+  assert.match(job.error, /does not say how/);
+  assert.equal(w.log.some((l) => l[0] === 'merge'), false);
 });

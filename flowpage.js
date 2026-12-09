@@ -5,9 +5,9 @@
 // along the lanes with its job; one that waits for the user stays in its lane, marked, and the dialog says what to do.
 // Uses app.js' helpers ($, esc, tr, api, toast, load, board, confirmTwice, armedLabel, safeUrl, ago).
 
-const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'gate', 'merge', 'report', 'done'];
+const REQ_STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report', 'done'];
 const REQ_LANES = ['intake', 'plan', 'develop', 'merge', 'human', 'done'];
-const REQ_LANE_OF = { plan: 'plan', code: 'develop', push: 'develop', loop: 'develop', test: 'develop', update: 'merge', gate: 'merge', merge: 'merge', report: 'merge', done: 'human' };
+const REQ_LANE_OF = { plan: 'plan', code: 'develop', push: 'develop', loop: 'develop', test: 'develop', update: 'merge', show: 'merge', gate: 'merge', merge: 'merge', report: 'merge', done: 'human' };
 const REQ_LANE_COLOR = { intake: 'var(--muted)', plan: 'var(--accent)', develop: 'var(--orange)', merge: 'var(--merged)', human: 'var(--warn)', done: 'var(--ok)' };
 
 let reqShown = '';
@@ -177,13 +177,16 @@ function reqDecision(r) {
 }
 
 const REQ_TABS = ['report', 'progress', 'requirement', 'plan'];
+// What the show step showed (its items, the way the user composed it), on the head it was shown on
+const evidenceHtml = (j) => (j.evidence?.items?.length ? `<h4>${tr('rf.evidence')} <code>${esc(String(j.evidence.sha || '').slice(0, 7))}</code></h4>
+  <ul>${j.evidence.items.map((e) => `<li><b>${esc(e.title)}</b> <span class="muted">(${esc(e.how)})</span><div class="req-text">${esc(e.result)}</div>${e.files?.length ? `<div class="muted">${e.files.map((f) => `<code>${esc(f)}</code>`).join(', ')}</div>` : ''}</li>`).join('')}</ul>` : '');
 function reqTabBody(r, tab, part) {
   const j = part.job;
   if (!j) return '';
   const issues = `${j.issues?.length ? `<p>${tr('req.issues', { list: j.issues.map((i) => `<a href="${esc(safeUrl(i.url))}" target="docket-viewer">#${esc(i.number)}</a>`).join(', ') })}</p>` : ''}${j.issueError ? `<p class="muted">${tr('req.issueError', { msg: esc(j.issueError) })}</p>` : ''}`;
   if (tab === 'report') {
     return `${j.merged ? `<p>${j.pr ? `${reqPrHtml(part.repo, j.pr)} ` : ''}${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}</p>` : ''}
-      ${j.report ? `<h4>${esc(j.report.title)}</h4><div class="pending-body req-text">${esc(j.report.body)}</div>` : `<p class="muted">${tr('rf.noReport')}</p>`}${issues}`;
+      ${j.report ? `<h4>${esc(j.report.title)}</h4><div class="pending-body req-text">${esc(j.report.body)}</div>` : `<p class="muted">${tr('rf.noReport')}</p>`}${evidenceHtml(j)}${issues}`;
   }
   if (tab === 'requirement') {
     const answered = Object.keys(r.answers || {}).length;
@@ -399,7 +402,7 @@ document.addEventListener('click', async (ev) => {
 // Edits the settings dialog's working copy (cfg); saved with the rest. app.js calls html() to draw the pane, and
 // input() / click() for its events: they return true when the pane must be drawn again
 
-const FLOW_AI_STEPS = ['check', 'plan', 'code', 'loop', 'report'];
+const FLOW_AI_STEPS = ['check', 'plan', 'code', 'loop', 'show', 'report'];
 const FLOW_ASK_STEPS = ['check', 'report'];
 const FLOW_HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
 const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };

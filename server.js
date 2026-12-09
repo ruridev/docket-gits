@@ -2127,9 +2127,12 @@ function flowDeps(whole, index = 0) {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+      // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
+      show: Boolean(layers.stepRef(config, 'show')),
       head: (role, pr) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr) }),
     ownWorktree,
     prWorktree,
+    // mode show: it reads and may run the tests and the browser, and its docket-act only reads (no commit goes out)
     run: async (role, prompt, { ws, pr, mode, tag }) => {
       const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, role);
       const blocked = layers.stepProblem(config, role);
@@ -2137,7 +2140,7 @@ function flowDeps(whole, index = 0) {
       // A question-and-answer step has no tools and so no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
-      const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
+      const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code' || mode === 'show', actRead: mode === 'show', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
       if (!res.ok) return { ok: false, error: res.error || 'the run failed', logName: name };
       const answer = extractTagJson(res.result, tag);
       // The step's output (layers.js SLOTS), with the function answers in it

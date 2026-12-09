@@ -1,24 +1,29 @@
 'use strict';
 
-// docket-gits' second flow: from a pinned requirement (requirements.js) to a merged pull request and a report.
-//   plan    the plan skill reads the repository and plans the work in tickets (no edits)
-//   code    the implement skill carries out the tickets, with tests, in the flow's own branch (a worktree the server
+// docket-gits' second flow: from a pinned requirement (requirements.js) to a merged pull request and a report. The
+// steps an AI runs use the step skill the settings pick for them (layers.js SLOTS; the plugin's by default).
+//   plan    the plan step reads the repository and plans the work in tickets (no edits)
+//   code    the code step carries out the tickets, with tests, in the flow's own branch (a worktree the server
 //           keeps); from the second round on it fixes what the last round found first
 //   push    the server pushes the new commits: the first time it opens the pull request (the workspace's account is
 //           its author, so it is the user's own). A change to risky paths waits for the user before it is pushed
-//   loop    the self-review-loop composite skill on the pull request: review against the requirement, fix one commit
-//           at a time, push through docket-act (this pull request is the flow's target, so writes go out within the
+//   loop    the loop step (the self-review-loop module) on the pull request: review against the requirement, fix one
+//           commit at a time, push through docket-act (this pull request is the flow's target, so writes go out within the
 //           settings' limit; a risky push waits in the pending list)
 //   test    machine checks: the repository's test command, run by the server in the sandbox on exactly the pushed head.
 //           Failing tests or findings that still ask for a change go back to code, as the next round
 //   update  just before the merge: when the base branch moved since, the server merges its latest commit into the
 //           flow's branch and pushes it, and the tests run again on that head. A conflict goes back to code to resolve
+//   show    showing the result, on exactly the head that holds the latest base and passed the tests: the step skill the
+//           user picked (off by default; layers.js SLOTS show) shows it the way the user composed (test output, an
+//           API log, a recording, ...) and answers what it showed. It reads and may run the tests; its docket-act
+//           only reads. The report gets what it showed
 //   gate    the gate for risky changes (on by default): CI settings, dependencies, migrations, sign-in and permission
 //           files and the workspace's risky paths stop the merge until the user approves this head
 //   merge   docket-act's merge rule (act.mergeChecked): only this flow's own pull request, only the head the checks
 //           and the gate passed (mergeOpen below), and only while that head still holds the latest base (else back
 //           to update). Others' pull requests are never merged
-//   report  the report skill writes what was done for the user: a question-and-answer step, with no tools, from what
+//   report  the report step writes what was done for the user: a question-and-answer step, with no tools, from what
 //           the flow kept (like the requirement checks before the start gate)
 // The user can have the flow wait after a step (settings flowHuman: plan, code before it is pushed, loop, test (with
 // the update step) before the merge, report before the card is done). Such a wait only adds a person: the checks, the
@@ -45,10 +50,11 @@
 //     files be pushed, roundBase: the round the user resumed a job at the limit from,
 //     refreshes: how often the update step found the head behind (the base merged in, or tested again),
 //     hold: null | one of HOLDS, after: the step a 'human' hold waits after, merged: null | { url, sha },
+//     evidence: null | { sha, items: [{ title, how, result, files }] } what the show step showed, on that head,
 //     report: null | { title, body }, logs: [names],
 //     error, startedAt, endedAt }
 
-const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'gate', 'merge', 'report', 'done'];
+const STEPS = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report', 'done'];
 const MERGE_MODES = ['together', 'each'];
 // Why a job waits for the user. human: the user asked to look after a step (job.after)
 const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human'];
@@ -68,7 +74,7 @@ const MERGE_RISKY = ['**package.json', '**package-lock.json', '**npm-shrinkwrap.
 function newJob(prev = null, now = Date.now()) {
   const attempt = (prev?.attempt || 0) + 1;
   return { state: 'queued', step: 'plan', round: 0, warn: false, attempt, branch: null, pr: null, plan: null, tickets: [], open: [], issues: [], issueError: null, rounds: [],
-    feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
+    feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, evidence: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
 }
 
 // The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed
@@ -189,6 +195,19 @@ ${requirementBlock(req)}${rulesBlock(rules)}
 
 ## How this run works
 - ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read. There are no comments to read or write.` : 'This pull request was opened by docket-gits\' requirements flow for the user.'} Push your fix commits with docket-act; don't merge: docket-gits merges it once its own checks pass.`,
+  show: (head, req, job, rules = '') => `${head} the change below, tested at ${job.checks?.sha || 'its head'}
+
+${requirementBlock(req)}${rulesBlock(rules)}
+
+## The plan
+${job.plan || 'none'}
+
+## The tickets
+${job.tickets.length ? ticketsText(job) : 'none'}
+
+## How this run works
+- The current directory is the flow's branch of ${req.repo} at that head${job.pr?.url ? ` (${job.pr.url})` : ''}. Run what showing the result needs (its tests, the app, a browser, when this run may), and docket-act only reads here.
+- Don't commit, push or post: this step only shows what the change does.`,
   report: (head, req, job) => `${head} the requirements flow below, for the user who started it
 
 ## What happened
@@ -196,6 +215,7 @@ ${requirementBlock(req)}${rulesBlock(rules)}
 - Pull request: ${job.pr?.url || 'none'}
 - Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.code || ''} Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)` : 'not run'}. Findings left: ${r.findings ? r.findings.length : 'unknown'}.`).join('\n  ')}
 - Gate for risky changes: ${job.gate?.off ? 'off' : job.gate?.risky.length ? `${job.gate.risky.join(', ')} (approved by the user)` : 'nothing risky'}
+- Shown: ${job.evidence?.items?.length ? job.evidence.items.map((e) => `${e.title} (${e.how}): ${e.result.replace(/\s+/g, ' ').slice(0, 300)}`).join('; ') : 'nothing (the show step is off or showed nothing)'}
 - Merged: ${job.merged ? `${job.merged.sha} ${job.merged.url || ''}` : 'no'}
 - Open points the plan decided: ${job.open.length ? job.open.join('; ') : 'none'}
 - Questions the user skipped at the start: ${req.skipped?.length ? 'listed under the requirement\'s skipped questions' : 'none'}
@@ -219,13 +239,15 @@ ${requirementBlock(req)}`,
  * deps (server.js gives them; tests give fakes):
  *   save()                          keeps the requirement
  *   settings() → { gate: bool, human: { step: true }, warn, stop, loopRounds, rules: the repository's preset text,
- *                  head(role, pr) → the run's first line (the role's skill call) }
+ *                  show: whether the show step runs (the user picked a skill for it),
+ *                  head(step, pr) → the run's first line (the step's skill call) }
  *   ownWorktree(req, branch, pr) → ws    the flow's branch in a worktree the server keeps: from origin's base the first
  *                                   time, else at the pull request's head. ws.startSha: where it starts
  *   prWorktree(pr) → ws             the pull request's worktree at its head (prepareWorkspace)
- *   run(role, prompt, { ws, pr, mode: 'read' | 'code' | 'ask', tag, flow }) → { ok, answer, error, logName, queued }
- *                                   an AI run with the role's skill; answer: its tag's JSON, checked against the
- *                                   contract. ask: no tools and no worktree (ws null)
+ *   run(step, prompt, { ws, pr, mode: 'read' | 'code' | 'ask' | 'show', tag, flow }) → { ok, answer, error, logName, queued }
+ *                                   an AI run with the step's skill; answer: its tag's JSON, checked against the
+ *                                   step's output. ask: no tools and no worktree (ws null); show: reads, may test,
+ *                                   docket-act only reads
  *   newCommits(ws) → { tip, files, risky }   commits past ws.startSha (tip null: none) and their risky paths
  *   push(ws, tip, { branch, pr }) → pr | null   pushes them (first time: opens the pull request and returns it)
  *   test(ws, req) → { pass, command, output, sha, missing: 'command' | 'sandbox' }
@@ -241,7 +263,7 @@ ${requirementBlock(req)}`,
 // until: a step to stop before (state 'ready'), for runRequirement's merge mode together
 async function runFlow(req, deps, now = () => Date.now(), { until = null } = {}) {
   const job = req.job;
-  const s = { gate: true, human: {}, warn: WARN_ROUNDS, stop: STOP_ROUNDS, loopRounds: LOOP_ROUNDS, rules: '', ...deps.settings() };
+  const s = { gate: true, human: {}, warn: WARN_ROUNDS, stop: STOP_ROUNDS, loopRounds: LOOP_ROUNDS, rules: '', show: false, ...deps.settings() };
   const set = (patch) => {
     Object.assign(job, patch);
     deps.save();
@@ -360,7 +382,20 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             break;
           }
           // The tests passed on a head that holds the latest base: the user's look after the tests comes here
-          if (next('test', 'gate')) return job;
+          if (next('test', 'show')) return job;
+          break;
+        }
+        case 'show': {
+          if (!s.show) {
+            set({ step: 'gate' });
+            break;
+          }
+          const sha = job.checks.sha;
+          const ws = await deps.prWorktree(job.pr);
+          const res = await run('show', prompts.show(s.head('show', job.pr), req, job, s.rules), { ws, pr: job.pr, mode: 'show', tag: 'docket-evidence' });
+          if (!res.ok) return fail(res.error || 'the show step failed');
+          const items = res.answer.items.slice(0, 50).map((e) => ({ title: String(e.title), how: String(e.how), result: String(e.result || '').slice(0, 20000), files: (Array.isArray(e.files) ? e.files : []).slice(0, 50).map(String) }));
+          set({ evidence: { sha, items }, step: 'gate' });
           break;
         }
         case 'gate': {

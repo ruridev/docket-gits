@@ -93,6 +93,7 @@ test('a card that waits for the user: what to decide comes first, with the butto
     req('g', { pinned, job: job({ step: 'gate', state: 'held', hold: 'gate', gate: { sha: 'c'.repeat(40), risky: ['package.json'], approved: false, off: false } }) }),
     req('x', { pinned, job: job({ step: 'code', state: 'failed', error: '<b>boom</b>' }) }),
     req('d', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'b'.repeat(40) }, report: { title: 'Exported', body: 'All good' } }) }),
+    req('s', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'e'.repeat(40) }, report: { title: 'Shown', body: 'ok' }, evidence: { sha: 'e'.repeat(40), items: [{ title: 'Export <works>', how: 'API log', result: 'GET /export 200', files: ['logs/a.txt'] }] } }) }),
   ];
   const p = page({ requirements: list, config: { repos: {} } });
   const open = (id, tab = null) => {
@@ -110,6 +111,12 @@ test('a card that waits for the user: what to decide comes first, with the butto
   assert.match(x, /data-req-restart="x"/);
   // A finished card opens on its report; the plan tab lists the tickets
   assert.match(open('d'), /<h4>Exported<\/h4>/);
+  assert.doesNotMatch(open('d'), /What was shown/);
+  // What the show step showed, with how, escaped, under the report
+  const s = open('s');
+  assert.match(s, /What was shown <code>eeeeeee<\/code>/);
+  assert.match(s, /<b>Export &lt;works&gt;<\/b> <span class="muted">\(API log\)<\/span>/);
+  assert.match(s, /<code>logs\/a\.txt<\/code>/);
   assert.match(open('h', 'plan'), /<b>Route<\/b>/);
 });
 
