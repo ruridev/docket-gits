@@ -1696,6 +1696,9 @@ async function openSettings() {
     line(d.files.length ? tr('s.oc.files', { files: d.files.join(', ') }) : tr('s.oc.noFiles'));
     if (d.errors.length) line(tr('s.oc.errors', { files: d.errors.join(', ') }), 'oc-warn');
     if (d.model) line(tr(d.override ? 's.oc.modelOverride' : 's.oc.model', { model: d.model }));
+    else if (d.defaultModel) line(tr('s.oc.modelDefault', { list: d.remote.concat(d.local.map((port) => tr('s.oc.thisPc', { port }))).join(', ') || '—' }));
+    if (d.noTitle) line(tr('s.oc.noTitle'), 'oc-warn');
+    line(tr('s.oc.off', { mcp: d.mcp.join(', ') || '—', plugins: d.plugins.join(', ') || '—' }));
     if (d.problem) line(d.problem, 'oc-warn');
     else line(tr('s.oc.net', { list: [...d.local.map((port) => tr('s.oc.thisPc', { port })), ...d.remote].join(', ') || '—' }));
     box.innerHTML = lines.join('');
