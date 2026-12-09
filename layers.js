@@ -26,7 +26,7 @@ const USES = { function: [], module: ['function'], step: ['function', 'module'] 
 // itself, so their shape is fixed where they are made; the names are what skills declare
 const INPUTS = [
   'pull-request', 'pull-request-rounds', 'comment-triage', 'approved-plan', 'agreed-findings', 'finding', 'ticket',
-  'requirement-draft', 'requirement', 'tickets', 'flow-pull-request', 'flow-head', 'flow-record',
+  'requirement-draft', 'requirement', 'tickets', 'flow-pull-request', 'flow-head', 'flow-record', 'repo-history',
   'act-read', 'act-comment', 'act-line-comment', 'act-reply', 'act-push', 'act-merge',
 ];
 
@@ -115,6 +115,13 @@ const OUTPUTS = {
       if (!isText(e.result)) return `item ${i + 1}'s result is not text`;
       if (e.files !== undefined && !(Array.isArray(e.files) && e.files.every(isText))) return `item ${i + 1}'s files is not a list of paths`;
     }
+    return null;
+  },
+  // The branch a new repository's requirements flow merges into (basesuggest.js; the server checks it is a branch)
+  'base-suggestion'(a) {
+    if (!a || typeof a !== 'object') return 'no <docket-base> block with a JSON object';
+    if (!isText(a.base) || !a.base.trim()) return 'base is missing';
+    if (!isText(a.why) || !a.why.trim()) return 'why is missing';
     return null;
   },
   report(a) {

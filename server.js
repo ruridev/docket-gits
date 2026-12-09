@@ -20,6 +20,7 @@ const { sampleViews } = require('./flowtexts');
 const { tokenSource, github, gitOnly } = require('./hosting');
 const merging = require('./merging');
 const commitrules = require('./commitrules');
+const basesuggest = require('./basesuggest');
 const act = require('./act');
 const { current, inWorkspace, outsideWorkspace } = require('./context');
 const workspaces = require('./workspaces');
@@ -59,7 +60,7 @@ const needsConsent = () => (Number(config.consentVersion) || 0) < CONSENT_VERSIO
 // APIs that start claude. Rejected before consent
 const RUN_PATHS = ['/api/review', '/api/post', '/api/mine/run', '/api/mine/apply', '/api/mine/apply-comments', '/api/setup/suggest',
   '/api/requirements', '/api/requirements/start', '/api/requirements/held', '/api/requirements/restart', '/api/requirements/read',
-  '/api/requirements/draft', '/api/requirements/check', '/api/requirements/preset'];
+  '/api/requirements/draft', '/api/requirements/check', '/api/requirements/preset', '/api/repos/base-suggest'];
 
 // Errors shown in the UI are returned as language-neutral codes and translated in the browser
 const E = (code, params) => ({ code, ...(params && { params }) });
@@ -2363,6 +2364,47 @@ function checkRequirement(id) {
   pump();
 }
 
+// The merge target an AI suggests for a repository when it is added (basesuggest.js): the function skill suggest-base,
+// a question-and-answer run on the branches and recent history the server read from the clone. Kept apart from the
+// settings, per workspace: { [repo]: { status: 'queued' | 'running' | 'done' | 'failed', base, why, error, log, at } }.
+// Only the user's confirming in the settings makes it the repository's merge target (repos[repo].base)
+const BASE_TAG = 'docket-base';
+const saveBaseSuggestions = () => writeJson(wsFile('base-suggestions.json'), W().baseSuggestions);
+const suggestingBase = (repo) => ['queued', 'running'].includes(W().baseSuggestions[repo]?.status);
+function suggestBase(repo) {
+  if (suggestingBase(repo)) return;
+  const set = (v) => {
+    W().baseSuggestions[repo] = { ...v, at: Date.now() };
+    saveBaseSuggestions();
+  };
+  set({ status: 'queued' });
+  enqueue({ key: `base:${repo}`, repo, run: async () => {
+    set({ status: 'running' });
+    const name = logName(`base-${repo}`, 'suggest');
+    let ran = false;
+    try {
+      const workdir = repoCwd(repo);
+      if (cwdError(workdir)) throw new Error('the working directory of this repository is not set, or is not safe for runs');
+      const clone = await ensureClone(repo, { workdir });
+      const history = await withLock(clone, () => basesuggest.historyOf(git, clone));
+      if (!history.branches.length) throw new Error('the repository has no branches yet');
+      const head = skills.invocation(skills.pluginRef('suggest-base'), config.agent);
+      ran = true;
+      const res = await runForTag(BASE_TAG, basesuggest.prompt(head, repo, history), { key: null, ws: emptyDir(), pr: { repo }, readOnly: true, mode: 'ask', checks: false, logName: name });
+      if (!res.ok) throw new Error(typeof res.error === 'string' ? res.error : res.error?.params?.message || res.error?.code || 'the run failed');
+      const answer = extractTagJson(res.result, BASE_TAG);
+      const broken = layers.checkAnswer('base-suggestion', answer);
+      if (broken) throw new Error(`the answer: ${broken}`);
+      const made = basesuggest.suggestionOf(answer, history);
+      if (made.error) throw new Error(made.error);
+      set({ status: 'done', ...made, log: name });
+    } catch (e) {
+      set({ status: 'failed', error: String(e.message || e).trim().split('\n').pop().slice(0, 300), log: ran ? name : null });
+    }
+  } });
+  pump();
+}
+
 // The requirement-source MCP of the workspace (flowMcp: { name, server, tools }): its reading step runs only that MCP
 // server, only the tools named (read tools), and nothing else: no Bash, no files, no docket-act. The text it brings
 // back is untrusted, and becomes the draft the user checks at the start gate
@@ -2850,10 +2892,24 @@ async function handleWorkspace(req, res, url) {
     const cleared = Array.isArray(body?.stepsNotice) && body.stepsNotice.length === 0;
     const added = moved.saved.stepsNotice || [];
     const notice = added.length ? { stepsNotice: [...(cleared ? [] : config.stepsNotice || []), ...added] } : cleared ? { stepsNotice: [] } : {};
+    const had = new Set(Object.keys(config.repos || {}));
     setConfig({ ...clean, ...picked.patch, ...notice });
+    // A repository added without a merge target: an AI suggests one, for the user to confirm
+    if (!needsConsent()) for (const [repo, m] of Object.entries(config.repos || {})) if (!had.has(repo) && !m?.base && !W().baseSuggestions[repo]) suggestBase(repo);
     pump();
     schedulePoll();
     return send(res, 200, { config: W().config });
+  }
+
+  // The merge targets AI suggested for the repositories, and asking again for one (never applied: the user confirms
+  // one in the settings, which saves it as the repository's base)
+  if (req.method === 'GET' && url.pathname === '/api/repos/base-suggestions') return send(res, 200, { suggestions: W().baseSuggestions });
+  if (req.method === 'POST' && url.pathname === '/api/repos/base-suggest') {
+    const repo = String(body?.repo || '');
+    if (!Object.hasOwn(config.repos || {}, repo)) return send(res, 404, { error: 'not found' });
+    if (suggestingBase(repo)) return send(res, 409, { error: E('running') });
+    suggestBase(repo);
+    return send(res, 200, { ok: true });
   }
 
   // A setup command for what the card's last review could not check: proposed by AI, applied only by the user
@@ -3062,6 +3118,8 @@ function openWorkspace({ id, name }) {
   };
   loadActs(w);
   w.requirements = readJson(path.join(dir, 'requirements.json'), []);
+  // A suggestion's run isn't recovered after a restart
+  w.baseSuggestions = Object.fromEntries(Object.entries(readJson(path.join(dir, 'base-suggestions.json'), {})).map(([repo, s]) => [repo, ['queued', 'running'].includes(s?.status) ? { ...s, status: 'failed', error: 'stopped by a restart' } : s]));
   openWs.set(id, w);
   inWorkspace(w, startWorkspace);
   return w;

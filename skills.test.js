@@ -20,7 +20,7 @@ test('the plugin: one manifest for the repository as a marketplace, its skills f
 test('appSkills: every skill declares its layer; docket-act actions are functions kept from an AI calling them on its own', () => {
   const list = skills.appSkills();
   const byLayer = (k) => list.filter((s) => s.layer === k).map((s) => s.name);
-  assert.deepEqual(byLayer('function'), ['check-requirement', 'comment', 'fix-finding', 'implement-ticket', 'line-comment', 'merge', 'plan', 'push', 'read-pr', 'reply', 'report', 'review', 'triage-comments']);
+  assert.deepEqual(byLayer('function'), ['check-requirement', 'comment', 'fix-finding', 'implement-ticket', 'line-comment', 'merge', 'plan', 'push', 'read-pr', 'reply', 'report', 'review', 'suggest-base', 'triage-comments']);
   assert.deepEqual(byLayer('module'), ['address-comments', 'implement', 'review-line-comments', 'review-summary-comment', 'self-review-loop']);
   assert.deepEqual(byLayer('step'), ['step-check', 'step-code', 'step-fix-apply', 'step-fix-plan', 'step-loop', 'step-plan', 'step-report', 'step-review', 'step-review-line-comments', 'step-review-summary-comment', 'step-self-fix', 'step-show']);
   assert.deepEqual(list.filter(skills.isAction).map((s) => s.name), ['comment', 'line-comment', 'merge', 'push', 'read-pr', 'reply']);
