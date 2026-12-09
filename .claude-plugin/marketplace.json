@@ -6,7 +6,7 @@
     {
       "name": "docket-gits",
       "source": "./",
-      "description": "The skills docket-gits runs are made of: actions on the pull request (through docket-act), judgments (review, check a requirement, plan, implement, fix one finding, report) and composites of them."
+      "description": "The skills docket-gits runs are made of, in three layers: function skills (one action each, such as a docket-act action on the pull request, a review or a fix of one finding), module skills (function skills bundled) and step skills (one step of a flow, made of both)."
     }
   ]
 }
