@@ -213,7 +213,7 @@ ${job.tickets.length ? ticketsText(job) : 'none'}
 ## What happened
 - Requirement: ${req.title} (${req.repo}, into ${req.base})
 - Pull request: ${job.pr?.url || 'none'}
-- Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.code || ''} Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)` : 'not run'}. Findings left: ${r.findings ? r.findings.length : 'unknown'}.`).join('\n  ')}
+- Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.code || ''} Review loop: ${r.findings ? `reviewed the change, ${r.findings.length} findings that ask for a change left` : 'did not answer'}. Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)${r.tests.output ? `, the last lines they printed:\n    ${r.tests.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'}`).join('\n  ')}
 - Gate for risky changes: ${job.gate?.off ? 'off' : job.gate?.risky.length ? `${job.gate.risky.join(', ')} (approved by the user)` : 'nothing risky'}
 - Shown: ${job.evidence?.items?.length ? job.evidence.items.map((e) => `${e.title} (${e.how}): ${e.result.replace(/\s+/g, ' ').slice(0, 300)}`).join('; ') : 'nothing (the show step is off or showed nothing)'}
 - Merged: ${job.merged ? `${job.merged.sha} ${job.merged.url || ''}` : 'no'}

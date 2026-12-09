@@ -477,3 +477,15 @@ test('runFlow: the show step is off until the user picks a skill for it; then it
   assert.match(job.error, /does not say how/);
   assert.equal(w.log.some((l) => l[0] === 'merge'), false);
 });
+
+test('the report step\'s record says what the review loop found and what the tests printed, so the report does not guess', () => {
+  const { prompts } = require('./flow');
+  const req = pinnedReq();
+  const job = { ...req.job, plan: 'Add it.', tickets: [{ title: 'Add it', body: 'Add it.' }], merged: { sha: SHA('a'), url: null }, gate: { sha: SHA('a'), risky: [], approved: false, off: false },
+    rounds: [{ round: 1, code: 'Added the route.', findings: [], tests: { pass: true, command: 'node --test', output: 'tests 5\npass 5\nfail 0', sha: SHA('a') } }] };
+  const p = prompts.report('/docket-gits:step-report', req, job);
+  assert.match(p, /round 1: Added the route\. Review loop: reviewed the change, 0 findings that ask for a change left\. Tests: passed \(`node --test`\)/);
+  assert.match(p, /pass 5\n\s*fail 0/);
+  const unreviewed = prompts.report('/docket-gits:step-report', req, { ...job, rounds: [{ ...job.rounds[0], findings: null, tests: null }] });
+  assert.match(unreviewed, /Review loop: did not answer\. Tests: not run/);
+});
