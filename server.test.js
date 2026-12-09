@@ -2133,3 +2133,33 @@ setTimeout(() => process.exit(1), 60000);
     child.kill();
   }
 });
+
+test('HTTP requirement checks: another workspace\'s list can be read to import from, never this one or an unknown one', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-views-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2 }));
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = await signUp(port, data);
+    const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+    const other = (await call('/api/workspaces', { method: 'POST', body: { name: 'Team' } })).body.workspace.id;
+    const list = [{ id: 'scope', name: 'Scope', how: 'section', check: 'Scope', when: '', required: true }, { id: 'risk', name: 'Risks', how: 'content', check: 'Names what could go wrong', when: 'it changes data', required: false }];
+    assert.equal((await call('/api/config', { ws: other, method: 'PUT', body: { flowViews: list } })).status, 200);
+    const read = await call(`/api/flow/views?from=${other}`, { ws: 'default' });
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.body.views, list);
+    // Reading it changes nothing here: the default workspace still has the samples
+    assert.equal((await call('/api/board', { ws: 'default' })).body.config.flowViews, null);
+    assert.equal((await call('/api/flow/views?from=default', { ws: 'default' })).status, 404);
+    assert.equal((await call('/api/flow/views?from=nope', { ws: 'default' })).body.error.code, 'workspaceUnknown');
+  } finally {
+    child.kill();
+  }
+});

@@ -175,6 +175,57 @@ test('a requirement over two repositories: its card follows the part at work, an
   assert.match(p.el('req-dlg').innerHTML, /href="https:\/\/github.com\/alice\/shop\/pull\/7"/);
 });
 
+test('flow settings pane: checks imported from another workspace are added; one of the same name is replaced only when picked', async () => {
+  const mine = [{ id: 'done', name: 'Done when', how: 'section', check: 'Done when', when: '', required: true }];
+  const theirs = [
+    { id: 'x1', name: 'done WHEN', how: 'content', check: 'Says how it is checked', when: '', required: false },
+    { id: 'x2', name: 'Risks', how: 'content', check: 'Names what could go wrong', when: 'it changes data', required: true },
+    { id: 'x3', name: '<b>Scope</b>', how: 'section', check: 'Scope', when: 'ignored', required: false },
+  ];
+  const asked = [];
+  const toasts = [];
+  const p = page({ requirements: [], config: { repos: {} }, flow: { samples: [] }, workspace: { id: 'w1' }, workspaces: [{ id: 'w1', name: 'Work' }, { id: 'w2', name: 'Team' }] });
+  p.ctx.api = async (url) => { asked.push(url); return { views: structuredClone(theirs) }; };
+  p.ctx.toast = (text) => toasts.push(text);
+  p.ctx.cfg = { repos: {}, flowViews: structuredClone(mine) };
+  const btn = (sel, dataset = {}) => `({ dataset: ${JSON.stringify(dataset)}, matches: (s) => s === ${JSON.stringify(sel)} })`;
+  assert.match(p.run('FlowSettings.html(cfg)'), /<button data-fv-import>Import from another workspace<\/button>/);
+  assert.equal(await p.run(`FlowSettings.click(${btn('[data-fv-import]')}, cfg)`), true);
+  assert.deepEqual(asked, ['/api/flow/views?from=w2']);
+  const box = p.run('FlowSettings.html(cfg)');
+  // The other workspace's checks, escaped; the one named like a check here is marked and starts unpicked
+  assert.match(box, /<option value="w2" selected>Team<\/option>/);
+  assert.doesNotMatch(box, /<option value="w1"/);
+  assert.match(box, /&lt;b&gt;Scope&lt;\/b&gt;/);
+  assert.match(box, /data-fvi-i="0" (?!checked)[^>]*>[\s\S]*?Replaces the check of the same name/);
+  assert.match(box, /data-fvi-i="1" checked/);
+  assert.match(box, /data-fvi-i="2" checked/);
+  // Adding without picking it keeps this workspace's check as it was
+  assert.equal(await p.run(`FlowSettings.click(${btn('[data-fvi-add]')}, cfg)`), true);
+  const kept = JSON.parse(JSON.stringify(p.ctx.cfg.flowViews));
+  assert.deepEqual(kept[0], mine[0]);
+  assert.deepEqual(kept.slice(1).map((v) => [v.name, v.how, v.check, v.when, v.required]), [['Risks', 'content', 'Names what could go wrong', 'it changes data', true], ['<b>Scope</b>', 'section', 'Scope', '', false]]);
+  assert.ok(kept.slice(1).every((v) => !['x2', 'x3', 'done'].includes(v.id)));
+  assert.match(toasts.at(-1), /Added 2, replaced 0/);
+  assert.doesNotMatch(p.run('FlowSettings.html(cfg)'), /view-import/);
+  // Picked on purpose, it replaces the check of the same name in place, keeping its id
+  await p.run(`FlowSettings.click(${btn('[data-fv-import]')}, cfg)`);
+  p.run('FlowSettings.input({ dataset: { fviI: "0" }, checked: true, matches: (s) => s === "[data-fvi-pick]" }, cfg)');
+  p.run('FlowSettings.input({ dataset: { fviI: "1" }, checked: false, matches: (s) => s === "[data-fvi-pick]" }, cfg)');
+  p.run('FlowSettings.input({ dataset: { fviI: "2" }, checked: false, matches: (s) => s === "[data-fvi-pick]" }, cfg)');
+  await p.run(`FlowSettings.click(${btn('[data-fvi-add]')}, cfg)`);
+  const after = JSON.parse(JSON.stringify(p.ctx.cfg.flowViews));
+  assert.deepEqual(after[0], { id: 'done', name: 'done WHEN', how: 'content', check: 'Says how it is checked', when: '', required: false });
+  assert.equal(after.length, 3);
+  assert.match(toasts.at(-1), /Added 0, replaced 1/);
+});
+
+test('flow settings pane: with no other workspace there is nothing to import from', () => {
+  const p = page({ requirements: [], config: { repos: {} }, flow: { samples: [] }, workspace: { id: 'w1' }, workspaces: [{ id: 'w1', name: 'Work' }] });
+  p.ctx.cfg = { repos: {}, flowViews: [] };
+  assert.match(p.run('FlowSettings.html(cfg)'), /<button data-fv-import disabled title="There is no other workspace">/);
+});
+
 test('requirement cards: one whose run waits for a local-model run says why', () => {
   const running = { status: 'running', hash: 'h', questions: [], passed: [], error: null, log: null, runId: 'r', at: 1 };
   const p = page({ requirements: [req('a', { check: running }), req('b', { pinned, job: job({ state: 'running', step: 'code' }) }), req('c')], config: { repos: { 'alice/shop': {} } },

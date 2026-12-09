@@ -2776,6 +2776,13 @@ async function handleWorkspace(req, res, url) {
     }
     return send(res, 200, boardPayload());
   }
+  // The requirement checks of another workspace on this PC, for the settings to import some of them (the user picks
+  // which; nothing is saved here until the settings are)
+  if (req.method === 'GET' && url.pathname === '/api/flow/views') {
+    const other = openWs.get(String(url.searchParams.get('from') || ''));
+    if (!other || other === W()) return send(res, 404, { error: E('workspaceUnknown') });
+    return send(res, 200, { views: flowsettings.viewsOf(other.config) });
+  }
   if (req.method === 'GET' && url.pathname === '/api/log') {
     const key = url.searchParams.get('key');
     const entry = own(state.prs, key) || own(state.mine, key);

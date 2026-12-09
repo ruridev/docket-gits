@@ -1656,7 +1656,7 @@ async function openSettings() {
 
   dlg.oninput = (ev) => {
     const t = ev.target;
-    if (FlowSettings.input(t, cfg)) redrawFlow();
+    if (FlowSettings.input(t, cfg, redrawFlow)) redrawFlow();
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
     if (t.matches('[data-agent-pick]')) {
