@@ -203,6 +203,7 @@ const proxyAsk = (host) => new Promise((resolve) => {
     plugin: readable(${JSON.stringify(plugin || '')}), projectConfig: readable(${JSON.stringify(projectConfig || '')}),
     skillsSeen: [...new Set(skillsSeen)].sort(), ownWritable: own ? writable(own) : null,
     userPlugin: readable(path.join(env.XDG_CONFIG_HOME, 'opencode', 'plugin', 'mine.js')),
+    configNoteWritable: writable(path.join(env.XDG_CONFIG_HOME, 'opencode', '.gitignore')),
     proxy: Boolean(env.HTTPS_PROXY), refused: await proxyAsk('evil.example.com:443') };
   console.log(JSON.stringify({ type: 'step_start', part: { type: 'step-start' } }));
   console.log(JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } } }));
@@ -248,10 +249,14 @@ test('runOpenCode: the user\'s OpenCode as it is: their config and credentials r
   assert.equal(seen.cwd, work);
   assert.match(seen.home, /docket-gits-opencode-[0-9a-f]{12}/);
   assert.ok(seen.db.startsWith(seen.home), seen.db);
-  // Their config folder and credentials, read but not written; their sessions not read
-  assert.equal(seen.xdgConfig, path.join(u.home, '.config'));
+  // Their config folder and credentials, read but not written; their sessions not read. The config folder OpenCode
+  // gets is the run's, linking to theirs, so what OpenCode writes beside their config (its .gitignore; 1.19.6 stops
+  // when it can't) lands in the run's home
+  assert.ok(seen.xdgConfig.startsWith(seen.home), seen.xdgConfig);
   assert.equal(seen.userConfigReadable, true);
   assert.equal(seen.userConfigWritable, false);
+  assert.equal(seen.configNoteWritable, true);
+  assert.equal(fs.existsSync(path.join(u.cfgDir, '.gitignore')), false);
   assert.equal(seen.authReadable, true);
   assert.equal(seen.authWritable, false);
   assert.equal(seen.userDb, false);

@@ -8,7 +8,8 @@
 // mode (runmode.js: fence false), where it runs the same, only without the sandbox (and so without the hiding of the
 // repository's setup, the read-only credentials and the network allow-list):
 //   - the user's OpenCode config folder and their credentials (auth.json) are read where OpenCode finds them, and
-//     only read: the sandbox lets the run write nothing there. The rest of the user's OpenCode (sessions, cache,
+//     only read: the sandbox lets the run write nothing there (OpenCode gets a config folder in the run's home that
+//     links to the user's entries, for what it writes beside them: linkConfig). The rest of the user's OpenCode (sessions, cache,
 //     state) can't be read. The run has a fresh home of its own for what OpenCode writes (its session database,
 //     OPENCODE_DB, and logs), removed afterwards. The record of the run is its events (--format json), written as they
 //     come, by the server, to one jsonl file per run in the records folder (by default
@@ -191,6 +192,28 @@ function userPlugins(env = process.env, home = os.homedir()) {
   return ['plugin', 'plugins', 'node_modules'].map((n) => path.join(dir, n));
 }
 
+// OpenCode's config folder for a fenced run: one in the run's home, linking to each entry of the user's (read where it
+// is, read-only in the sandbox) but their plugins. OpenCode writes beside its config (a .gitignore, and 1.19.6 stops
+// when it can't), so those writes land in the run's home, not in the user's folder. Returns what XDG_CONFIG_HOME is
+// set to, or null when the links can't be made: then the user's own folder is used, as without the sandbox
+const NOT_LINKED = ['plugin', 'plugins', 'node_modules', '.gitignore'];
+function linkConfig(home, env = process.env, userHome = os.homedir()) {
+  const from = user.configDir(env, userHome);
+  const base = path.join(home, '.config');
+  const to = path.join(base, 'opencode');
+  try {
+    fs.mkdirSync(to, { recursive: true, mode: 0o700 });
+    let names = [];
+    try {
+      names = fs.readdirSync(from);
+    } catch {}
+    for (const name of names) if (!NOT_LINKED.includes(name)) fs.symlinkSync(path.join(from, name), path.join(to, name));
+    return base;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One OpenCode run, with the user's OpenCode. opencode: the workspace's settings { bin, baseUrl, model (the override
  * kept from older settings), runs }. stepModel: a step's own model (provider/model of the user's config). kind:
@@ -259,7 +282,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   const pointers = Object.fromEntries(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR'].filter((n) => userEnv[n]?.trim()).map((n) => [n, path.resolve(userEnv[n].trim())]));
   const env = {
     ...keys, ...pointers, ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, TMPDIR: dirs.tmp, LANG: 'C.UTF-8',
-    XDG_CONFIG_HOME: user.configBase(userEnv, userHome), XDG_DATA_HOME: dirs.data, XDG_CACHE_HOME: dirs.cache, XDG_STATE_HOME: dirs.state,
+    XDG_CONFIG_HOME: (fence && linkConfig(home, userEnv, userHome)) || user.configBase(userEnv, userHome), XDG_DATA_HOME: dirs.data, XDG_CACHE_HOME: dirs.cache, XDG_STATE_HOME: dirs.state,
     OPENCODE_DB: path.join(dirs.data, 'opencode', 'opencode.db'),
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
     OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
