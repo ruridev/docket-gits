@@ -91,6 +91,12 @@ const MERGE_MODES = ['together', 'each'];
 // base_unknown: tests failed, and whether they fail on the base branch too can't be told (job.baseUnknown: { why: 'run'
 //   (its tests didn't run, error) | 'names' (the failing tests' names can't be read) })
 // repeat: the same failure came back after a round that checked the premise of the fixes before it (job.stuck: which)
+// A run's failure that passes by itself: the model server or the provider dropped the connection, timed out, or was
+// busy or limited for a while. The step runs again after each of these waits (ms) before it fails
+const PASSING = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|socket hang up|socket connection was closed|fetch failed|overloaded|rate.?limit|too many requests|\b(429|502|503|504|529)\b|temporarily unavailable/i;
+const passing = (error) => typeof error === 'string' && PASSING.test(error);
+const RETRY_WAITS = [30 * 1000, 2 * 60 * 1000, 5 * 60 * 1000];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait', 'repeat', 'base_unknown'];
 // What the flow does with its pull request when only tests that fail on the base branch too failed (the repository's
 // setting unrelatedFailures): wait for the fix, merge it as it is, or ask
@@ -387,11 +393,15 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
   set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt, s.commit.branch) });
   // A step the user added runs with its own skill (step); docket-gits' own use the skill their slot picks
   let step = null;
-  // live: the log of the run going on now, for the user to follow (cleared once it ended, when it joins logs)
+  // live: the log of the run going on now, for the user to follow (cleared once it ended, when it joins logs). A run
+  // that failed for a moment (passing) runs again after a wait, a few times, before its step fails
   const run = async (role, prompt, opts) => {
-    const res = await deps.run(role, prompt, { flow: req.id, ...(step && { step }), ...opts, onLog: (log) => set({ live: { log, at: now() } }) });
-    set({ live: null, ...(res.logName && { logs: [...job.logs, res.logName] }) });
-    return res;
+    for (let i = 0; ; i++) {
+      const res = await deps.run(role, prompt, { flow: req.id, ...(step && { step }), ...opts, onLog: (log) => set({ live: { log, at: now() } }) });
+      set({ live: null, ...(res.logName && { logs: [...job.logs, res.logName] }) });
+      if (res.ok || !passing(res.error) || i >= RETRY_WAITS.length) return res;
+      await (deps.wait || wait)(RETRY_WAITS[i]);
+    }
   };
   const round = () => job.rounds[job.rounds.length - 1];
   // A review's findings that ask for a change (must, want), marked with the step that found them
@@ -684,4 +694,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

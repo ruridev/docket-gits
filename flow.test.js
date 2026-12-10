@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { newJob, runFlow, mergeOpen, decideHeld, gateClear, failureOf } = require('./flow');
+const { newJob, runFlow, mergeOpen, decideHeld, gateClear, failureOf, passing, RETRY_WAITS } = require('./flow');
 const requirements = require('./requirements');
 const { mergeChecked } = require('./act');
 
@@ -231,6 +231,34 @@ test('runFlow: when it can\'t be told whether failing tests fail on the base bra
   const codes = w.prompts.filter((p) => p[0] === 'code');
   assert.equal(codes.length, 2);
   assert.match(codes[1][1], /The tests failed \(`npm test`\)/);
+});
+
+test('runFlow: a run that failed for a moment (the connection dropped) runs again after a wait; another failure stops the step', async () => {
+  const req = pinnedReq();
+  const w = world(req);
+  const waits = [];
+  const plan = w.deps.run;
+  let drops = 2;
+  w.deps.wait = async (ms) => waits.push(ms);
+  w.deps.run = async (role, ...rest) => (role === 'plan' && drops-- > 0 ? { ok: false, error: 'Transport: ECONNRESET: The socket connection was closed unexpectedly.', logName: 'plan-x' } : plan(role, ...rest));
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(waits, RETRY_WAITS.slice(0, 2));
+  // Not one that passes by itself, and not past the last wait
+  const other = pinnedReq();
+  const w2 = world(other);
+  w2.deps.wait = async () => assert.fail('no wait');
+  w2.deps.run = async () => ({ ok: false, error: 'the plan step\'s answer: no tickets' });
+  assert.equal((await runFlow(other, w2.deps)).state, 'failed');
+  const still = pinnedReq();
+  const w3 = world(still);
+  let tries = 0;
+  w3.deps.wait = async () => {};
+  w3.deps.run = async () => (tries++, { ok: false, error: 'overloaded_error' });
+  assert.equal((await runFlow(still, w3.deps)).state, 'failed');
+  assert.equal(tries, RETRY_WAITS.length + 1);
+  assert.equal(passing('503 Service Unavailable'), true);
+  assert.equal(passing({ code: 'sandboxNeeded' }), false);
 });
 
 test('runFlow: failing tests and findings that ask for a change go back to code with what to fix', async () => {
