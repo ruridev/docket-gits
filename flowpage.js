@@ -196,6 +196,15 @@ function reqDecision(r) {
     if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: reqErrHtml(j.error) })}</p><div class="pending-actions"><button class="primary" data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
     if (j.state !== 'held') return '';
     const risky = j.gate?.risky?.length && ['gate', 'risky_push'].includes(j.hold) ? `<p class="muted">${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}</p>` : '';
+    // Only tests that fail on the base branch too failed: which, where they are reported, and merge as it is or test again
+    if (['unrelated', 'unrelated_wait'].includes(j.hold)) {
+      const u = j.unrelated || { names: [] };
+      const fix = u.requirement && (board.requirements || []).find((x) => x.id === u.requirement);
+      return `<div class="req-decide"><p>${where}${tr(`req.hold.${j.hold}`)}</p><ul>${u.names.map((n) => `<li><code>${esc(n)}</code></li>`).join('')}</ul>
+      <p class="muted">${u.issue?.url ? `<a href="${esc(u.issue.url)}" target="_blank" rel="noopener">#${esc(u.issue.number)}</a> ` : ''}${fix ? `<button data-req-open="${esc(fix.id)}">${esc(fix.title)}</button>` : ''}</p>
+      <div class="pending-actions"><button class="primary" data-req-held="approve" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.mergeAsIs')}</button>
+      <button data-req-held="resume" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.testAgain')}</button></div></div>`;
+    }
     const approve = ['gate', 'risky_push', 'human'].includes(j.hold);
     const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : j.hold === 'human' ? 'rf.goOn' : 'req.resume';
     return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}

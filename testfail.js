@@ -1,0 +1,60 @@
+'use strict';
+
+// Which tests failed, read from a test command's output, and whether a branch's failures are all ones its base has
+// too (failing before the change: not the change's doing). Only what the output says for certain counts: when the
+// names can't be read, or the output's own count of failures disagrees with them, nothing is known (null), and the
+// failures count as the change's like any other.
+
+// One failing test per matching line: the name it gives
+const NAME_LINES = [
+  /^\s*not ok \d+ - (.+?)(?:\s+#\s.*)?$/, // TAP (node --test --test-reporter=tap, tap, ava)
+  /^\s*✖ (.+?) \(\d[\d.]*m?s\)$/, // node --test spec reporter
+  /^\s*✕ (.+?)(?: \(\d[\d.]* ?m?s\))?$/, // jest
+  /^\s*(?:×|✗) (.+?)(?: \d[\d.]* ?m?s)?$/, // vitest
+  /^FAILED (\S+)/, // pytest -rf summary
+  /^\s*--- FAIL: (\S+)/, // go test
+  /^rspec (\S+)/, // rspec's rerun list
+];
+// The output's own count of failed tests, where it gives one
+const COUNT_LINES = [
+  /^\s*[ℹ#] fail (\d+)\s*$/, // node --test (spec: ℹ, tap: #)
+  /^Tests:.*?\b(\d+) failed\b/, // jest, vitest
+  /^=+ .*?\b(\d+) failed\b.* =+$/, // pytest
+  /^\d+ examples?, (\d+) failures?\b/, // rspec
+];
+// Lines that look like a failure but name none (the spec reporter's summary heading)
+const NOT_NAMES = new Set(['failing tests:']);
+
+// The names of the failed tests in output, or null when they can't be read for certain
+function failingTests(output) {
+  const names = new Set();
+  let count = null;
+  for (const raw of String(output || '').split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    for (const re of NAME_LINES) {
+      const m = re.exec(line);
+      if (m && !NOT_NAMES.has(m[1].trim())) {
+        names.add(m[1].trim());
+        break;
+      }
+    }
+    for (const re of COUNT_LINES) {
+      const m = re.exec(line);
+      if (m) count = Number(m[1]);
+    }
+  }
+  if (!names.size) return null;
+  if (count !== null && count !== names.size) return null;
+  return [...names].sort();
+}
+
+// Whether every test that failed at head failed at base too: those names, or null when that isn't certain
+function onlyBaseFailures(headOutput, baseOutput) {
+  const head = failingTests(headOutput);
+  const base = failingTests(baseOutput);
+  if (!head || !base) return null;
+  const before = new Set(base);
+  return head.every((n) => before.has(n)) ? head : null;
+}
+
+module.exports = { failingTests, onlyBaseFailures };

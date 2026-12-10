@@ -41,6 +41,7 @@ const localgate = require('./localgate');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { createLiveRuns } = require('./liveruns');
+const { onlyBaseFailures } = require('./testfail');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 const { startRelays } = require('./relay');
 const { checkMounts } = require('./mounts');
@@ -1458,6 +1459,9 @@ function sanitizeConfig(body) {
     for (const v of Object.values(out.repos)) {
       if (!v || typeof v !== 'object') continue;
       if ('base' in v && !(typeof v.base === 'string' && (v.base.trim() === '' || requirements.BRANCH.test(v.base.trim())))) delete v.base;
+      // What the flow does when only tests that fail on the base branch too failed, and how their fix starts
+      if ('unrelatedFailures' in v && !flow.UNRELATED.includes(v.unrelatedFailures)) delete v.unrelatedFailures;
+      if ('fixStart' in v && !['intake', 'auto'].includes(v.fixStart)) delete v.fixStart;
       else if ('base' in v) v.base = v.base.trim();
       if ('mergeMethod' in v && !(v.mergeMethod === '' || merging.METHODS.includes(v.mergeMethod))) delete v.mergeMethod;
       for (const k of Object.keys(commitrules.clean)) {
@@ -2313,6 +2317,84 @@ function flowStepsProblem(cfg, list, before = null) {
 }
 const flowStepsText = (p) => (p.code.startsWith('flowStep') ? flowsteps.problemText(p) : layers.problemText(p));
 
+// The tests of a base branch, by workspace, repository, commit and command: { pass, output }, or null when they couldn't
+// run. Run in a worktree of their own at that commit, set up as the flow's are, and removed after
+const baseTests = new Map();
+async function testsAt(r, clone, sha, command) {
+  const dir = path.join(homeNow(), 'tmp', 'base-tests', `${r.repo.replace(/\//g, '-')}-${sha.slice(0, 12)}`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  await git(['-C', clone, 'worktree', 'prune']);
+  await git(['-C', clone, 'worktree', 'add', '--detach', '--force', dir, sha]);
+  try {
+    await setupIn({ cwd: dir, clone, headSha: sha, workdir: repoCwd(r.repo) }, r.repo);
+    const step = runmode.stepOf(config);
+    const t = await runTests(dir, command, { extra: runEnv(config.runEnv), ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
+    return { pass: t.ok, output: t.output };
+  } finally {
+    await git(['-C', clone, 'worktree', 'remove', '--force', dir]).catch(() => fs.rmSync(dir, { recursive: true, force: true }));
+  }
+}
+
+// Tests that fail on the base branch too, found by requirement r's flow: said on its pull request, opened as an issue
+// (where the hosting has issues), and made a requirement of their own that fixes them, started right away when the
+// repository's settings say so (fixStart auto). Resolves to { issue, requirement, error }
+async function reportUnrelated(r, job, names, t) {
+  const list = names.map((n) => `- ${n}`).join('\n');
+  const what = `These tests fail on \`${r.base}\` too, before the change of the requirement "${r.title}":\n${list}\n\nTest command: \`${t.command}\``;
+  const can = hostingNow().can.has('issues');
+  const own = { repo: r.repo, flow: r.id, flowRepo: r.repo };
+  let issue = null;
+  let error = null;
+  if (can) {
+    const made = await act.issueChecked('issue-open', own, { title: `Fix the tests that fail on ${r.base}`, body: `${what}\n\nOutput (end):\n\n\`\`\`\n${String(t.output || '').slice(-3000)}\n\`\`\`\n\n---\nOpened by docket-gits' requirements flow.` }, { hosting: hostingNow(), record: recordAct });
+    if (made.ok) issue = { number: made.number, url: made.url };
+    else error = made.error;
+  }
+  if (can && job.pr?.number) {
+    const said = await act.issueChecked('issue-comment', { ...own, number: job.pr.number, issues: [job.pr.number] }, { body: `${what}\n\nThey are not this pull request's doing and are fixed apart${issue ? ` (#${issue.number})` : ''}.\n\n---\ndocket-gits' requirements flow.` }, { hosting: hostingNow(), record: recordAct });
+    if (!said.ok) error = error || said.error;
+  }
+  // The parts the workspace's checks look for (the sections it names), each saying when it is done
+  const doneText = `The test command \`${t.command}\` passes on ${r.base}.`;
+  const titles = flowsettings.viewsOf(config).filter((v) => v.how === 'section').map((v) => v.check);
+  const sections = (titles.length ? titles : ['Done when']).map((h) => `## ${h}\n\n${doneText}`).join('\n\n');
+  let made;
+  try {
+    made = requirements.create({ kind: 'paste', repo: r.repo, base: r.base, title: `Fix the tests that fail on ${r.base}`,
+    text: `# Fix the tests that fail on ${r.base}\n\n${what}${issue ? `\n\nIssue: ${issue.url || `#${issue.number}`}` : ''}\n\nFix the code or the tests so that every test passes on ${r.base}, keeping what the tests check.\n\n${sections}\n` });
+  } catch (e) {
+    return { issue, requirement: null, error: error || e.message };
+  }
+  putRequirement({ ...made, ...(repoOf(r.repo).fixStart === 'auto' && { autoStart: true }), from: { requirement: r.id, ...(issue && { issue }) } });
+  checkRequirement(made.id);
+  return { issue, requirement: made.id, ...(error && { error }) };
+}
+
+// Starts requirement r's flow on its pinned text (the start gate: pinned is the text the user, or the auto start, saw)
+function startFlow(pinned) {
+  const steps = flowsteps.stepsOf(config);
+  const broken = flowStepsProblem(config, steps);
+  if (broken) return E('flowStepsBroken', { what: flowStepsText(broken) });
+  putRequirement({ ...pinned, job: flow.newJob(null, Date.now(), steps), more: (pinned.more || []).map((m) => ({ ...m, job: flow.newJob(null, Date.now(), steps) })),
+    mergeMode: flow.MERGE_MODES.includes(config.flowMergeMode) ? config.flowMergeMode : 'together' });
+  enqueueFlow(pinned.id);
+  return null;
+}
+
+// A requirement docket-gits made to be started right away (autoStart): once its checks ran with no question that must
+// be answered, it is pinned with the optional ones skipped and started. Otherwise it waits on the board like any other
+function autoStart(id) {
+  const r = requirementOf(id);
+  if (!r?.autoStart || r.job || r.pinned || r.check?.status !== 'done') return;
+  if (r.check.questions.some((q) => q.required)) return;
+  try {
+    const problem = startFlow(requirements.pin(r, requirements.hashOf(r.draft), Date.now(), { answers: {}, skipped: r.check.questions.map((q) => q.id) }));
+    if (problem) console.error(`auto start of ${id}: ${problem.code}`);
+  } catch (e) {
+    console.error(`auto start of ${id}: ${e.message}`);
+  }
+}
+
 // What the flow (flow.js runFlow) needs from the server, for one part of a requirement (index: 0 for its repository,
 // 1.. for the further ones). req below is that part's view; the whole requirement is what is kept
 function flowDeps(whole, index = 0) {
@@ -2337,6 +2419,7 @@ function flowDeps(whole, index = 0) {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
     settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+      unrelated: repoOf(req.repo).unrelatedFailures,
       commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
       show: Boolean(layers.stepRef(config, 'show', req.repo)),
@@ -2387,6 +2470,17 @@ function flowDeps(whole, index = 0) {
       const t = await runTests(ws.cwd, command, { extra: runEnv(config.runEnv), ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
       return { pass: t.ok, command, output: t.output, sha: ws.headSha };
     },
+    // Whether every test that failed (t) fails on the base branch too, as origin has it now: their names, else null
+    baseFailures: async (r, t) => {
+      const clone = await ensureClone(r.repo, { workdir });
+      const sha = (await git(['-C', clone, 'rev-parse', '--verify', `refs/remotes/origin/${r.base}^{commit}`])).trim();
+      const key = `${W().id}:${r.repo}@${sha}:${t.command}`;
+      if (!baseTests.has(key)) baseTests.set(key, await testsAt(r, clone, sha, t.command).catch((e) => (console.error(`base tests of ${r.repo}: ${e.message}`), null)));
+      const base = baseTests.get(key);
+      return base && !base.pass ? onlyBaseFailures(t.output, base.output) : null;
+    },
+    // Such failures, reported apart: a comment on the flow's pull request, an issue, and a requirement that fixes them
+    reportUnrelated: (r, job, names, t) => reportUnrelated(r, job, names, t),
     changes: async (pr, sha, r) => {
       const ws = await prWorktree(pr);
       return changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', `refs/remotes/origin/${r.base}...${sha}`]), [...(Array.isArray(config.riskyPaths) ? config.riskyPaths : []), ...flow.MERGE_RISKY]);
@@ -2439,6 +2533,16 @@ function flowDeps(whole, index = 0) {
 // other (ready) goes on too
 // other (ready) goes on too. A part left queued behind one that stopped is only waiting its turn: what is in the run queue
 // or running is flowActive (by workspace and requirement)
+function resumeWaiting(id) {
+  for (const w of W().requirements) {
+    const parts = flow.partsOf(w);
+    if (!parts.some((p) => p.job?.state === 'held' && p.job.hold === 'unrelated_wait' && p.job.waitFor === id)) continue;
+    let next = w;
+    for (const p of parts) if (p.job?.state === 'held' && p.job.hold === 'unrelated_wait' && p.job.waitFor === id) next = flow.withPartJob(next, p.index, flow.decideHeld(p.job, 'resume'));
+    putRequirement(next);
+    enqueueFlow(w.id);
+  }
+}
 const flowWaiting = (r) => flow.partsOf(r).some((p) => ['queued', 'ready'].includes(p.job?.state));
 const flowActive = new Map();
 const flowBusy = (r) => (flowActive.get(`${W().id}:${r.id}`) || 0) > 0;
@@ -2455,6 +2559,8 @@ function enqueueFlow(id) {
       for (const p of flow.partsOf(r)) {
         if (p.job?.state === 'done') await removeFlowBranch(flow.partView(r, p.index), {}).catch((e) => console.error(`flow ${id}: ${e.message}`));
       }
+      // Merged: the flows that waited for it (tests failing on their base too, unrelated_wait) run their tests again
+      if (flow.partsOf(requirementOf(id) || {}).every((p) => p.job?.state === 'done')) resumeWaiting(id);
     } finally {
       if (flowActive.get(active) > 1) flowActive.set(active, flowActive.get(active) - 1);
       else flowActive.delete(active);
@@ -2474,7 +2580,10 @@ function checkRequirement(id) {
   const hash = requirements.hashOf(req.draft);
   const ask = views.filter((v) => v.how === 'content');
   const done = (answer, log) => ({ status: 'done', hash, ...requirements.checkOutcome(req.draft, views, answer), error: null, log, at: Date.now() });
-  if (!ask.length) return putRequirement({ ...req, check: done({ results: [] }, null) });
+  if (!ask.length) {
+    putRequirement({ ...req, check: done({ results: [] }, null) });
+    return autoStart(id);
+  }
   const runId = newRunId();
   putRequirement({ ...req, check: { status: 'running', hash, questions: [], passed: [], error: null, log: null, runId, at: Date.now() } });
   enqueue({ key: `req:${id}`, local: localJob(flowsettings.methodFor(config, 'check', req.repo)?.agent || config.agent), run: async () => {
@@ -2494,8 +2603,9 @@ function checkRequirement(id) {
     try {
       putRequirement({ ...now, check: done(answer, name) });
     } catch (e) {
-      fail(e.message);
+      return fail(e.message);
     }
+    autoStart(id);
   } });
   pump();
 }
@@ -2751,14 +2861,12 @@ async function handleRequirements(req, res, url, body) {
       readByMcp(r.id);
     } else if (url.pathname === '/api/requirements/start') {
       if (r.job) return fail(409, 'requirementState');
-      // The workspace's steps keep the chain and their skills declare their slots, or nothing starts
+      // The workspace's steps keep the chain and their skills declare their slots, or nothing starts. Every repository
+      // gets its job, with the steps it runs; the merge mode is pinned with the text
       const steps = flowsteps.stepsOf(config);
       const broken = flowStepsProblem(config, steps);
       if (broken) return send(res, 409, { error: E('flowStepsBroken', { what: flowStepsText(broken) }) });
-      // Every repository gets its job, with the steps it runs; the merge mode is pinned with the text
-      putRequirement({ ...requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }), job: flow.newJob(null, Date.now(), steps), more: (r.more || []).map((m) => ({ ...m, job: flow.newJob(null, Date.now(), steps) })),
-        mergeMode: flow.MERGE_MODES.includes(config.flowMergeMode) ? config.flowMergeMode : 'together' });
-      enqueueFlow(r.id);
+      startFlow(requirements.pin(r, String(body.seen || ''), Date.now(), { answers: body.answers, skipped: body.skipped, lang: body.lang }));
     } else if (url.pathname === '/api/requirements/held') {
       // part: which repository's job (0: the requirement's own)
       const part = Number.isInteger(body.part) && body.part >= 0 && body.part <= (r.more || []).length ? body.part : 0;

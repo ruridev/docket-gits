@@ -70,7 +70,12 @@ const STEPS = [...flowsteps.BUILTIN, 'done'];
 const MERGE_MODES = ['together', 'each'];
 // Why a job waits for the user. human: the user asked to look after a step (job.after)
 // no_sandbox: only in jobs an earlier version held when the tests needed a sandbox there was none of
-const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human'];
+// unrelated: only tests that fail on the base branch too failed, and the repository's settings ask the user;
+// unrelated_wait: the same, waiting for the requirement that fixes them (job.waitFor) to be merged
+const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait'];
+// What the flow does with its pull request when only tests that fail on the base branch too failed (the repository's
+// setting unrelatedFailures): wait for the fix, merge it as it is, or ask
+const UNRELATED = ['wait', 'merge', 'ask'];
 // Defaults of the settings (flowsettings.js limitsOf). Rounds of code, loop and test: past WARN the card asks for a
 // look and goes on; at STOP it waits for the user. LOOP: the loop skill's rounds inside one run
 const WARN_ROUNDS = 5;
@@ -415,8 +420,25 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             set({ checks: { pass: true, sha: t.sha }, feedback: '', step: after('test') });
             break;
           }
+          // Failures the base branch has too are not this change's: they are reported and fixed apart (a pull request
+          // comment, an issue and a requirement of their own), and this change isn't sent back to fix them
+          const known = t.pass === true ? null : await deps.baseFailures(req, t);
+          if (known) {
+            const same = job.unrelated && job.unrelated.names.join('\n') === known.join('\n');
+            const report = same ? job.unrelated : { names: known, command: t.command, ...(await deps.reportUnrelated(req, job, known, t)) };
+            set({ unrelated: report });
+            if (left.length === 0) {
+              const policy = UNRELATED.includes(s.unrelated) ? s.unrelated : 'wait';
+              if (policy === 'merge' || job.allowUnrelated) {
+                set({ checks: { pass: true, sha: t.sha, unrelated: known }, feedback: '', allowUnrelated: false, step: after('test') });
+                break;
+              }
+              if (policy === 'ask') return hold('unrelated');
+              return hold('unrelated_wait', { waitFor: report.requirement || null });
+            }
+          }
           const feedback = [
-            ...(t.pass === true ? [] : [`The tests failed (\`${t.command}\`):\n${String(t.output || '').slice(-3000)}`]),
+            ...(t.pass === true ? [] : known ? [`These tests fail on the base branch ${req.base} too, before this change: leave them, they are fixed apart.\n${known.map((n) => `- ${n}`).join('\n')}`] : [`The tests failed (\`${t.command}\`):\n${String(t.output || '').slice(-3000)}`]),
             ...left.map((f, i) => `${i + 1}. [${f.severity}] ${f.path ? `${f.path}${f.line ? `:${f.line}` : ''} ` : ''}${f.title}\n${f.body}\nFix: ${f.fix || ''}`),
           ].join('\n\n');
           set({ checks: { pass: false, sha: t.sha }, feedback, step: firstCode });
@@ -522,6 +544,8 @@ function decideHeld(job, action) {
     if (job.hold === 'risky_push') return { ...job, state: 'queued', allowRisky: true };
     // The user looked after the step: the flow goes on from the next one, held to the same rules as without the wait
     if (job.hold === 'human') return { ...job, state: 'queued', after: null };
+    // Only tests that fail on the base branch too failed: the user lets this head be merged as it is
+    if (['unrelated', 'unrelated_wait'].includes(job.hold)) return { ...job, state: 'queued', allowUnrelated: true };
     nope();
   }
   if (action === 'resume') {
@@ -532,4 +556,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { STEPS, HOLDS, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+module.exports = { STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

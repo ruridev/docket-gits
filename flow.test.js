@@ -20,7 +20,7 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
 // refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
 // { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
-function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false } = {}) {
+function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait' } = {}) {
   const log = [];
   const records = [];
   const prompts = [];
@@ -30,7 +30,7 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
   const hosting = { merge: async (t, { sha: s }) => (log.push(['merge', t.number, s]), `${t.url}`) };
   const deps = {
     save: () => {},
-    settings: () => ({ gate, stop, issues, head: (role) => `/docket-gits:${role}` }),
+    settings: () => ({ gate, stop, issues, unrelated, head: (role) => `/docket-gits:${role}` }),
     ownWorktree: async (r, branch, p) => ({ cwd: '/w', branch, startSha: p ? sha : 'base' }),
     prWorktree: async (p) => ({ cwd: '/pr', headSha: sha, pr: p }),
     run: async (role, prompt, opts) => {
@@ -56,6 +56,9 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
       log.push(['test', sha, pass]);
       return { pass, command: 'npm test', output: pass ? 'ok' : 'FAIL hello', sha };
     },
+    // baseFails: the names failing on the base branch too (the server compares the two runs), else null
+    baseFailures: async () => baseFails,
+    reportUnrelated: async (r, job, names) => (log.push(['unrelated', names]), { issue: { number: 77, url: 'https://github.com/alice/shop/issues/77' }, requirement: 'fix-1' }),
     changes: async () => ({ files: ['src/hello.js', ...risky], risky }),
     refresh: async () => {
       const r = refreshes.shift() || {};
@@ -159,6 +162,49 @@ test('runFlow: the log of the run going on is the job\'s live one, and joins its
   assert.equal(job.state, 'done', job.error);
   assert.deepEqual(seen.map(([role, live]) => live === `${role}-now`), seen.map(() => true));
   assert.equal(job.live, null);
+});
+
+test('runFlow: tests that fail on the base branch too are reported once and wait for their fix, not sent back to code', async () => {
+  const req = pinnedReq();
+  const w = world(req, { tests: [false], baseFails: ['slug works'] });
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'held');
+  assert.equal(job.hold, 'unrelated_wait');
+  assert.equal(job.waitFor, 'fix-1');
+  assert.equal(job.step, 'test');
+  assert.deepEqual(w.log.filter((l) => l[0] === 'code').length, 1);
+  // Resumed (its fix merged) with the same failures: reported once only, still waiting
+  Object.assign(req.job, decideHeld(req.job, 'resume'));
+  job = await runFlow(req, w.deps);
+  assert.equal(job.hold, 'unrelated_wait');
+  assert.equal(w.log.filter((l) => l[0] === 'unrelated').length, 1);
+  // The user lets it be merged as it is
+  Object.assign(req.job, decideHeld(req.job, 'approve'));
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(job.checks.unrelated, ['slug works']);
+});
+
+test('runFlow: with unrelatedFailures merge, failures the base branch has too don\'t keep the change from merging', async () => {
+  const req = pinnedReq();
+  const w = world(req, { tests: [false], baseFails: ['slug works'], unrelated: 'merge' });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(job.unrelated.issue.number, 77);
+  assert.ok(w.log.some((l) => l[0] === 'merge'));
+});
+
+test('runFlow: with unrelatedFailures ask, the user decides; failures of the change\'s own still go back to code', async () => {
+  const asked = pinnedReq();
+  const job = await runFlow(asked, world(asked, { tests: [false], baseFails: ['slug works'], unrelated: 'ask' }).deps);
+  assert.equal(job.hold, 'unrelated');
+  // Not all failures on the base branch too (the server compared them): the change's to fix
+  const own = pinnedReq();
+  const w = world(own, { tests: [false, true], baseFails: null, unrelated: 'merge' });
+  const done = await runFlow(own, w.deps);
+  assert.equal(done.state, 'done', done.error);
+  assert.equal(w.log.filter((l) => l[0] === 'code').length, 2);
+  assert.ok(!w.log.some((l) => l[0] === 'unrelated'));
 });
 
 test('runFlow: failing tests and findings that ask for a change go back to code with what to fix', async () => {
