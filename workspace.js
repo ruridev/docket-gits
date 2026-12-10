@@ -112,6 +112,9 @@ function windowsEnv(env = process.env, platform = process.platform) {
 function agentEnv(env, { home = homeNow(), extra = {}, platform = process.platform } = {}) {
   const clouds = Object.entries(CLOUD_KEEP).filter(([flag]) => env[flag]).map(([, keep]) => keep);
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k) || clouds.some((keep) => keep.test(k))));
+  // Windows names it Path as often as PATH: kept as PATH, the one name the run's callers read and extend
+  const pathKey = platform === 'win32' && !('PATH' in out) && Object.keys(env).find((k) => k.toUpperCase() === 'PATH');
+  if (pathKey) out.PATH = env[pathKey];
   const cache = path.join(home, 'cache');
   return {
     ...windowsEnv(env, platform),

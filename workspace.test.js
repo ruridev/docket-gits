@@ -35,6 +35,14 @@ test('agentEnv: on Windows keeps what programs need to start and PowerShell to f
   for (const k of ['PATHEXT', 'SystemRoot', 'COMSPEC']) assert.ok(!(k in mac), k);
 });
 
+test('agentEnv: on Windows a server whose environment names it Path still gives the run its PATH', () => {
+  const win = agentEnv({ Path: 'C:\\Users\\u\\.local\\bin;C:\\Windows', SystemRoot: 'C:\\Windows' }, { home: '/d', platform: 'win32' });
+  assert.equal(win.PATH, 'C:\\Users\\u\\.local\\bin;C:\\Windows');
+  assert.ok(!('Path' in win));
+  const mac = agentEnv({ Path: '/x', PATH: '/bin' }, { home: '/d', platform: 'darwin' });
+  assert.equal(mac.PATH, '/bin');
+});
+
 test('agentEnv: pnpm keeps the versions it fetches for packageManager in the cache, not in the user\'s pnpm home', () => {
   const env = agentEnv({ PATH: '/bin', PNPM_HOME: '/Users/u/Library/pnpm' }, { home: '/d' });
   assert.equal(env.PNPM_HOME, '/d/cache/pnpm-home');
