@@ -28,3 +28,7 @@ test('i18n: a browser language the page lacks gets English, and the page says so
   assert.equal(run('lang'), 'en');
   assert.equal(run('document.documentElement.lang'), 'en');
 });
+
+test('i18n: the pages say English in <html lang> until the script sets the chosen language', () => {
+  for (const f of ['index.html', 'login.html']) assert.match(fs.readFileSync(path.join(__dirname, f), 'utf8'), /<html lang="en"[ >]/, f);
+});
