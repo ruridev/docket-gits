@@ -2158,11 +2158,23 @@ test('HTTP steps: a skill picked for a step must declare its input and output; o
     assert.equal(imported.status, 200, JSON.stringify(imported.data));
     const c = imported.data.config;
     assert.ok(!('reviewPrompt' in c));
-    assert.deepEqual([c.steps.review, c.steps.selfReview, c.steps.selfFix], ['review-prompt', 'review-prompt', 'review-prompt-self-fix']);
-    assert.ok(fs.readFileSync(path.join(skillsDir, 'review-prompt', 'SKILL.md'), 'utf8').includes('Review {pr-url} the way our team does.'));
-    assert.deepEqual(c.repos['alice/api'], { steps: { review: 'zz-old-review', fixPlan: 'zz-old-fix-fixplan', fixApply: 'zz-old-fix-fixapply' }, stepsLegacy: ['review'] });
-    assert.ok(fs.readFileSync(path.join(skillsDir, 'zz-old-fix-fixplan', 'SKILL.md'), 'utf8').includes('FIX {pr-number}'));
+    assert.deepEqual([c.steps.review, c.steps.selfReview, c.steps.selfFix], ['kept:review-prompt', 'kept:review-prompt', 'kept:review-prompt-self-fix']);
+    assert.ok(c.keptSkills['review-prompt'].body.includes('Review {pr-url} the way our team does.'));
+    assert.deepEqual(c.repos['alice/api'], { steps: { review: 'zz-old-review', fixPlan: 'kept:zz-old-fix-fixplan', fixApply: 'kept:zz-old-fix-fixapply' }, stepsLegacy: ['review'] });
+    assert.ok(c.keptSkills['zz-old-fix-fixplan'].body.includes('FIX {pr-number}'));
+    // Kept in the settings: nothing was written into the skills folder
+    assert.equal(fs.existsSync(skillsDir), false);
     assert.deepEqual(c.stepsNotice.map((n) => n.from), ['alice/api: skill', 'alice/api: fixSkill', 'reviewPrompt']);
+    // Saving the page as it is keeps them; a malformed one sent by a page is dropped
+    const resaved = await call('/api/config', { ...c, keptSkills: { ...c.keptSkills, 'zz-bad': { slot: 'nope', description: '', body: 'x' } } }, 'PUT');
+    assert.deepEqual(Object.keys(resaved.data.config.keptSkills).sort(), ['review-prompt', 'review-prompt-self-fix', 'zz-old-fix-fixapply', 'zz-old-fix-fixplan']);
+    // Listed for the steps they fit, and copied to the user's skills only on the button
+    assert.deepEqual((await call('/api/skills/app')).data.user.filter((s) => s.kept).map((s) => s.name), ['kept:review-prompt', 'kept:review-prompt-self-fix', 'kept:zz-old-fix-fixapply', 'kept:zz-old-fix-fixplan']);
+    const copied = await call('/api/skills/kept/copy', { ref: 'kept:review-prompt' });
+    assert.equal(copied.status, 200);
+    assert.equal(copied.data.name, 'review-prompt');
+    assert.ok(fs.readFileSync(path.join(skillsDir, 'review-prompt', 'SKILL.md'), 'utf8').includes('Review {pr-url} the way our team does.'));
+    assert.equal((await call('/api/skills/kept/copy', { ref: 'kept:zz-gone' })).status, 400);
     // The user saw it: the page clears the notice, and nothing else can set it
     assert.deepEqual((await call('/api/config', { stepsNotice: [{ from: 'forged' }] }, 'PUT')).data.config.stepsNotice.length, 3);
     assert.deepEqual((await call('/api/config', { stepsNotice: [] }, 'PUT')).data.config.stepsNotice, []);
@@ -2171,7 +2183,7 @@ test('HTTP steps: a skill picked for a step must declare its input and output; o
   }
 });
 
-test('startup: settings of before the layers move onto the steps once, and the text the user wrote is kept in a skill', async () => {
+test('startup: settings of before the layers move onto the steps once, and the text the user wrote is kept in the settings', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
   const data = path.join(dir, 'data');
   fs.mkdirSync(data);
@@ -2192,17 +2204,19 @@ test('startup: settings of before the layers move onto the steps once, and the t
     const config = async () => (await (await fetch(`http://localhost:${port}/api/board`, { headers: session })).json()).config;
     const c = await config();
     assert.ok(!('fixPrompt' in c));
-    assert.deepEqual([c.steps.fixPlan, c.steps.fixApply], ['fix-prompt-plan', 'fix-prompt-apply']);
+    assert.deepEqual([c.steps.fixPlan, c.steps.fixApply], ['kept:fix-prompt-plan', 'kept:fix-prompt-apply']);
     assert.deepEqual(c.repos['alice/api'], { setup: 'npm ci', steps: { selfReview: 'zz-old-self', selfFix: 'zz-old-self' }, stepsLegacy: ['selfReview', 'selfFix'] });
     assert.deepEqual(c.stepsNotice.map((n) => n.from), ['alice/api: selfSkill', 'fixPrompt']);
     const skillsDir = path.join(dir, 'claude', 'skills');
-    assert.ok(fs.readFileSync(path.join(skillsDir, 'fix-prompt-plan', 'SKILL.md'), 'utf8').includes('Address {pr-url}: one commit per comment, in English.'));
+    assert.ok(c.keptSkills['fix-prompt-plan'].body.includes('Address {pr-url}: one commit per comment, in English.'));
+    assert.equal(fs.existsSync(skillsDir), false);
     // Started again: nothing moves twice
     child.kill();
     ({ child, port } = await start());
     const again = async () => (await (await fetch(`http://localhost:${port}/api/board`, { headers: session })).json()).config;
     assert.equal((await again()).stepsNotice.length, 2);
-    assert.deepEqual(fs.readdirSync(skillsDir).sort(), ['fix-prompt-apply', 'fix-prompt-plan']);
+    assert.deepEqual(Object.keys((await again()).keptSkills).sort(), ['fix-prompt-apply', 'fix-prompt-plan']);
+    assert.equal(fs.existsSync(skillsDir), false);
   } finally {
     child.kill();
   }

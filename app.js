@@ -1409,8 +1409,11 @@ async function openSettings() {
             <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th><th>${tr('sk.copy')}</th></tr></thead>
             <tbody>${LAYER_ORDER.map((layer) => `<tr><th colspan="4">${tr(`sk.layer.${layer}`)}</th></tr>${appSk.skills.filter((s) => s.layer === layer).map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td><td>${s.fixed ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}`).join('')}</tbody>
           </table>
-          ${appSk.user.length ? `<h4>${tr('sk.mine')}</h4>
-          <table class="repos"><tbody>${appSk.user.map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table>` : ''}`;
+          ${appSk.user.some((s) => !s.kept) ? `<h4>${tr('sk.mine')}</h4>
+          <table class="repos"><tbody>${appSk.user.filter((s) => !s.kept).map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table>` : ''}
+          ${appSk.user.some((s) => s.kept) ? `<h4>${tr('sk.kept')}</h4>
+          <p class="muted">${tr('sk.kept.help')}</p>
+          <table class="repos"><tbody>${appSk.user.filter((s) => s.kept).map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td><button data-sk-kept="${esc(s.name)}">${tr('sk.kept.copy')}</button></td></tr>`).join('')}</tbody></table>` : ''}`;
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
@@ -1863,6 +1866,18 @@ async function openSettings() {
         appSk = await fetchAppSkills();
         dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
         return toast(tr('sk.copied', { name: res.name, dir: res.dir }), true);
+      } catch (err) {
+        return toast(err.message);
+      }
+    }
+    // Copy to my skills: a step skill kept from older settings into the user's skills folder (picks stay as they are)
+    if (t.matches('[data-sk-kept]')) {
+      try {
+        const res = await api('/api/skills/kept/copy', { method: 'POST', body: { ref: t.dataset.skKept } });
+        skills = await fetchSkills();
+        appSk = await fetchAppSkills();
+        dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+        return toast(tr('sk.kept.copied', { name: res.name, dir: res.dir }), true);
       } catch (err) {
         return toast(err.message);
       }

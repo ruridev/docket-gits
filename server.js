@@ -1383,8 +1383,8 @@ function stepPicks(clean) {
   return { patch };
 }
 
-// Settings of before the layers moved onto the steps (layers.js migrateSettings), with the new skills written in the
-// workspace's skills folder. Marks of carried-over skills come only from here: the page's are dropped first
+// Settings of before the layers moved onto the steps (layers.js migrateSettings), with the new skills kept in the
+// workspace's settings. Marks of carried-over skills come only from here: the page's are dropped first
 const fromPage = (body) => {
   const { stepsLegacy: _l, stepsNotice: _n, ...rest } = body || {};
   if (rest.repos && typeof rest.repos === 'object') rest.repos = Object.fromEntries(Object.entries(rest.repos).map(([k, v]) => [k, v && typeof v === 'object' ? (({ stepsLegacy: _r, ...m }) => m)(v) : v]));
@@ -1467,9 +1467,9 @@ function sanitizeConfig(body) {
   if ('flowPresets' in out) out.flowPresets = flowsettings.cleanPresets(out.flowPresets);
   // A repository's preset of rules for the requirements flow: the id of one of flowPresets
   if ('repos' in out) for (const v of Object.values(out.repos)) if (v && typeof v === 'object' && 'preset' in v && !(typeof v.preset === 'string' && /^[\w-]{0,40}$/.test(v.preset))) delete v.preset;
-  // A step's skill: one of the plugin's (docket-gits:<name>) or a skill name of the user's; empty: the default.
-  // Whether it declares the step's input and output is checked when it is picked (stepPicks)
-  if ('steps' in out) out.steps = Object.fromEntries(Object.entries(out.steps).filter(([k, v]) => k in layers.SLOTS && typeof v === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(v.trim())).map(([k, v]) => [k, v.trim()]));
+  // A step's skill: one of the plugin's (docket-gits:<name>), a kept one (kept:<name>) or a skill name of the user's;
+  // empty: the default. Whether it declares the step's input and output is checked when it is picked (stepPicks)
+  if ('steps' in out) out.steps = Object.fromEntries(Object.entries(out.steps).filter(([k, v]) => k in layers.SLOTS && typeof v === 'string' && layers.REF.test(v.trim())).map(([k, v]) => [k, v.trim()]));
   if ('stepsLegacy' in out) out.stepsLegacy = out.stepsLegacy.filter((k) => k in layers.SLOTS);
   // A repository's own step skills (before the workspace's), the same as the workspace's; the fields of before the
   // layers (its skill, self-review and fix skills and their arguments) are gone
@@ -1477,13 +1477,15 @@ function sanitizeConfig(body) {
     out.repos = Object.fromEntries(Object.entries(out.repos).map(([k, v]) => {
       if (!v || typeof v !== 'object') return [k, v];
       const { skill: _s, args: _a, selfSkill: _ss, selfArgs: _sa, fixSkill: _fs, fixArgs: _fa, steps, stepsLegacy, ...rest } = v;
-      const picks = steps && typeof steps === 'object' ? Object.fromEntries(Object.entries(steps).filter(([slot, ref]) => slot in layers.SLOTS && typeof ref === 'string' && /^((docket-gits:)?[a-z0-9][a-z0-9-]{0,63})?$/.test(ref.trim()) && ref.trim()).map(([slot, ref]) => [slot, ref.trim()])) : {};
+      const picks = steps && typeof steps === 'object' ? Object.fromEntries(Object.entries(steps).filter(([slot, ref]) => slot in layers.SLOTS && typeof ref === 'string' && layers.REF.test(ref.trim()) && ref.trim()).map(([slot, ref]) => [slot, ref.trim()])) : {};
       const legacy = Array.isArray(stepsLegacy) ? stepsLegacy.filter((slot) => picks[slot]) : [];
       return [k, { ...rest, ...(Object.keys(picks).length && { steps: picks }), ...(legacy.length && { stepsLegacy: legacy }) }];
     }));
   }
   // What moved from older settings is written by the server only (the PUT handler)
   delete out.stepsNotice;
+  // The kept step skills: the page sends back what it was given (or an exported file's); only well-formed ones stay
+  if ('keptSkills' in out) out.keptSkills = Object.fromEntries(Object.entries(out.keptSkills).filter(([name, k]) => layers.keptSkill({ keptSkills: { [name]: k } }, `${layers.KEPT}${name}`) && typeof k.description === 'string').map(([name, k]) => [name, { slot: k.slot, description: k.description.slice(0, 1000), body: k.body }]));
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
   if ('agent' in out && !['claude', 'hermes', 'opencode'].includes(out.agent)) delete out.agent;
   if ('runMode' in out && !runmode.MODES.includes(out.runMode)) delete out.runMode;
@@ -2955,7 +2957,7 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, {
       skills: skills.appSkills().map(({ name, layer, input, output, uses, description }) => ({ name, layer, input, output, uses, description, fixed: skills.isAction({ layer, input }) })),
       slots: Object.entries(layers.SLOTS).map(([id, s]) => ({ id, flow: s.flow, input: s.input, output: s.output, skill: skills.pluginRef(s.skill), off: s.off === true })),
-      user: layers.userSteps({ ...config, ...(['claude', 'hermes', 'opencode'].includes(agent) && { agent }) }),
+      user: [...layers.userSteps({ ...config, ...(['claude', 'hermes', 'opencode'].includes(agent) && { agent }) }), ...layers.keptSteps(config)],
       plugin: !p ? 'none' : !p.enabled ? 'off' : p.same ? 'on' : 'old',
     });
   }
@@ -2981,6 +2983,18 @@ async function handleWorkspace(req, res, url) {
       return send(res, 200, { name: String(body.as), dir: dest });
     } catch (e) {
       if (!e.code) console.error(`skill copy: ${e.code || e.message}`);
+      return send(res, e.code ? 400 : 500, { error: E(`skillCopy.${e.code || 'failed'}`) });
+    }
+  }
+  // Copy to my skills: a kept step skill (moved from older settings) into the skills folder of the workspace's AI, as
+  // a step skill of the user's own. Only on the user's request; nothing there is written over, and picks don't change
+  if (req.method === 'POST' && url.pathname === '/api/skills/kept/copy') {
+    const dest = layers.ownSkillsDir(config);
+    try {
+      const name = layers.copyKept(config, String(body.ref || ''), dest);
+      return send(res, 200, { name, dir: dest });
+    } catch (e) {
+      if (!e.code) console.error(`kept skill copy: ${e.code || e.message}`);
       return send(res, e.code ? 400 : 500, { error: E(`skillCopy.${e.code || 'failed'}`) });
     }
   }

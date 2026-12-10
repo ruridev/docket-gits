@@ -434,10 +434,10 @@ const flowViewsOf = (cfg) => (Array.isArray(cfg.flowViews) ? cfg.flowViews : boa
 // ---- The flow's steps (flowsteps.js): AI steps can be added, removed and moved; the server's steps stay as they are ----
 const FLOW_KINDS = Object.keys(DocketFlowSteps.AI);
 // The step skills that fit a kind of step: the plugin's and the user's own that declare its input and output (sk: the
-// settings dialog's /api/skills/app answer)
+// settings dialog's /api/skills/app answer). Skills kept from older settings belong to the review flow's steps only
 function flowStepSkills(kind, sk) {
   const io = DocketFlowSteps.AI[kind];
-  const fits = (s) => s.layer === 'step' && s.input === io.input && s.output === io.output;
+  const fits = (s) => !s.kept && s.layer === 'step' && s.input === io.input && s.output === io.output;
   return [...(sk?.skills || []).filter(fits).map((s) => `docket-gits:${s.name}`), ...(sk?.user || []).filter(fits).map((s) => s.name)];
 }
 // What breaks the steps being edited, in the page's language (null: they keep the chain)

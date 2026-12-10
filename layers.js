@@ -175,6 +175,11 @@ function compositionProblems(list) {
 
 const PREFIX = `${skills.PLUGIN}:`;
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
+// A step skill docket-gits keeps in the workspace's own settings (keptSkills): a text moved from the settings of
+// before the layers, never written into a skills folder unless the user copies it there
+const KEPT = 'kept:';
+// What a step may be set to: the plugin's skill, a kept one, or the name of the user's own
+const REF = /^((docket-gits|kept):)?[a-z0-9][a-z0-9-]{0,63}$/;
 const pluginSkill = (name) => skills.appSkills().find((s) => s.name === name) || null;
 
 // Where a skill of the user's own is found for the workspace's AI: Hermes' skills folder for Hermes; else the Claude
@@ -201,6 +206,20 @@ function userSkill(name, cfg = {}) {
   return null;
 }
 
+// A kept step skill, by its ref (kept:<name>): { slot, description, body }, or null
+function keptSkill(cfg, ref) {
+  if (typeof ref !== 'string' || !ref.startsWith(KEPT)) return null;
+  const name = ref.slice(KEPT.length);
+  const k = NAME.test(name) && cfg?.keptSkills && Object.hasOwn(cfg.keptSkills, name) ? cfg.keptSkills[name] : null;
+  return k && typeof k === 'object' && Object.hasOwn(SLOTS, k.slot) && typeof k.body === 'string' ? k : null;
+}
+
+// The kept step skills, as the settings list them beside the user's own: [{ name: kept:<name>, kept: true, ... }]
+const keptSteps = (cfg = {}) => Object.keys(cfg.keptSkills || {}).sort().flatMap((n) => {
+  const k = keptSkill(cfg, `${KEPT}${n}`);
+  return k ? [{ name: `${KEPT}${n}`, kept: true, layer: 'step', input: SLOTS[k.slot].input, output: SLOTS[k.slot].output, uses: [], description: String(k.description || '') }] : [];
+});
+
 // The user's own skills that can fill some slot (declared step skills), for the settings: [{ name, layer, input, output, uses, description }]
 function userSteps(cfg = {}) {
   const names = new Set();
@@ -226,7 +245,11 @@ function slotProblem(cfg, slot, ref) {
   if (!want || !ref) return null;
   const problem = (code, what) => ({ code, params: { step: slot, skill: ref, what } });
   let decl;
-  if (ref.startsWith(PREFIX)) {
+  if (ref.startsWith(KEPT)) {
+    const k = keptSkill(cfg, ref);
+    if (!k) return problem('stepNotFound', `docket-gits keeps no moved text named ${ref.slice(KEPT.length)}`);
+    decl = { layer: 'step', input: SLOTS[k.slot].input, output: SLOTS[k.slot].output };
+  } else if (ref.startsWith(PREFIX)) {
     const s = pluginSkill(ref.slice(PREFIX.length));
     if (!s) return problem('stepNotFound', `docket-gits has no skill named ${ref.slice(PREFIX.length)}`);
     decl = s;
@@ -252,7 +275,7 @@ function stepRef(cfg = {}, slot, repo = null) {
   const set = picked(repoOf(cfg, repo)?.steps, slot) || picked(cfg.steps, slot);
   if (!set) return fallback;
   if (set.startsWith(PREFIX)) return slotProblem(cfg, slot, set) ? fallback : set;
-  return NAME.test(set) ? set : fallback;
+  return REF.test(set) ? set : fallback;
 }
 
 // Whether the skill a slot uses for repo came over from settings of before the layers and declares nothing: marked in
@@ -277,8 +300,14 @@ const problemText = (p) => `${p.params.skill} can't be the skill of the ${p.para
 
 // The start of a step's run: its skill for the repository, called with the pull request (pr: with git only a branch
 // without URL; before a pull request exists, repo names the repository). ref: a step the user added to the
-// requirements flow names its own skill (flowsteps.js)
-const stepHead = (cfg, slot, pr, repo = pr?.repo, ref = null) => `${skills.invocation(ref || stepRef(cfg, slot, repo), cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
+// requirements flow names its own skill (flowsteps.js). A kept skill is in no folder an AI reads, so its text is the
+// start of the run itself, with the pull request where it takes its input
+function stepHead(cfg, slot, pr, repo = pr?.repo, ref = null) {
+  const r = ref || stepRef(cfg, slot, repo);
+  const kept = keptSkill(cfg, r);
+  if (kept) return kept.body.replaceAll('$ARGUMENTS', pr?.url || '(none)').trim();
+  return `${skills.invocation(r, cfg?.agent)}${pr?.url ? ` ${pr.url}` : ''}`;
+}
 
 // ---------- Settings of before the layers ----------
 
@@ -326,33 +355,50 @@ function writeStepSkill(cfg, dir, base, slot, description, body) {
   return name;
 }
 
+// Copy to my skills: a kept step skill written into dir (ownSkillsDir), only when the user asks, as a step skill of
+// their own under its name (name-2, ... when one is there). The kept one stays picked until the user picks the copy.
+// Returns the copy's name
+function copyKept(cfg, ref, dir) {
+  const k = keptSkill(cfg, ref);
+  if (!k) throw Object.assign(new Error(`docket-gits keeps no moved text named ${String(ref).slice(KEPT.length)}`), { code: 'unknown' });
+  return writeStepSkill(cfg, dir, ref.slice(KEPT.length), k.slot, k.description, k.body);
+}
+
 const PLACEHOLDERS = 'In them, {pr-url} is the pull request given above, {pr-number} its number, {full-repo-name} its repository (owner/name), {owner-name} and {repo-name} the two parts of it.';
 
 // The per-repository skills (repos[repo].skill, selfSkill, fixSkill with their argument templates) and the user's
 // own prompts (reviewPrompt, fixPrompt) went before the steps' skills. They move onto the steps:
 //   - a repository's skill becomes that repository's pick for the steps it ran (skill: review; selfSkill: self-review
 //     and fixing its agreed findings; fixSkill: the plan for review comments and carrying it out), marked as carried
-//     over unless it declares those steps. One called with an argument template goes into a new step skill of the
-//     user's that calls it with those arguments;
-//   - a prompt that is not one of the defaults earlier versions saved goes, word for word, into a new step skill of
-//     the user's for each step it ran as (reviewPrompt: review, self-review and fixing agreed findings; fixPrompt: the
+//     over unless it declares those steps. One called with an argument template goes into a new kept step skill
+//     that calls it with those arguments;
+//   - a prompt that is not one of the defaults earlier versions saved goes, word for word, into a new kept step skill
+//     for each step it ran as (reviewPrompt: review, self-review and fixing agreed findings; fixPrompt: the
 //     plan for review comments and carrying it out), picked for those steps in the workspace.
-// New skills go in ownSkillsDir. What moved where is listed in stepsNotice until the user has seen it. A text whose
-// skill could not be written stays where it was (failed lists it), so nothing the user wrote is lost.
-// Returns { saved, changed, failed: [what] }
+// New skills are kept in the workspace's own settings (keptSkills), never written into a skills folder: the user
+// copies one there with a button. The same text for the same step keeps its name, so moving again (a start that
+// stopped before the settings were saved, or importing settings) makes no second copy. What moved where is listed in
+// stepsNotice until the user has seen it. Returns { saved, changed, failed: [what] } (failed: texts left where they were)
 const REPO_FIELDS = { skill: { args: 'args', slots: ['review'] }, selfSkill: { args: 'selfArgs', slots: ['selfReview', 'selfFix'] }, fixSkill: { args: 'fixArgs', slots: ['fixPlan', 'fixApply'] } };
 const PROMPT_FIELDS = { reviewPrompt: [['review-prompt', ['review', 'selfReview']], ['review-prompt-self-fix', ['selfFix']]], fixPrompt: [['fix-prompt-plan', ['fixPlan']], ['fix-prompt-apply', ['fixApply']]] };
-function migrateSettings(input, { dir = null, promptOf = (c, k) => (c[k] || '').trim() } = {}) {
+function migrateSettings(input, { promptOf = (c, k) => (c[k] || '').trim() } = {}) {
   let saved = migrateRoles(input);
   if (!saved || typeof saved !== 'object') return { saved, changed: false, failed: [] };
   const old = Object.keys(PROMPT_FIELDS).some((k) => k in saved) || Object.values(saved.repos || {}).some((m) => m && typeof m === 'object' && Object.keys(REPO_FIELDS).some((k) => k in m || REPO_FIELDS[k].args in m));
   if (!old) return { saved, changed: saved !== input, failed: [] };
-  saved = { ...saved, steps: { ...(saved.steps || {}) }, stepsLegacy: [...(saved.stepsLegacy || [])], stepsNotice: [...(saved.stepsNotice || [])] };
+  const keptBefore = saved.keptSkills && typeof saved.keptSkills === 'object' && !Array.isArray(saved.keptSkills) ? saved.keptSkills : {};
+  saved = { ...saved, steps: { ...(saved.steps || {}) }, stepsLegacy: [...(saved.stepsLegacy || [])], stepsNotice: [...(saved.stepsNotice || [])], keptSkills: { ...keptBefore } };
   const cfg = { ...saved, repos: saved.repos || {} };
-  const dest = dir || ownSkillsDir(cfg);
   const failed = [];
   const note = (entry) => saved.stepsNotice.push(entry);
-  const write = (base, slot, description, body) => writeStepSkill(cfg, dest, base, slot, description, body);
+  // Keeps a step skill for slot under base (base-2, base-3, ... when another text has that name). Returns its ref
+  const write = (base, slot, description, body) => {
+    const stem = base.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 56) || 'step';
+    let name = stem;
+    for (let i = 2; Object.hasOwn(saved.keptSkills, name) && !(saved.keptSkills[name]?.slot === slot && saved.keptSkills[name]?.body === body); i++) name = `${stem}-${i}`;
+    saved.keptSkills[name] = { slot, description: description.replace(/[\r\n]+/g, ' '), body };
+    return `${KEPT}${name}`;
+  };
   // The repositories' own skills
   const repos = {};
   for (const [repo, m] of Object.entries(saved.repos || {})) {
@@ -396,7 +442,7 @@ function migrateSettings(input, { dir = null, promptOf = (c, k) => (c[k] || '').
             to.push({ slot, skill });
           }
         }
-        note({ from: `${repo}: ${field}`, repo, to, args: template || null, dir: template ? dest : null });
+        note({ from: `${repo}: ${field}`, repo, to, args: template || null });
         delete next[field];
         delete next[args];
       } catch {
@@ -428,7 +474,7 @@ function migrateSettings(input, { dir = null, promptOf = (c, k) => (c[k] || '').
           to.push({ slot, skill: name });
         }
       }
-      note({ from: field, repo: null, to, args: null, dir: dest });
+      note({ from: field, repo: null, to, args: null });
       delete saved[field];
     } catch {
       failed.push(field);
@@ -440,4 +486,5 @@ function migrateSettings(input, { dir = null, promptOf = (c, k) => (c[k] || '').
 module.exports = {
   LAYERS, USES, INPUTS, OUTPUTS, checkAnswer, SLOTS, declared, compositionProblems, userSkillDirs, userSkill, userSteps,
   slotProblem, stepRef, stepProblem, problemText, stepHead, migrateRoles, ownSkillsDir, writeStepSkill, migrateSettings,
+  KEPT, REF, keptSkill, keptSteps, copyKept,
 };

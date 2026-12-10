@@ -62,6 +62,9 @@ const DEFAULT_CONFIG = {
   // What moved onto the steps from the settings of before (per-repository skills, the user's own prompts; layers.js
   // migrateSettings), shown in the settings until the user has seen it
   stepsNotice: [],
+  // Step skills moved from the settings of before (layers.js migrateSettings), kept here rather than in a skills
+  // folder, picked as kept:<name>: { [name]: { slot, description, body } }
+  keptSkills: {},
   // Outer limits of every AI run (module and step skills loop inside it): its turns and minutes. 0: no limit
   runMaxTurns: 200,
   runMaxMinutes: 120,

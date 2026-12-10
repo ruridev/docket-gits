@@ -174,13 +174,13 @@ test('a repository\'s own step skill comes before the workspace\'s, and is check
   assert.equal(layers.stepProblem({ ...old, repos: { 'alice/api': { steps: { review: 'zz-old-repo' } } } }, 'review', 'alice/api').code, 'stepUndeclared');
 });
 
-test('migrateSettings: a repository\'s own skills become its picks for the steps they ran; one with arguments goes into a new step skill', () => {
+test('migrateSettings: a repository\'s own skills become its picks for the steps they ran; one with arguments goes into a kept step skill', () => {
   const cfg = userSkills({ 'zz-declared-review': decl('step', 'pull-request', 'findings') });
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
   const { saved, changed, failed } = layers.migrateSettings({ ...cfg, repos: {
     'alice/api': { cwd: '/w/api', skill: 'zz-declared-review', args: '{pr-number}', selfSkill: 'zz-old-self', selfArgs: '', fixSkill: 'zz-old-fix', fixArgs: '{pr-number} --repo {repo-name}' },
     'alice/web': { skill: '(prompt)', args: '', setup: 'npm ci' },
-  } }, { dir });
+  } });
   assert.equal(changed, true);
   assert.deepEqual(failed, []);
   assert.deepEqual(saved.repos['alice/web'], { setup: 'npm ci' });
@@ -192,48 +192,87 @@ test('migrateSettings: a repository\'s own skills become its picks for the steps
   assert.equal(api.steps.selfReview, 'zz-old-self');
   assert.equal(api.steps.selfFix, 'zz-old-self');
   assert.deepEqual(api.stepsLegacy.sort(), ['selfFix', 'selfReview']);
-  // With its own arguments: one new step skill per pair of shapes, calling it with them, word for word
-  assert.deepEqual([api.steps.fixPlan, api.steps.fixApply], ['zz-old-fix-fixplan', 'zz-old-fix-fixapply']);
-  const plan = fs.readFileSync(path.join(dir, 'zz-old-fix-fixplan', 'SKILL.md'), 'utf8');
-  assert.deepEqual(skills.declared(skills.parseFrontMatter(plan).meta), { layer: 'step', input: 'comment-triage', output: 'fix-plan', uses: [] });
-  assert.match(plan, /\/zz-old-fix \{pr-number\} --repo \{repo-name\}/);
+  // With its own arguments: one kept step skill per pair of shapes, calling it with them, word for word
+  assert.deepEqual([api.steps.fixPlan, api.steps.fixApply], ['kept:zz-old-fix-fixplan', 'kept:zz-old-fix-fixapply']);
+  assert.deepEqual(Object.keys(saved.keptSkills), ['zz-old-fix-fixplan', 'zz-old-fix-fixapply']);
+  assert.equal(saved.keptSkills['zz-old-fix-fixplan'].slot, 'fixPlan');
+  assert.match(saved.keptSkills['zz-old-fix-fixplan'].body, /\/zz-old-fix \{pr-number\} --repo \{repo-name\}/);
+  // It fits its steps, and nothing was written into a skills folder
+  const after = { ...saved, workdir: cfg.workdir };
+  assert.equal(layers.slotProblem(after, 'fixPlan', 'kept:zz-old-fix-fixplan'), null);
+  assert.equal(layers.slotProblem(after, 'review', 'kept:zz-old-fix-fixplan').code, 'stepMismatch');
+  assert.equal(layers.stepProblem(after, 'fixApply', 'alice/api'), null);
+  assert.deepEqual(fs.readdirSync(path.join(cfg.workdir, '.claude', 'skills')), ['zz-declared-review']);
+  assert.deepEqual(fs.readdirSync(home), []);
   assert.deepEqual(saved.stepsNotice.map((n) => [n.from, n.to.map((t) => `${t.slot}:${t.skill}`).join(' ')]), [
     ['alice/api: skill', 'review:zz-declared-review'],
     ['alice/api: selfSkill', 'selfReview:zz-old-self selfFix:zz-old-self'],
-    ['alice/api: fixSkill', 'fixPlan:zz-old-fix-fixplan fixApply:zz-old-fix-fixapply'],
+    ['alice/api: fixSkill', 'fixPlan:kept:zz-old-fix-fixplan fixApply:kept:zz-old-fix-fixapply'],
   ]);
   // Nothing left to move: the same settings again change nothing
-  assert.equal(layers.migrateSettings(saved, { dir }).changed, false);
+  assert.equal(layers.migrateSettings(saved).changed, false);
 });
 
-test('migrateSettings: the user\'s own prompts go word for word into new step skills picked for their steps; defaults just go', () => {
+test('migrateSettings: the user\'s own prompts go word for word into kept step skills picked for their steps; defaults just go', () => {
   const { sharedPrompt } = require('./defaults');
-  const cfg = userSkills({});
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
-  // A skill of that name is already there: the new one gets another
-  fs.mkdirSync(path.join(dir, 'review-prompt'));
+  // A skill of the user's by that name is not in the way: kept skills have their own names
+  const cfg = userSkills({ 'review-prompt': [] });
   const review = 'Review {pr-url} like our team does:\n- check the migrations\n- answer in Japanese';
-  const { saved, failed } = layers.migrateSettings({ ...cfg, steps: { review: 'docket-gits:step-review-line-comments' }, stepsLegacy: ['selfFix'], reviewPrompt: review, fixPrompt: '   ' }, { dir, promptOf: sharedPrompt });
+  const { saved, failed } = layers.migrateSettings({ ...cfg, steps: { review: 'docket-gits:step-review-line-comments' }, stepsLegacy: ['selfFix'], reviewPrompt: review, fixPrompt: '   ' }, { promptOf: sharedPrompt });
   assert.deepEqual(failed, []);
   assert.ok(!('reviewPrompt' in saved) && !('fixPrompt' in saved));
   // The prompt went before the workspace's pick, so it takes its place
-  assert.deepEqual([saved.steps.review, saved.steps.selfReview, saved.steps.selfFix], ['review-prompt-2', 'review-prompt-2', 'review-prompt-self-fix']);
+  assert.deepEqual([saved.steps.review, saved.steps.selfReview, saved.steps.selfFix], ['kept:review-prompt', 'kept:review-prompt', 'kept:review-prompt-self-fix']);
   assert.deepEqual(saved.stepsLegacy, []);
-  const text = fs.readFileSync(path.join(dir, 'review-prompt-2', 'SKILL.md'), 'utf8');
-  assert.ok(text.includes(review), 'the text, word for word');
-  assert.deepEqual(skills.declared(skills.parseFrontMatter(text).meta), { layer: 'step', input: 'pull-request', output: 'findings', uses: [] });
+  assert.ok(saved.keptSkills['review-prompt'].body.includes(review), 'the text, word for word');
   assert.deepEqual(saved.stepsNotice.map((n) => n.from), ['reviewPrompt']);
-  // A default an earlier version saved is no text of the user's: it just goes, and nothing is written
+  // The skills folder has only what the user put there
+  assert.deepEqual(fs.readdirSync(path.join(cfg.workdir, '.claude', 'skills')), ['review-prompt']);
+  // A default an earlier version saved is no text of the user's: it just goes, and nothing is kept
   const earlier = ['Please review PR {pr-url}.', '', '- Check the overview with `docket-act view` and the changes with `docket-act diff`. Read the surrounding code if needed.', '- List what should be fixed in terms of correctness (bugs, edge cases, error handling), security, performance and readability. Avoid matters of taste.', '- Give each one a severity of must (breaks if not fixed) / want (better fixed) / imo (opinion) / nit (minor).', '- Attach the file and the line number in the diff to each finding, and write concretely why it is a problem and how to fix it.'].join('\n');
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-moved-'));
-  const quiet = layers.migrateSettings({ ...cfg, reviewPrompt: earlier, fixPrompt: '' }, { dir: empty, promptOf: sharedPrompt });
+  const quiet = layers.migrateSettings({ ...cfg, reviewPrompt: earlier, fixPrompt: '' }, { promptOf: sharedPrompt });
   assert.ok(!('reviewPrompt' in quiet.saved));
   assert.deepEqual(quiet.saved.stepsNotice, []);
-  assert.deepEqual(fs.readdirSync(empty), []);
-  // A folder that can't be written: the text stays where it was, so it is never lost
-  const blocked = path.join(empty, 'not-a-folder');
-  fs.writeFileSync(blocked, 'x');
-  const kept = layers.migrateSettings({ ...cfg, fixPrompt: 'Fix {pr-url} carefully' }, { dir: blocked, promptOf: sharedPrompt });
-  assert.deepEqual(kept.failed, ['fixPrompt']);
-  assert.equal(kept.saved.fixPrompt, 'Fix {pr-url} carefully');
+  assert.deepEqual(quiet.saved.keptSkills, {});
+});
+
+test('migrateSettings: moving the same settings again (a start that stopped before saving, or an import) keeps no second copy', () => {
+  const old = { agent: 'claude', repos: {}, reviewPrompt: 'Review {pr-url} our way.', fixPrompt: 'Fix {pr-url} our way.' };
+  const first = layers.migrateSettings(old).saved;
+  // The same old settings over what was moved already: the same names, the same texts
+  const again = layers.migrateSettings({ ...old, keptSkills: first.keptSkills }).saved;
+  assert.deepEqual(again.keptSkills, first.keptSkills);
+  assert.deepEqual(again.steps, first.steps);
+  // Another text for the same step under a taken name gets a name of its own, and the first is kept
+  const other = layers.migrateSettings({ agent: 'claude', repos: {}, reviewPrompt: 'Review {pr-url} another way.', keptSkills: first.keptSkills }).saved;
+  assert.equal(other.steps.review, 'kept:review-prompt-2');
+  assert.equal(other.keptSkills['review-prompt'].body, first.keptSkills['review-prompt'].body);
+  assert.match(other.keptSkills['review-prompt-2'].body, /another way/);
+});
+
+test('kept step skills: a run starts with the text itself, given the pull request; copying one to the user\'s skills happens only on request', () => {
+  const { saved } = layers.migrateSettings({ agent: 'opencode', repos: {}, reviewPrompt: 'Review {pr-url} for SQL injection first.' });
+  const pr = { repo: 'alice/api', url: 'https://github.com/alice/api/pull/7' };
+  for (const agent of ['claude', 'opencode', 'hermes']) {
+    const head = layers.stepHead({ ...saved, agent }, 'review', pr);
+    assert.ok(!head.startsWith('/'), 'no skill is called: no folder an AI reads has it');
+    assert.match(head, /Input \(pull-request\): https:\/\/github\.com\/alice\/api\/pull\/7/);
+    assert.match(head, /Review \{pr-url\} for SQL injection first\./);
+  }
+  // Listed beside the user's own, for the steps they fit
+  assert.deepEqual(layers.keptSteps(saved).map((s) => [s.name, s.kept, s.input, s.output]), [
+    ['kept:review-prompt', true, 'pull-request', 'findings'], ['kept:review-prompt-self-fix', true, 'agreed-findings', 'handback'],
+  ]);
+  // A pick of one that is not kept: refused, and a run of it stops (stepProblem)
+  assert.equal(layers.slotProblem(saved, 'review', 'kept:zz-gone').code, 'stepNotFound');
+  assert.equal(layers.stepProblem({ ...saved, steps: { review: 'kept:zz-gone' } }, 'review').code, 'stepNotFound');
+  // Copy to my skills: a declared step skill of the user's own, next to any of the same name; picks don't change
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-kept-'));
+  fs.mkdirSync(path.join(dir, 'review-prompt'));
+  const name = layers.copyKept(saved, 'kept:review-prompt', dir);
+  assert.equal(name, 'review-prompt-2');
+  const text = fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8');
+  assert.deepEqual(skills.declared(skills.parseFrontMatter(text).meta), { layer: 'step', input: 'pull-request', output: 'findings', uses: [] });
+  assert.ok(text.includes('Review {pr-url} for SQL injection first.'));
+  assert.throws(() => layers.copyKept(saved, 'kept:zz-gone', dir), { code: 'unknown' });
 });
