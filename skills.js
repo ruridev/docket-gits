@@ -188,13 +188,14 @@ function copyFolder(from, to, edit) {
 // write): named docket-gits-<name>, as Hermes wants one name per skill, and with the paths Claude Code fills in
 // (${CLAUDE_SKILL_DIR}, $ARGUMENTS) written out, since Hermes doesn't
 // linkTo: where the copies' links between skills point (the folder they will be in; dest unless they are moved there)
+const copyText = (text, name, linkTo) => renamed(text, name)
+  .replace(SIBLING, (_, other) => `${path.join(linkTo, `${PLUGIN}-${other}`).replaceAll('\\', '/')}/`)
+  .replaceAll('$ARGUMENTS', '(given after the skill\'s name in the request)');
 function copyForHermes(dest, from = SKILLS_DIR, linkTo = dest) {
   const names = [];
   for (const s of appSkills(from)) {
     const name = `${PLUGIN}-${s.name}`;
-    copyFolder(s.dir, path.join(dest, name), (text) => renamed(text, name)
-      .replace(SIBLING, (_, other) => `${path.join(linkTo, `${PLUGIN}-${other}`).replaceAll('\\', '/')}/`)
-      .replaceAll('$ARGUMENTS', '(given after the skill\'s name in the request)'));
+    copyFolder(s.dir, path.join(dest, name), (text) => copyText(text, name, linkTo));
     names.push(name);
   }
   return names;
@@ -270,35 +271,76 @@ function withCopies(dest, fn, from = SKILLS_DIR) {
   }
 }
 
+// The hashes of the copies earlier versions of skill (folder skills/<skill> in this repository's git history, its last
+// `limit` changes) make at dest: copies an older docket-gits installed left no record, and one of them is an old
+// version, not the user's edit. Empty outside a git checkout. Kept per skill, dest and HEAD
+const pastCache = new Map();
+function pastHashes(skill, dest, { root = ROOT, limit = 20 } = {}) {
+  const git = (...args) => require('node:child_process').execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 8 * 1024 * 1024 });
+  let head;
+  try {
+    head = git('rev-parse', 'HEAD').trim();
+  } catch {
+    return [];
+  }
+  const key = `${skill}\0${dest}\0${head}`;
+  if (pastCache.has(key)) return pastCache.get(key);
+  const name = `${PLUGIN}-${skill}`;
+  const hashes = [];
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${PLUGIN}-past-`));
+  try {
+    const commits = git('log', `-${limit}`, '--format=%H', '--', `skills/${skill}`).split('\n').filter(Boolean);
+    for (const c of commits) {
+      const at = path.join(tmp, c.slice(0, 12), name);
+      for (const f of git('ls-tree', '-r', '--name-only', c, '--', `skills/${skill}/`).split('\n').filter(Boolean)) {
+        const rel = f.slice(`skills/${skill}/`.length);
+        const text = git('show', `${c}:${f}`);
+        fs.mkdirSync(path.dirname(path.join(at, rel)), { recursive: true });
+        fs.writeFileSync(path.join(at, rel), rel === 'SKILL.md' ? copyText(text, name, dest) : text);
+      }
+      const h = folderHash(at);
+      if (h) hashes.push(h);
+    }
+  } catch {
+    // No history to compare with: such a copy counts as edited
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  pastCache.set(key, hashes);
+  return hashes;
+}
+
 // What is in dest, against this version and the record of the last install ({ [name]: hash }): { dest, skills: [{ name,
 // state }] }, state: missing (not installed), current, old (as the last install wrote it, and this version differs:
-// a new version), edited (changed since docket-gits wrote it, or not written by it), gone (an unedited copy of a skill
-// this version no longer has)
-function statesIn(dest, tmp, names, record) {
+// a new version; with no record, an earlier version of this repository's, pastHashes), edited (changed since docket-gits
+// wrote it, or not written by it), gone (an unedited copy of a skill this version no longer has)
+function statesIn(dest, tmp, names, record, past) {
+  const older = (name, have) => (record[name] ? have === record[name] : past(name.slice(PLUGIN.length + 1), dest).includes(have));
   const list = names.map((name) => {
     const have = folderHash(path.join(dest, name));
-    const state = !have ? 'missing' : have === folderHash(path.join(tmp, name)) ? 'current' : have === record[name] ? 'old' : 'edited';
+    const state = !have ? 'missing' : have === folderHash(path.join(tmp, name)) ? 'current' : older(name, have) ? 'old' : 'edited';
     return { name, state };
   });
   let there = [];
   try {
     there = fs.readdirSync(dest).filter((n) => n.startsWith(`${PLUGIN}-`) && NAME.test(n) && !names.includes(n));
   } catch {}
-  for (const name of there.sort()) list.push({ name, state: folderHash(path.join(dest, name)) === record[name] ? 'gone' : 'edited' });
+  for (const name of there.sort()) list.push({ name, state: older(name, folderHash(path.join(dest, name))) ? 'gone' : 'edited' });
   return list;
 }
-function installStatus(dest, record = {}, from = SKILLS_DIR) {
-  return { dest, skills: withCopies(dest, (tmp, names) => statesIn(dest, tmp, names, record), from) };
+// past(skill, dest): the hashes of earlier versions' copies (pastHashes; tests give their own)
+function installStatus(dest, record = {}, from = SKILLS_DIR, past = pastHashes) {
+  return { dest, skills: withCopies(dest, (tmp, names) => statesIn(dest, tmp, names, record, past), from) };
 }
 
 // Installs this version's copies in dest: missing ones and new versions are written, unedited copies of skills this
 // version no longer has are removed, and copies the user edited are left as they are unless replaceEdited.
 // Returns { record (to keep for the next status), wrote, removed, kept (the edited ones left) }
-function installSkills(dest, record = {}, { replaceEdited = false, from = SKILLS_DIR } = {}) {
+function installSkills(dest, record = {}, { replaceEdited = false, from = SKILLS_DIR, past = pastHashes } = {}) {
   return withCopies(dest, (tmp, names) => {
     fs.mkdirSync(dest, { recursive: true });
     const out = { record: {}, wrote: [], removed: [], kept: [] };
-    for (const { name, state } of statesIn(dest, tmp, names, record)) {
+    for (const { name, state } of statesIn(dest, tmp, names, record, past)) {
       const to = path.join(dest, name);
       if (state === 'edited' && !replaceEdited) {
         out.kept.push(name);
@@ -323,5 +365,5 @@ function installSkills(dest, record = {}, { replaceEdited = false, from = SKILLS
 
 module.exports = {
   PLUGIN, ROOT, SKILLS_DIR, LAYERS, parseFrontMatter, declared, isAction, isServerRun, isFixed, appSkills, pluginRef, invocation, skillsHash, pluginIn,
-  claudePlugin, forgetPlugin, runPlugin, copyForHermes, claudeSkillsDir, copyToCustomise, folderHash, installDir, installStatus, installSkills,
+  claudePlugin, forgetPlugin, runPlugin, copyForHermes, claudeSkillsDir, copyToCustomise, folderHash, pastHashes, installDir, installStatus, installSkills,
 };

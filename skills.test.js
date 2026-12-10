@@ -129,3 +129,26 @@ test('installDir: OpenCode\'s skills folder, and a docket-gits category in the H
   assert.equal(skills.installDir('hermes', { hermesHome: path.join(os.tmpdir(), 'h') }), path.join(os.tmpdir(), 'h', 'skills', 'docket-gits'));
   assert.equal(skills.installDir('claude'), null);
 });
+
+test('installStatus: a copy an older docket-gits installed without a record is an old version when it matches this repository\'s history', () => {
+  const from = tmp();
+  const dest = path.join(tmp(), 'skills');
+  source(from, { review: 'Review it.' });
+  fs.mkdirSync(path.join(dest, 'docket-gits-review'), { recursive: true });
+  fs.writeFileSync(path.join(dest, 'docket-gits-review', 'SKILL.md'), 'An earlier version.\n');
+  const earlier = skills.folderHash(path.join(dest, 'docket-gits-review'));
+  const state = (past) => skills.installStatus(dest, {}, from, past).skills[0].state;
+  assert.equal(state(() => [earlier]), 'old');
+  assert.equal(state(() => []), 'edited');
+  // Installing writes over an old version found that way, and keeps a copy that matches none
+  assert.deepEqual(skills.installSkills(dest, {}, { from, past: () => [earlier] }).wrote, ['docket-gits-review']);
+});
+
+test('pastHashes: the copies of a skill\'s versions in git history include the one this checkout installs', { skip: !fs.existsSync(path.join(__dirname, '.git')) && 'not a git checkout' }, () => {
+  const { execFileSync } = require('node:child_process');
+  if (execFileSync('git', ['-C', __dirname, 'status', '--porcelain', '--', 'skills/review'], { encoding: 'utf8' }).trim()) return;
+  const dest = path.join(tmp(), 'skills');
+  skills.installSkills(dest, {}, { past: () => [] });
+  assert.ok(skills.pastHashes('review', dest).includes(skills.folderHash(path.join(dest, 'docket-gits-review'))));
+  assert.deepEqual(skills.pastHashes('no-such-skill', dest), []);
+});
