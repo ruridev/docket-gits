@@ -390,8 +390,9 @@ function setConfig(patch) {
     app = { ...app, ...appPatch };
     writeJson(workspaces.appFile(DATA_DIR), app);
     // A new limit or memory need applies to the runs already waiting
-    if ('localMax' in appPatch || 'localMinFreeGB' in appPatch) {
+    if ('localMax' in appPatch || 'localMinFreeGB' in appPatch || 'minFreeGB' in appPatch) {
       localGate.poke();
+      runGate.poke();
       pump();
     }
   }
@@ -1435,7 +1436,7 @@ function sanitizeConfig(body) {
   if ('selfReviewMax' in out) out.selfReviewMax = selfReviewMax(out.selfReviewMax);
   if ('actMineMax' in out) out.actMineMax = Math.max(0, Math.min(100, Math.floor(out.actMineMax)));
   if ('localMax' in out) out.localMax = Math.max(1, Math.min(32, Math.floor(out.localMax) || 1));
-  if ('localMinFreeGB' in out) out.localMinFreeGB = Math.max(0, Math.min(1024, Math.round(out.localMinFreeGB * 10) / 10));
+  for (const k of ['localMinFreeGB', 'minFreeGB']) if (k in out) out[k] = Math.max(0, Math.min(1024, Math.round(out[k] * 10) / 10));
   // A pattern must name each split apart ({name}) and give a valid branch name
   if ('splitBranch' in out && !(out.splitBranch.trim() === '' || (out.splitBranch.includes('{name}') && /^[A-Za-z0-9._/{}-]{1,150}$/.test(out.splitBranch.trim()) && !/\.\.|\/\/|^[-/]|\/$/.test(out.splitBranch.trim())))) delete out.splitBranch;
   else if ('splitBranch' in out) out.splitBranch = out.splitBranch.trim();
@@ -1605,15 +1606,35 @@ const localGate = localgate.createGate({
   onChange: () => pump(),
   later: (fn, ms) => setTimeout(fn, ms).unref(),
 });
+// Every other run (Claude, OpenCode on a cloud provider) waits for the free memory the PC-wide setting
+// minFreeGB asks for. Its places are the run queue's (maxConcurrent), so this gate has no limit of its own. A run takes
+// its memory over its first minute, so each started in the last minute counts as RUN_START_GB more needed
+const RUN_START_GB = 1;
+const runGate = localgate.createGate({
+  kind: 'run',
+  limit: () => Infinity,
+  minFreeGB: () => app.minFreeGB ?? DEFAULT_CONFIG.minFreeGB,
+  startGB: RUN_START_GB,
+  recheckMs: 10 * 1000,
+  onChange: () => pump(),
+  later: (fn, ms) => setTimeout(fn, ms).unref(),
+});
 // Marked jobs the queue started and that haven't ended: each runs its AI runs one after another
 let localJobs = 0;
 const localHeld = () => localGate.full() || localJobs >= localLimit();
-// Why each card of the workspace waits for a local-model run: { [key]: { kind: 'local', limit } | { kind: 'memory', free, need } }
-function localWaits() {
+// While a run waits for memory, the queue starts no other job that would wait for it too
+const runHeld = () => runGate.full();
+// Why each card of the workspace waits: { [key]: { kind: 'local', limit } | { kind: 'memory', free, need } }
+function runWaits() {
   const w = W();
   const out = {};
-  if (localHeld()) for (const job of queue) if (job.ws === w && job.local && job.key) out[job.key] = localGate.reason();
-  for (const x of localGate.waits()) if (x.ws === w.id) out[x.key] = x.reason;
+  const memory = runGate.reason().kind === 'memory' && runGate.reason();
+  for (const job of queue) {
+    if (job.ws !== w || !job.key) continue;
+    if (job.local && localHeld()) out[job.key] = localGate.reason();
+    else if (!job.local && memory) out[job.key] = memory;
+  }
+  for (const x of [...localGate.waits(), ...runGate.waits().filter((x) => x.reason.kind === 'memory')]) if (x.ws === w.id) out[x.key] = x.reason;
   return out;
 }
 // Each pull request runs in its own worktree, but runs that test share the repository's local services (a test
@@ -1681,14 +1702,14 @@ async function startAgent(prompt, opts) {
   const agent = opts.ai?.agent || config.agent;
   const toolless = ['compose', 'ask'].includes(opts.mode);
   const step = runmode.stepOf(config);
-  if (!usesLocalModel(agent, opts.ai?.model)) return startAgentNow(prompt, opts, agent, toolless, step);
-  // A local-model run first waits for its place on this PC and for enough free memory (localgate.js); its card says
-  // why meanwhile (localWaits). One cancelled while it waits never starts. The gate looks again from any workspace's
-  // request or run, so whether this one is still wanted is asked in its own workspace
+  // A local-model run first waits for its place on this PC and for enough free memory, any other for enough free
+  // memory (localgate.js); its card says why meanwhile (runWaits). One cancelled while it waits never starts. The gate
+  // looks again from any workspace's request or run, so whether this one is still wanted is asked in its own workspace
+  const gate = usesLocalModel(agent, opts.ai?.model) ? localGate : runGate;
   const w = W();
   const key = opts.key || (opts.flow ? `req:${opts.flow}` : null);
   const cancelled = opts.cancelled && (() => inWorkspace(w, opts.cancelled));
-  const release = await localGate.acquire({ who: key && { ws: w.id, key }, cancelled });
+  const release = await gate.acquire({ who: key && { ws: w.id, key }, cancelled });
   if (!release) return { ok: false, error: null };
   try {
     return await startAgentNow(prompt, opts, agent, toolless, step);
@@ -1847,7 +1868,7 @@ function pump() {
   for (let i = 0; i < queue.length && running < concurrencyLimit(app.maxConcurrent); ) {
     const job = queue[i];
     const busy = busyKey(job.repo, job.ws);
-    if ((busy && busyRepos.has(busy)) || (job.local && localHeld())) {
+    if ((busy && busyRepos.has(busy)) || (job.local ? localHeld() : runHeld())) {
       i++;
       continue;
     }
@@ -2818,8 +2839,8 @@ function boardPayload() {
     acts: W().acts,
     // The requirements flow: each requirement with its pinned text and its job
     requirements: W().requirements.map(requirements.view),
-    // Cards waiting for a local-model run on this PC, and why (localgate.js)
-    waits: localWaits(),
+    // Cards waiting for a local-model run or for memory on this PC, and why (localgate.js)
+    waits: runWaits(),
     // For the flow's settings: the checks a workspace has until it makes its own list, and the presets to start from
     flow: { samples: sampleViews(config.uiLang || config.outputLang), presets: flowsettings.SAMPLE_PRESETS },
     workspace: { id: W().id, name: W().name },

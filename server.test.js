@@ -2333,6 +2333,57 @@ setTimeout(() => process.exit(1), 60000);
   }
 });
 
+test('HTTP memory: Claude runs wait while free memory is under the PC-wide setting, each card says why, and they go once it is lowered', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-mem-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, agent: 'claude', repos: { 'acme/api': {} } }));
+  const until = async (what, ok) => {
+    for (let i = 0; i < 200; i++) {
+      const v = await what();
+      if (ok(v)) return v;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.fail(`timed out waiting: ${JSON.stringify(await what())}`);
+  };
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  // PATH is empty, so a run that gets past the gate fails at once: it no longer waits
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = await signUp(port, data);
+    const call = (p, { method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, body: await r.json() }));
+    const newReq = async () => (await call('/api/requirements', { method: 'POST', body: { kind: 'paste', repo: 'acme/api', base: 'main', text: '# Export\nUsers export orders as CSV.' } })).body.id;
+    const waits = async () => (await call('/api/board')).body.waits;
+
+    // The setting is the PC's, defaults to 2 GB and is kept in range
+    assert.equal((await call('/api/board')).body.config.minFreeGB, 2);
+    await call('/api/config', { method: 'PUT', body: { minFreeGB: -3 } });
+    assert.equal((await call('/api/board')).body.config.minFreeGB, 0);
+    await call('/api/config', { method: 'PUT', body: { minFreeGB: 1024 } });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'app.json'), 'utf8')).minFreeGB, 1024);
+
+    // Not enough free memory: both runs wait, each card saying how much is free and needed
+    const a = await newReq();
+    const w = (await until(waits, (x) => x[`req:${a}`]?.kind === 'memory'))[`req:${a}`];
+    assert.equal(w.need, 1024);
+    assert.ok(w.free < 1024);
+    const b = await newReq();
+    const wb = (await until(waits, (x) => x[`req:${b}`]))[`req:${b}`];
+    assert.equal(wb.kind, 'memory');
+    assert.equal(wb.need, 1024);
+    // Lowering the need lets both go
+    await call('/api/config', { method: 'PUT', body: { minFreeGB: 0 } });
+    await until(waits, (x) => !x[`req:${a}`] && !x[`req:${b}`]);
+  } finally {
+    child.kill();
+  }
+});
+
 test('HTTP requirement checks: another workspace\'s list can be read to import from, never this one or an unknown one', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-views-'));
   const data = path.join(dir, 'data');

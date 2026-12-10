@@ -40,6 +40,8 @@ const DEFAULT_CONFIG = {
   reviewLimit: 100,
   mineLimit: 100,
   maxConcurrent: 10,
+  // PC-wide: the free memory in GB the PC must have before any other run starts (0: no check). See localgate.js
+  minFreeGB: 2,
   // PC-wide too: how many runs on a local model (Hermes Agent, OpenCode) run at once across all workspaces, and the
   // free memory in GB the PC must have before one starts (0: no check). See localgate.js
   localMax: 1,

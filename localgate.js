@@ -6,7 +6,8 @@
 // such runs, at most `limit` of them run at once (the PC-wide settings localMax), and none starts while the PC has
 // less free memory than the settings ask for (localMinFreeGB, 0: no check). Runs wait in the order they came; the
 // one at the head waiting for memory looks again every so often. Claude runs never pass here: they keep the general
-// limit of the run queue (maxConcurrent).
+// limit of the run queue (maxConcurrent), and pass a gate of their own made here too: one with no limit of its own
+// that only lets a run start while the PC has the free memory the settings ask for (minFreeGB).
 
 const os = require('node:os');
 const { execFile } = require('node:child_process');
@@ -44,8 +45,15 @@ const minFreeOf = (n) => Math.max(0, Number(n) || 0);
  * freeGB(): the free memory now (freeMemoryGB). onChange(): called when a run gives its place back, so a queue that
  * holds runs back for the gate can look again. later(fn, ms) / cancelLater(t): the timer, replaced in tests.
  */
-function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => {}, recheckMs = RECHECK_MS, later = setTimeout, cancelLater = clearTimeout }) {
+/**
+ * kind: what a run waits for when no memory is short ({ kind, limit }). startGB: the memory a run takes in its first
+ * settleMs (0: none). A run that just started hasn't taken it yet, so free memory read then still looks like before;
+ * each run started that recently counts as that much more needed, so a burst of starts can't all pass one reading.
+ */
+function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => {}, recheckMs = RECHECK_MS, later = setTimeout, cancelLater = clearTimeout, kind = 'local', startGB = 0, settleMs = 60 * 1000, now = Date.now }) {
   const waiting = [];
+  // When each run of the last settleMs started (only kept when startGB is set)
+  let started = [];
   let active = 0;
   let busy = false;
   let again = false;
@@ -53,7 +61,14 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
   // Why the head can't start: { kind: 'memory', free, need } while memory is short, else null
   let short = null;
 
-  const reason = () => short || { kind: 'local', limit: limitOf(limit()) };
+  const reason = () => short || { kind, limit: limitOf(limit()) };
+  // The memory not yet taken by runs that just started
+  const settling = () => {
+    if (!startGB) return 0;
+    const t = now();
+    started = started.filter((s) => t - s < settleMs);
+    return Math.round(started.length * startGB * 10) / 10;
+  };
 
   function release() {
     active--;
@@ -69,6 +84,7 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
       return;
     }
     busy = true;
+    let granted = false;
     try {
       do {
         again = false;
@@ -76,7 +92,8 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
           if (waiting[i].cancelled?.()) waiting.splice(i, 1)[0].resolve(null);
         }
         while (waiting.length && active < limitOf(limit())) {
-          const need = minFreeOf(minFreeGB());
+          const min = minFreeOf(minFreeGB());
+          const need = min > 0 ? Math.round((min + settling()) * 10) / 10 : 0;
           const free = need > 0 ? await freeGB() : Infinity;
           if (!waiting.length) break;
           if (free < need) {
@@ -91,6 +108,8 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
             continue;
           }
           active++;
+          granted = true;
+          if (startGB) started.push(now());
           let done = false;
           w.resolve(() => {
             if (done) return;
@@ -104,6 +123,8 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
       busy = false;
     }
     for (const w of waiting) w.onWait?.(reason());
+    // A queue that held runs back while this gate had runs waiting can go on
+    if (granted) onChange();
   }
 
   return {

@@ -55,7 +55,9 @@ test('local gate: runs past the limit wait in order across workspaces and start 
   first();
   const releaseB = await second;
   assert.deepEqual(order, ['b']);
-  assert.equal(s.changes, 1);
+  // The queue hears both the place given back and the runs that started
+  const heard = s.changes;
+  assert.equal(heard >= 2, true);
   releaseB();
   // Releasing twice gives back one place only
   releaseB();
@@ -123,4 +125,37 @@ test('local gate: a run cancelled while it waits gives up its turn and never sta
   assert.equal(await waited, null);
   await tick();
   assert.equal(next, true);
+});
+
+test('run gate: each run started in the last minute counts as more memory needed, so a burst cannot all start', async () => {
+  let t = 0;
+  const s = { free: 4.5, timers: [], changes: 0 };
+  const gate = createGate({
+    kind: 'run',
+    limit: () => Infinity,
+    minFreeGB: () => 2,
+    startGB: 1,
+    settleMs: 60_000,
+    now: () => t,
+    freeGB: async () => s.free,
+    onChange: () => { s.changes++; },
+    later: (fn) => { s.timers.push(fn); return fn; },
+    cancelLater: () => {},
+  });
+  const got = [];
+  for (let i = 0; i < 4; i++) gate.acquire({ who: { ws: 'w', key: `k${i}` } }).then((r) => got.push(r));
+  await tick();
+  // 4.5 free: the first needs 2, the second 3, the third 4 and the fourth 5
+  assert.equal(got.length, 3);
+  assert.equal(s.changes > 0, true, 'the queue hears that runs started');
+  assert.deepEqual(gate.reason(), { kind: 'memory', free: 4.5, need: 5 });
+  assert.equal(gate.full(), true);
+  // A minute later the started runs have taken their memory and no longer count
+  t = 61_000;
+  s.timers.splice(0).forEach((fn) => fn());
+  await tick();
+  assert.equal(got.length, 4);
+  assert.deepEqual(gate.reason(), { kind: 'run', limit: Infinity });
+  assert.equal(gate.full(), false);
+  gate.close();
 });
