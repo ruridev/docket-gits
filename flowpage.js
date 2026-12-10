@@ -20,8 +20,7 @@ const reqDrafts = {}; // Draft text being edited, by requirement id (kept across
 const reqAnswers = {}; // Answers being written, by requirement id: { [question id]: text }
 const reqSkips = {}; // Questions the user skips, by requirement id: Set of question ids
 
-// A failure as the server keeps it (flow.js failureOf): an error to translate, with the Docker link where the OS
-// sandbox is missing, or text
+// A failure as the server keeps it (flow.js failureOf): an error to translate, or text
 const reqErrHtml = (error) => (error && typeof error === 'object' ? errHtml(error) : esc(error || ''));
 
 // How long a check or a reading has run, from its start (at): " (3 min 12 s)", or '' for one saved without it. The

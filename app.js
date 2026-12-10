@@ -117,9 +117,8 @@ function toast(msg, ok = false) {
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-// An error as HTML. A step that needs the OS sandbox where there is none (runmode.js) links to running in Docker
-const DOCKER_DOC = 'https://github.com/ruridev/docket-gits/blob/main/docs/setup.md#windows';
-const errHtml = (err) => `${esc(errText(err))}${err?.code === 'sandboxNeeded' ? ` <a href="${DOCKER_DOC}" target="_blank" rel="noopener noreferrer">${tr('sandbox.docker')}</a>` : ''}`;
+// An error as HTML
+const errHtml = (err) => esc(errText(err));
 // URLs from Claude output also end up in href, so allow only https to avoid javascript: and the like
 const safeUrl = (u) => (/^https:\/\//i.test(u || '') ? u : '#');
 
@@ -1551,7 +1550,7 @@ async function openSettings() {
           <p class="muted">${tr('s.hosting.help')}</p>
           ${board.run?.sandbox ? '' : `<h4>${tr('s.noSandbox')}</h4>
           <div class="nosb-warn">
-            <p>${tr('s.noSandbox.help')} <a href="${DOCKER_DOC}" target="_blank" rel="noopener noreferrer">${tr('sandbox.docker')}</a></p>
+            <p>${tr('s.noSandbox.help')}</p>
             <ul>${['open', 'token', 'others', 'own', 'yours'].map((k) => `<li>${tr(`nosb.${k}`)}</li>`).join('')}</ul>
           </div>`}
           <h4>${tr('s.agent')}</h4>

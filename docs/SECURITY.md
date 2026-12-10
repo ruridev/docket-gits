@@ -83,7 +83,7 @@ The requirements flow turns a requirements document into a merged pull request w
 - **Several repositories**: each repository of a requirement is its own flow with its own branch, pull request, checks and gate, and the merge rule above holds for each one separately; "together" only waits longer before merging, it never merges a repository whose own checks and gate didn't pass on its head.
 - **Issues** (off by default): the server opens the plan's tickets as issues of the flow's own repository, and later comments the report on them and closes them, through `docket-act`'s issue rule: only that repository, and only the issues this flow opened. Runs have no issue actions. Their text comes from the AI's plan of the pinned requirement; turn this on only for repositories where that text may be public.
 - **Git only** (no hosting): there is no author to compare, so the only target a run can get is the flow's own branch, which the server made; the merge moves the base branch to exactly the checked head with a plain push, and only when that head already holds the base (nothing is forced or rewritten). A repository's remote in the settings must be a plain git address: options and remote helpers (`ext::`) are refused.
-- **Machine checks**: the repository's test command (**Settings → Claude settings**), run by the server in the OS sandbox with no network at all, writing only the worktree, the package cache and its own temp folder. Without a test command nothing is merged; without an OS sandbox (Windows outside Docker) the tests run [without it](#without-an-os-sandbox). Dependencies are installed by the setup command through the setup proxy (registries only), and runs reach registries only for the repositories you turned on.
+- **Machine checks**: the repository's test command (**Settings → Claude settings**), run by the server in the OS sandbox with no network at all, writing only the worktree, the package cache and its own temp folder. Without a test command nothing is merged; without an OS sandbox (Windows) the tests run [without it](#without-an-os-sandbox). Dependencies are installed by the setup command through the setup proxy (registries only), and runs reach registries only for the repositories you turned on.
 - **The gate for risky changes** (on by default, **Settings → Requirements flow**): a change to CI settings, dependency manifests and lock files, migrations, files named for sign-in, permissions, security or credentials, or the workspace's flagged paths, waits for you before it is merged; approving covers that head only. Turned off, whoever can edit a requirements document can get such changes merged once the tests pass.
 - Every step is an AI run like the others, in the same sandbox, with the same record (Claude Code's session file, or the OpenCode or Hermes run's jsonl) and log; docket-gits never deletes them. Removing a requirement from the list leaves its records.
 
@@ -97,10 +97,10 @@ Auto mode takes away the human check before posting and pushing, for the reposit
 
 ## Without an OS sandbox
 
-On macOS, and on Linux with a working `bubblewrap` (Docker on Windows included), everything above holds. Where there is no OS sandbox (Windows outside Docker, or Linux where `bubblewrap` can't start), every step runs the same, only without the sandbox: AI runs, the repository's commands, setup commands and the browser run on this PC as you. There is no mode to choose.
+On macOS, and on Linux with a working `bubblewrap`, everything above holds. Where there is no OS sandbox (Windows, or Linux where `bubblewrap` can't start), every step runs the same, only without the sandbox: AI runs, the repository's commands, setup commands and the browser run on this PC as you. There is no mode to choose.
 
 - A run can then read your credentials, write outside its worktree and reach any host. It can also read your GitHub token and use it directly, going around `docket-act` and your approval. Pull requests others opened can run commands on this PC.
-- Use docket-gits there only for your own requirements and repositories: what happens is your responsibility. To keep the sandbox on Windows, run docket-gits in Docker ([Windows](setup.md#windows)).
+- Use docket-gits there only for your own requirements and repositories: what happens is your responsibility.
 - The header marks such a PC with **No sandbox**, and **Settings → This workspace** says what that opens.
 - docket-gits' own rules don't change: writes to others' pull requests still wait in **Approvals**, and docket-gits never merges them. Only the sandbox that kept runs from going around those rules is gone.
 
@@ -131,7 +131,7 @@ What it installs and how is up to the pull request (the lockfile, `.npmrc`, inst
 - docket-gits ends TLS with a certificate authority of its own (made in `data/`, trusted only by the setup command through `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `PIP_CERT` and the like), for every host. Only reads (GET and HEAD, without a body) go through, so the command can upload nothing anywhere.
 - The command gets the env vars of runs (not the server's, and never the variables registry credentials are read from, even when you set them for runs), the npm settings of the `.npmrc` files the credentials name without their tokens, and a proxy address that works only while it runs.
 - On Linux the sandbox has a network of its own with nothing in it but its loopback; docket-gits carries only the proxy's port into it (over a Unix socket, `jail-bridge.js`).
-- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows outside Docker) the setup command runs as you, without the sandbox or the proxy, with your own tool config: registry credentials are not added then.
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows) the setup command runs as you, without the sandbox or the proxy, with your own tool config: registry credentials are not added then.
 
 ### Setup skills of your own
 
@@ -166,7 +166,7 @@ Count any other command (yarn, bundler, pip, ...) as running the pull request's 
 - They can't read what a run can't (credentials, docket-gits' data), write only their temp folder, can't open apps or send Apple events (macOS), and can't see or signal other processes.
 - They reach only loopback. Page traffic goes through a proxy that lets through only hosts resolving to loopback, loopback addresses included. On Linux that proxy's port is the only way out of the sandbox's own network, and docket-gits reaches the Playwright server through a Unix socket.
 - Chromium's own sandbox is off there; this outer sandbox is the fence.
-- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows outside Docker) there is no browser, and runs are told so.
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows) there is no browser, and runs are told so.
 
 ## OpenCode
 
@@ -192,7 +192,7 @@ Where it connects:
 
 A pull request's own OpenCode setup is not used. OpenCode reads a repository's `opencode.json`, `.opencode/` (agents, commands, tools, and plugins: JavaScript it runs) and its `.claude/skills` and `.agents/skills`. docket-gits turns these off with the switches each version knows (`OPENCODE_DISABLE_PROJECT_CONFIG`, `OPENCODE_CONFIG_PROJECT_DISABLE`, `OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, `OPENCODE_DISABLE_EXTERNAL_SKILLS`), but OpenCode 1.19.6 still imports the plugins in `.opencode/plugin(s)/` and those `opencode.json` names. So a run also can't read `.opencode`, `opencode.json` and `opencode.jsonc` from where it starts up to the top of the worktree, and none of their code starts. The cost: a run doesn't see those files when it reviews a change to them. Your own skills come from your OpenCode and Claude Code skill folders by their full path, read-only, with docket-gits' own (copied for the run as `docket-gits-<name>`).
 
-Without that sandbox (Windows outside Docker), OpenCode runs as you ([Without an OS sandbox](#without-an-os-sandbox)), with your OpenCode as it is, no proxy, and it also reads the repository's own OpenCode setup. What it hands back goes through the same checks as Claude's.
+Without that sandbox (Windows), OpenCode runs as you ([Without an OS sandbox](#without-an-os-sandbox)), with your OpenCode as it is, no proxy, and it also reads the repository's own OpenCode setup. What it hands back goes through the same checks as Claude's.
 
 ## Hermes Agent
 
@@ -202,23 +202,8 @@ A workspace can run its AI work with [Hermes Agent](https://github.com/NousResea
 - It can't read what a Claude run can't (credentials, docket-gits' data, other workspaces' folders) nor your own Hermes folder (`~/.hermes`, `HERMES_HOME`, `%LOCALAPPDATA%\hermes`, or the **Hermes home** set for the workspace). It writes only its home, plus the worktree and what a commit needs in the clone for runs that change code or run tests.
 - Its network is the model server's port on this PC, and nothing else: no GitHub (it reads the pull request from git), no registries, no other local ports. The model server address must be on this PC.
 - A skill set for the repository is looked up in your Hermes skills folder (`skills` in your Hermes home), not in Claude's, and only that skill is copied into the run's Hermes home, with docket-gits' own skills, where none can be changed. Nothing else in your Hermes home is read: not its `.env`, `auth.json`, settings or memory.
-- Without that sandbox (Windows outside Docker), Hermes runs as you ([Without an OS sandbox](#without-an-os-sandbox)).
+- Without that sandbox (Windows), Hermes runs as you ([Without an OS sandbox](#without-an-os-sandbox)).
 - What it hands back goes through the same checks as Claude's: nothing is posted or pushed until you check it, and auto mode keeps its limits.
-
-## Docker
-
-On Windows docket-gits runs in a Linux container ([Windows](setup.md#windows)), because that is where the sandboxes above work. The container itself is not the fence: bubblewrap inside it is, the same as on Linux.
-
-- **What the container is allowed beyond Docker's defaults** (`compose.yaml`): one thing, so that bubblewrap can make the namespaces of its sandboxes inside the container.
-  - `seccomp=unconfined`: Docker's default seccomp profile refuses the system calls that make user namespaces to a process without `CAP_SYS_ADMIN`, and bubblewrap stops with "No permissions to create new namespace".
-  - Docker on a Linux host with AppArmor (Ubuntu, for one) also needs `apparmor=unconfined` (a commented line in `compose.yaml`): Docker's default AppArmor profile refuses the mounts bubblewrap makes. Where Docker reports no AppArmor, as on Windows, it isn't needed.
-  - No capabilities are added, the container is not privileged, `/proc` keeps Docker's masked paths, and the server runs as the user `node`, not root.
-- What this gives up: the seccomp profile also stands between a process in the container and the kernel of Docker's Linux VM. Inside the container, everything the AI or a pull request runs is inside bubblewrap; the server, `gh`, `git` and the agents' own processes run outside it, as they do on Linux.
-- **Sign-ins come from environment variables**, never from the image or your Windows profile: `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) for Claude Code and `GH_TOKEN` for the server's GitHub login. Keep them in `.env`, which git ignores. `GH_TOKEN` never reaches a run. Claude Code needs its token, so the `claude` process of a run gets it, like `ANTHROPIC_API_KEY` elsewhere; the run's Bash commands inherit it, and a hostile run could put it in what it hands back or writes through `docket-act` (which you approve). Its network reaches only what is listed above, so it can't send it elsewhere.
-- **The port** is published on the host's `127.0.0.1` only. Inside the container the server listens on all addresses (`DOCKET_HOST=0.0.0.0`), so other containers on the same Docker network can reach it, still only with your session; runs can't, since their sandboxes have a network of their own.
-- **Your files**: only `~/.claude/projects` (records of Claude runs), the record folders of OpenCode and Hermes runs, and the working directory are writable from the container. `~/.claude/skills`, `~/.claude/plugins`, the `skills` of your Hermes home, and your OpenCode config and data folders (with its `auth.json`, see [OpenCode](#opencode)) are read-only. Your Claude Code sign-in and `settings.json`, gh's login and the rest of your Hermes home (`.env`, `auth.json`) are not mounted. The data folder is a Docker volume (0700 inside), not a Windows folder.
-- **Model servers on your PC** (`DOCKET_RELAY`): for each port listed, the server relays the container's `127.0.0.1:<port>` to the same port on the host, unchanged. Runs reach it only if the port is the one set as the model server, as on Linux.
-- The images install a fixed release of Hermes Agent and the latest OpenCode and Claude Code at build time (`OPENCODE_VERSION` and `CLAUDE_CODE_VERSION` pin them); their own updaters are off. Rebuild to update.
 
 ## The server and your data
 

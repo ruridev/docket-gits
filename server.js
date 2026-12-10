@@ -43,11 +43,9 @@ const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs'
 const { createLiveRuns } = require('./liveruns');
 const { onlyBaseFailures } = require('./testfail');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
-const { startRelays } = require('./relay');
-const { checkMounts } = require('./mounts');
 
 const PORT = Number(process.env.PORT || 4649);
-// 127.0.0.1 unless set: the Docker image sets 0.0.0.0, and compose publishes the port on the host's 127.0.0.1 only
+// 127.0.0.1 unless set (DOCKET_HOST): another address is an explicit opt-in
 const HOST = process.env.DOCKET_HOST || '127.0.0.1';
 const DATA_DIR = path.resolve(process.env.DOCKET_DATA || path.join(__dirname, 'data'));
 // Everything else under DATA_DIR belongs to a workspace (see workspaces.js): the one being served is W()
@@ -3540,10 +3538,6 @@ function main() {
     // If it threw after sending, calling writeHead again would crash the server with an unhandled rejection
     .createServer((req, res) => handle(req, res).catch((e) => (res.headersSent ? res.end() : e.status ? send(res, e.status, { error: e.message }) : (console.error(e), send(res, 500, { error: 'Internal error' })))))
     .listen(PORT, HOST, () => {
-      // Docker only (DOCKET_RELAY): model servers on the host, reached at this container's 127.0.0.1
-      startRelays();
-      // Docker only (DOCKET_WRITABLE_MOUNTS): host folders the container must write, said when it can't
-      checkMounts();
       // Make the setup code before announcing the server, so it exists once the address is printed
       const code = !auth.hasAccount() && auth.setupCode();
       console.log(`docket-gits: http://127.0.0.1:${PORT}`);

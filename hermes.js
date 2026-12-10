@@ -3,7 +3,7 @@
 // Hermes Agent: the other AI a workspace can choose instead of Claude Code, and the only way docket-gits uses a
 // local model. Hermes calls the model server on this PC; docket-gits only reads which models that server has loaded
 // (/v1/models) and never loads or unloads one. A pull request is text someone else wrote, so every Hermes run is
-// fenced as a whole with jail.js; where there is no OS sandbox (Windows outside Docker) it runs the same, only without
+// fenced as a whole with jail.js; where there is no OS sandbox (Windows) it runs the same, only without
 // the sandbox (runmode.js: fence false):
 //   - a fresh HOME and Hermes home per run (0700, no .env: no keys, and no gateway left from another run; Hermes'
 //     gateway starts inside the sandbox and ends with it), removed afterwards. So the run's record is kept apart:
@@ -225,7 +225,7 @@ function copySkill(from, to) {
  * How many Hermes and OpenCode runs go at once on the PC, and when, is the server's (localgate.js).
  */
 function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
-  if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run. On Windows, run docket-gits in Docker.' });
+  if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
   if (!hermes.model) return Promise.resolve({ ok: false, error: 'Choose the model Hermes uses in Settings → This workspace.' });

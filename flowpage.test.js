@@ -24,7 +24,7 @@ function page(boardData) {
   vm.createContext(ctx);
   for (const f of ['i18n.js', 'flowsteps.js', 'flowpage.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
   // app.js' errHtml: the translated error, and a link where the OS sandbox is missing
-  vm.runInContext("globalThis.errHtml = (e) => esc(errText(e)) + (e?.code === 'sandboxNeeded' ? ' <a data-docker>Docker</a>' : '')", ctx);
+  vm.runInContext("globalThis.errHtml = (e) => esc(errText(e))", ctx);
   return { ctx, el, run: (code) => vm.runInContext(code, ctx) };
 }
 
@@ -131,11 +131,10 @@ test('a card that waits for the user: what to decide comes first, with the butto
   const x = open('x');
   assert.match(x, /&lt;b&gt;boom/);
   assert.match(x, /data-req-restart="x"/);
-  // A step that needs the OS sandbox says why, in words, with the way to Docker, in the job and in the check
+  // A step that needs the OS sandbox says why, in words, in the job and in the check
   for (const id of ['n', 'c']) {
     const n = open(id);
     assert.match(n, /needs the OS sandbox/);
-    assert.match(n, /data-docker/);
     assert.doesNotMatch(n, /sandboxNeeded|\[object Object\]/);
   }
   // A finished card opens on its report; the plan tab lists the tickets
