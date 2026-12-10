@@ -15,6 +15,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test",
-    "check:sandbox": "node sandbox-check.js"
+    "check:sandbox": "node sandbox-check.js",
+    "install-opencode-skills": "node scripts/install-opencode-skills.js"
   }
 }

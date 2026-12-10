@@ -4,12 +4,12 @@
 // Installs docket-gits' skills into the user's OpenCode skills folder as docket-gits-<name>: the same copies an
 // OpenCode run gets (skills.js copyForHermes), with the links between the skills pointing at the installed copies.
 // Earlier copies go first, so running it again after an update leaves no skill that was renamed or removed.
-// `node install-opencode-skills.js uninstall` removes them. docket-gits' runs don't need this: each gets its own copy.
+// `npm run install-opencode-skills -- uninstall` removes them. docket-gits' runs don't need this: each gets its own copy.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { PLUGIN, copyForHermes } = require('./skills');
-const { configDir } = require('./opencode-user');
+const { PLUGIN, copyForHermes } = require('../skills');
+const { configDir } = require('../opencode-user');
 
 const dest = path.join(configDir(), 'skills');
 fs.mkdirSync(dest, { recursive: true });
