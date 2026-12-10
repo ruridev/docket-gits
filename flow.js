@@ -88,8 +88,10 @@ const MERGE_MODES = ['together', 'each'];
 // no_sandbox: only in jobs an earlier version held when the tests needed a sandbox there was none of
 // unrelated: only tests that fail on the base branch too failed, and the repository's settings ask the user;
 // unrelated_wait: the same, waiting for the requirement that fixes them (job.waitFor) to be merged
+// base_unknown: tests failed, and whether they fail on the base branch too can't be told (job.baseUnknown: { why: 'run'
+//   (its tests didn't run, error) | 'names' (the failing tests' names can't be read) })
 // repeat: the same failure came back after a round that checked the premise of the fixes before it (job.stuck: which)
-const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait', 'repeat'];
+const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait', 'repeat', 'base_unknown'];
 // What the flow does with its pull request when only tests that fail on the base branch too failed (the repository's
 // setting unrelatedFailures): wait for the fix, merge it as it is, or ask
 const UNRELATED = ['wait', 'merge', 'ask'];
@@ -514,6 +516,9 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           if (t.missing) return hold('no_tests');
           round().tests = { pass: t.pass === true, command: t.command, output: String(t.output || '').slice(-4000), sha: t.sha, passing: passingTests(t.output) };
           const left = round().findings || [];
+          // The user took failures that couldn't be told apart as the change's own (base_unknown): for this test run only
+          const own = job.ownFailures === true;
+          if (own) set({ ownFailures: false });
           // Each done condition checked by test: its named tests among the passing ones, read from the whole output
           let unmet = [];
           if (job.done?.length) {
@@ -528,9 +533,14 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           }
           // Failures the base branch has too are not this change's: they are reported and fixed apart (a pull request
           // comment, an issue and a requirement of their own), and this change isn't sent back to fix them
-          const known = t.pass === true ? null : await deps.baseFailures(req, t);
+          const base = t.pass === true ? null : await deps.baseFailures(req, t);
+          const known = Array.isArray(base) ? base : null;
           // The change's own failing tests by name, read from the whole output (the base's own failures are not its)
           round().tests.failing = t.pass === true || known ? [] : failingTests(t.output);
+          // Whether the failures are the change's own can't be told (the base branch's tests didn't run, or the names of
+          // the failing tests can't be read): the user decides, rather than the change being sent to fix what may not be
+          // its. Approved, they are taken as the change's own this once
+          if (base?.unknown && !own) return hold('base_unknown', { baseUnknown: { why: base.unknown, error: base.error || null }, checks: { pass: false, sha: t.sha } });
           if (known) {
             const same = job.unrelated && job.unrelated.names.join('\n') === known.join('\n');
             const report = same ? job.unrelated : { names: known, command: t.command, ...(await deps.reportUnrelated(req, job, known, t)) };
@@ -661,6 +671,8 @@ function decideHeld(job, action) {
     if (job.hold === 'human') return { ...job, state: 'queued', after: null };
     // Only tests that fail on the base branch too failed: the user lets this head be merged as it is
     if (['unrelated', 'unrelated_wait'].includes(job.hold)) return { ...job, state: 'queued', allowUnrelated: true };
+    // It couldn't be told whether the failures are the change's own: the user says they are, and they go back to code
+    if (job.hold === 'base_unknown') return { ...job, state: 'queued', ownFailures: true };
     nope();
   }
   if (action === 'resume') {

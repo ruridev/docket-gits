@@ -208,6 +208,31 @@ test('runFlow: with unrelatedFailures ask, the user decides; failures of the cha
   assert.ok(!w.log.some((l) => l[0] === 'unrelated'));
 });
 
+test('runFlow: when it can\'t be told whether failing tests fail on the base branch too, the user decides; the change isn\'t sent to fix them', async () => {
+  const req = pinnedReq();
+  const w = world(req, { tests: [false, false, false, true], baseFails: { unknown: 'run', error: 'git worktree add failed' }, unrelated: 'merge' });
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'held');
+  assert.equal(job.hold, 'base_unknown');
+  assert.deepEqual(job.baseUnknown, { why: 'run', error: 'git worktree add failed' });
+  assert.equal(job.step, 'test');
+  assert.equal(w.log.filter((l) => l[0] === 'code').length, 1);
+  assert.ok(!w.log.some((l) => l[0] === 'unrelated'));
+  // Tested again: still not told, so still held, with no code round
+  Object.assign(req.job, decideHeld(req.job, 'resume'));
+  job = await runFlow(req, w.deps);
+  assert.equal(job.hold, 'base_unknown');
+  assert.equal(w.log.filter((l) => l[0] === 'code').length, 1);
+  // The user takes them as the change's own: they go back to code once, then the hold comes back if it happens again
+  Object.assign(req.job, decideHeld(req.job, 'approve'));
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.ownFailures, false);
+  const codes = w.prompts.filter((p) => p[0] === 'code');
+  assert.equal(codes.length, 2);
+  assert.match(codes[1][1], /The tests failed \(`npm test`\)/);
+});
+
 test('runFlow: failing tests and findings that ask for a change go back to code with what to fix', async () => {
   const req = pinnedReq();
   const w = world(req, { tests: [false, true, true], findings: [[], [{ severity: 'must', title: 'No test for empty name', body: 'x', fix: 'add one' }], [{ severity: 'nit', title: 'style' }]] });

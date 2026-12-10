@@ -112,6 +112,7 @@ test('a card that waits for the user: what to decide comes first, with the butto
     req('h', { pinned, job: job({ step: 'code', state: 'held', hold: 'human', after: 'plan', plan: 'Add /export', tickets: [{ title: 'Route', body: 'Add it' }] }) }),
     req('g', { pinned, job: job({ step: 'gate', state: 'held', hold: 'gate', gate: { sha: 'c'.repeat(40), risky: ['package.json'], approved: false, off: false } }) }),
     req('x', { pinned, job: job({ step: 'code', state: 'failed', error: '<b>boom</b>' }) }),
+    req('u', { pinned, job: job({ step: 'test', state: 'held', hold: 'base_unknown', baseUnknown: { why: 'run', error: 'bad <ref>' } }) }),
     req('n', { pinned, job: job({ step: 'plan', state: 'failed', error: { code: 'sandboxNeeded' } }) }),
     req('c', { check: { status: 'failed', error: { code: 'sandboxNeeded' }, questions: [], passed: [] } }),
     req('d', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'b'.repeat(40) }, report: { title: 'Exported', body: 'All good' } }) }),
@@ -128,6 +129,12 @@ test('a card that waits for the user: what to decide comes first, with the butto
   assert.match(h, /data-req-held="approve"[^>]*>Go on</);
   assert.match(open('g'), /<code>package\.json<\/code>/);
   assert.match(open('g'), /data-req-held="approve"[^>]*>Approve/);
+  // Failures that can't be told apart from the base branch's: why, test again first, or take them as the change's own
+  const u = open('u');
+  assert.match(u, /couldn't be checked/);
+  assert.match(u, /The tests of the base branch \(main\) could not run: bad &lt;ref&gt;/);
+  assert.ok(u.indexOf('data-req-held="resume"') < u.indexOf('data-req-held="approve"'));
+  assert.match(u, /data-req-held="approve"[^>]*>Treat them as this change's and fix them/);
   const x = open('x');
   assert.match(x, /&lt;b&gt;boom/);
   assert.match(x, /data-req-restart="x"/);

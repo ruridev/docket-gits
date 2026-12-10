@@ -41,7 +41,7 @@ const localgate = require('./localgate');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { createLiveRuns } = require('./liveruns');
-const { onlyBaseFailures } = require('./testfail');
+const { againstBase } = require('./testfail');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 
 const PORT = Number(process.env.PORT || 4649);
@@ -2476,14 +2476,23 @@ function flowDeps(whole, index = 0) {
       const t = await runTests(ws.cwd, command, { extra: runEnv(config.runEnv), ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
       return { pass: t.ok, command, output: t.output, sha: ws.headSha };
     },
-    // Whether every test that failed (t) fails on the base branch too, as origin has it now: their names, else null
+    // Whether every test that failed (t) fails on the base branch too, as origin has it now: their names; null when
+    // one doesn't (or the base passes); { unknown } when that can't be told. A run that failed is tried again next time
     baseFailures: async (r, t) => {
-      const clone = await ensureClone(r.repo, { workdir });
-      const sha = (await git(['-C', clone, 'rev-parse', '--verify', `refs/remotes/origin/${r.base}^{commit}`])).trim();
-      const key = `${W().id}:${r.repo}@${sha}:${t.command}`;
-      if (!baseTests.has(key)) baseTests.set(key, await testsAt(r, clone, sha, t.command).catch((e) => (console.error(`base tests of ${r.repo}: ${e.message}`), null)));
-      const base = baseTests.get(key);
-      return base && !base.pass ? onlyBaseFailures(t.output, base.output) : null;
+      let base;
+      try {
+        const clone = await ensureClone(r.repo, { workdir });
+        const sha = (await git(['-C', clone, 'rev-parse', '--verify', `refs/remotes/origin/${r.base}^{commit}`])).trim();
+        const key = `${W().id}:${r.repo}@${sha}:${t.command}`;
+        if (!baseTests.has(key)) baseTests.set(key, await testsAt(r, clone, sha, t.command));
+        base = baseTests.get(key);
+      } catch (e) {
+        console.error(`base tests of ${r.repo}: ${e.message}`);
+        return { unknown: 'run', error: String(e.message || e).split('\n')[0].slice(0, 300) };
+      }
+      if (base.pass) return null;
+      const vs = againstBase(t.output, base.output);
+      return vs.names || (vs.unread ? { unknown: 'names' } : null);
     },
     // Such failures, reported apart: a comment on the flow's pull request, an issue, and a requirement that fixes them
     reportUnrelated: (r, job, names, t) => reportUnrelated(r, job, names, t),

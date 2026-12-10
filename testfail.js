@@ -78,13 +78,14 @@ function passingTests(output) {
 // Whether a test by this name passed: a passing line gives it, alone or after the names of the groups it is in
 const passedIn = (passing, name) => passing.some((p) => p.includes(name));
 
-// Whether every test that failed at head failed at base too: those names, or null when that isn't certain
-function onlyBaseFailures(headOutput, baseOutput) {
+// The tests that failed at head against those that failed at base: { names } when every one failed at base too,
+// { own: true } when one didn't, { unread: true } when the names can't be read from one of the outputs
+function againstBase(headOutput, baseOutput) {
   const head = failingTests(headOutput);
   const base = failingTests(baseOutput);
-  if (!head || !base) return null;
+  if (!head || !base) return { unread: true };
   const before = new Set(base);
-  return head.every((n) => before.has(n)) ? head : null;
+  return head.every((n) => before.has(n)) ? { names: head } : { own: true };
 }
 
-module.exports = { failingTests, passingTests, passedIn, onlyBaseFailures };
+module.exports = { failingTests, passingTests, passedIn, againstBase };

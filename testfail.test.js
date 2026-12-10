@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { failingTests, onlyBaseFailures } = require('./testfail');
+const { failingTests, againstBase } = require('./testfail');
 
 const nodeSpec = (names, extra = '') => [
   '✔ adds (0.4ms)',
@@ -32,13 +32,13 @@ test('failingTests: nothing is known when no name can be read or the output coun
   assert.equal(failingTests(nodeSpec(['a', 'b']).replace('ℹ fail 2', 'ℹ fail 7')), null);
 });
 
-test('onlyBaseFailures: the change\'s failures all fail on the base too, or not; unknown is not', () => {
+test('againstBase: the change\'s failures all fail on the base too, or one doesn\'t, or the names can\'t be read', () => {
   const base = nodeSpec(['a', 'b']);
-  assert.deepEqual(onlyBaseFailures(nodeSpec(['a']), base), ['a']);
-  assert.deepEqual(onlyBaseFailures(nodeSpec(['a', 'b']), base), ['a', 'b']);
-  assert.equal(onlyBaseFailures(nodeSpec(['a', 'c']), base), null);
-  assert.equal(onlyBaseFailures('Error: Cannot find module x', base), null);
-  assert.equal(onlyBaseFailures(nodeSpec(['a']), 'it crashed'), null);
+  assert.deepEqual(againstBase(nodeSpec(['a']), base), { names: ['a'] });
+  assert.deepEqual(againstBase(nodeSpec(['a', 'b']), base), { names: ['a', 'b'] });
+  assert.deepEqual(againstBase(nodeSpec(['a', 'c']), base), { own: true });
+  assert.deepEqual(againstBase('Error: Cannot find module x', base), { unread: true });
+  assert.deepEqual(againstBase(nodeSpec(['a']), 'it crashed'), { unread: true });
 });
 
 test('passingTests: reads the names of the passed tests; skipped and to-do ones are not passed', () => {

@@ -226,7 +226,7 @@ function premiseHtml(p) {
 // What the user decides on a card that waits for them, above everything else
 function reqDecision(r) {
   const many = Boolean(r.more?.length);
-  return reqParts(r).map(({ repo, job: j, index }) => {
+  return reqParts(r).map(({ repo, base, job: j, index }) => {
     if (!j) return '';
     const where = many ? `<b>${esc(repo)}</b>: ` : '';
     if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: reqErrHtml(j.error) })}</p><div class="pending-actions"><button class="primary" data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
@@ -240,6 +240,13 @@ function reqDecision(r) {
       <p class="muted">${u.issue?.url ? `<a href="${esc(u.issue.url)}" target="_blank" rel="noopener">#${esc(u.issue.number)}</a> ` : ''}${fix ? `<button data-req-open="${esc(fix.id)}">${esc(fix.title)}</button>` : ''}</p>
       <div class="pending-actions"><button class="primary" data-req-held="approve" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.mergeAsIs')}</button>
       <button data-req-held="resume" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.testAgain')}</button></div></div>`;
+    }
+    // Tests failed and whether they are the change's own couldn't be told: why, then fix them as its own or test again
+    if (j.hold === 'base_unknown') {
+      const why = j.baseUnknown?.why === 'run' ? tr('rf.baseUnknown.run', { base: esc(base || ''), error: esc(j.baseUnknown.error || '') }) : tr('rf.baseUnknown.names');
+      return `<div class="req-decide"><p>${where}${tr('req.hold.base_unknown')}</p><p class="muted">${why}</p>
+      <div class="pending-actions"><button class="primary" data-req-held="resume" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.testAgain')}</button>
+      <button data-req-held="approve" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.ownFailures')}</button></div></div>`;
     }
     const approve = ['gate', 'risky_push', 'human'].includes(j.hold);
     const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : j.hold === 'human' ? 'rf.goOn' : 'req.resume';
