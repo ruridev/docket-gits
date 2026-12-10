@@ -82,6 +82,8 @@ What the container sees of your PC:
 | `%USERPROFILE%\.claude\skills`, `plugins` | `~/.claude/skills`, `plugins` | read-only. Your sign-in and `settings.json` are not mounted |
 | `%USERPROFILE%\.config\opencode` | `~/.config/opencode` | read-only. Your OpenCode config, skills, agents and commands. `DOCKET_GITS_OPENCODE_CONFIG` picks another folder |
 | `%USERPROFILE%\.local\share\opencode` | `~/.local/share/opencode` | read-only. Its `auth.json` (your OpenCode sign-ins) is what runs use; your sessions in it are hidden from runs. `DOCKET_GITS_OPENCODE_DATA` picks another folder |
+Already ran docket-gits on Windows itself? The container starts empty: its data is in a Docker volume, not in the clone's `data/`. To bring a workspace over, open it on Windows and press **Export to file** in **Settings**, then make a workspace in the container and press **Import from file** there. The repositories, boards, skills and the other shared settings come across. What belongs to the PC does not, so set it again in the container: the working directory (`/work`), the GitHub login, the AI, the run mode and the requirements flow's settings. Requirements, review results and logs stay in Windows' `data/`.
+
 | `%USERPROFILE%\.local\share\opencode\runs\docket-gits` | the same under `~` | OpenCode's records of runs (writable) |
 | `skills` in your Hermes home (`DOCKET_GITS_HERMES_HOME`, else `~/.hermes`) | `~/.hermes/skills` | read-only. Nothing else of your Hermes home (no `.env`, no keys) |
 | `runs/docket-gits` in your Hermes home | `~/.hermes/runs/docket-gits` | Hermes' records of runs |
