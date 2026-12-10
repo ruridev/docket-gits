@@ -1341,8 +1341,37 @@ async function openSettings() {
           <p class="muted">${tr('s.setup.help')}</p>
           <table class="repos">
             <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th><th title="${esc(tr('s.test.help'))}">${tr('s.test')}</th><th title="${esc(tr('s.remote.help'))}">${tr('s.remote')}</th></tr></thead>
-            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td><td><input data-repo="${esc(r)}" data-field="remote" spellcheck="false" placeholder="https://github.com/${esc(r)}.git" value="${esc(cfg.repos[r].remote || '')}"></td></tr>`).join('')}</tbody>
-          </table>`;
+            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" data-setup-cmd value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td><td><input data-repo="${esc(r)}" data-field="remote" spellcheck="false" placeholder="https://github.com/${esc(r)}.git" value="${esc(cfg.repos[r].remote || '')}"></td></tr>`).join('')}</tbody>
+          </table>
+          ${registryHtml()}`;
+  };
+  // The workspace's registry credentials (registries.js on the server), next to the setup commands that sign in with
+  // them. Shown once a repository has a setup command or one is listed: the server reads them, never the page
+  const needsRegistries = () => Object.values(cfg.repos).some((m) => m?.setup?.trim()) || (cfg.registryAuth || []).length > 0 || (cfg.registryNotice || []).length > 0;
+  const registryHtml = () => {
+    const list = cfg.registryAuth || [];
+    const row = (e, i) => {
+      const file = typeof e.file === 'string';
+      return `<tr>
+              <td><input data-reg="url" data-reg-i="${i}" spellcheck="false" placeholder="https://npm.pkg.github.com/" value="${esc(e.url || '')}" aria-label="${esc(tr('s.reg.url'))}"></td>
+              <td><select data-reg="from" data-reg-i="${i}" aria-label="${esc(tr('s.reg.from'))}"><option value="env" ${file ? '' : 'selected'}>${tr('s.reg.env')}</option><option value="file" ${file ? 'selected' : ''}>${tr('s.reg.file')}</option></select></td>
+              <td><input data-reg="where" data-reg-i="${i}" spellcheck="false" placeholder="${file ? '/home/me/.npmrc' : 'NPM_TOKEN'}" value="${esc(file ? e.file : e.env || '')}" aria-label="${esc(tr('s.reg.where'))}"></td>
+              <td><select data-reg="scheme" data-reg-i="${i}" aria-label="${esc(tr('s.reg.scheme'))}">${['bearer', 'basic'].map((v) => `<option ${(e.scheme || 'bearer') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+              <td><input data-reg="id" data-reg-i="${i}" spellcheck="false" placeholder="${esc(tr('s.reg.id'))}" value="${esc(e.id || '')}" style="width:9em" aria-label="${esc(tr('s.reg.id'))}"></td>
+              <td><button data-reg-del="${i}">${tr('s.reg.del')}</button></td></tr>`;
+    };
+    const notice = (cfg.registryNotice || []).length ? `<div class="pending-body"><p>${tr('s.reg.moved')}</p>
+            <ul>${cfg.registryNotice.map((n) => `<li><code>${esc(n.url)}</code> ← <code>${esc(n.file)}</code></li>`).join('')}</ul>
+            <button data-reg-notice>${tr('s.reg.movedOk')}</button></div>` : '';
+    return `<div data-reg-box ${needsRegistries() ? '' : 'hidden'}>
+          <h4>${tr('s.reg')}</h4>
+          ${notice}
+          <p class="muted">${tr('s.reg.help')}</p>
+          ${list.length ? `<table class="repos">
+            <thead><tr><th>${tr('s.reg.url')}</th><th>${tr('s.reg.from')}</th><th>${tr('s.reg.where')}</th><th>${tr('s.reg.scheme')}</th><th>${tr('s.reg.id')}</th><th></th></tr></thead>
+            <tbody>${list.map(row).join('')}</tbody>
+          </table>` : ''}
+          <button data-reg-add>${tr('s.reg.add')}</button></div>`;
   };
   // The skill of each step (the server's slots), by flow: the plugin's step skills and the user's own that declare the
   // step's input and output; the cell next to it says which function and module skills the picked one uses
@@ -1417,7 +1446,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'npmrc'],
+    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
@@ -1425,7 +1454,7 @@ async function openSettings() {
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
     'agent-prompts': ['steps', 'stepsLegacy'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
-    'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks'],
+    'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'registryAuth'],
     refresh: ['refreshSeconds', 'pollMinutes', 'pollStartHour', 'pollEndHour'],
     lang: ['outputLang', 'authorLangs', 'agreeIcon', 'disagreeIcon', 'noteIcon'],
   };
@@ -1557,9 +1586,6 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.commitTrailers')}</label><textarea data-cfg="commitTrailers" rows="2" spellcheck="false" placeholder="Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;">${esc(cfg.commitTrailers || '')}</textarea></div>
           <div class="form-row"><label>${tr('s.splitBranch')}</label><input data-cfg="splitBranch" spellcheck="false" placeholder="{head}-{name}" value="${esc(cfg.splitBranch || '')}"></div>
           <p class="muted">${tr('s.splitBranch.help')}</p>
-          <h4>${tr('s.npmrc')}</h4>
-          <p class="muted">${tr('s.npmrc.help')}</p>
-          <div class="form-row"><label>npmrc</label><input data-cfg="npmrc" spellcheck="false" placeholder="~/.npmrc" value="${esc(cfg.npmrc || '')}"></div>
           ${resetBtn('workspace')}
         </div>
         <div class="settings-pane" data-pane-body="agent-run">
@@ -1739,6 +1765,20 @@ async function openSettings() {
       lanes[Number(t.value)].states.push(t.dataset.state);
       lanesChanged = true;
     }
+    if (t.dataset.reg) {
+      const list = (cfg.registryAuth = cfg.registryAuth || []);
+      const e = list[Number(t.dataset.regI)];
+      if (!e) return;
+      if (t.dataset.reg === 'from') {
+        const where = e.env ?? e.file ?? '';
+        delete e.env;
+        delete e.file;
+        e[t.value] = where;
+        dlg.querySelector(`[data-reg="where"][data-reg-i="${t.dataset.regI}"]`).placeholder = t.value === 'file' ? '/home/me/.npmrc' : 'NPM_TOKEN';
+      } else if (t.dataset.reg === 'where') e[typeof e.file === 'string' ? 'file' : 'env'] = t.value.trim();
+      else e[t.dataset.reg] = t.value.trim();
+    }
+    if (t.matches('[data-setup-cmd]')) dlg.querySelector('[data-reg-box]').hidden = !needsRegistries();
     if (t.dataset.cfg === 'repos') {
       const names = t.value.split('\n').map((s) => s.trim()).filter((s) => /^[\w.-]+\/[\w.-]+$/.test(s));
       Object.assign(known, cfg.repos);
@@ -1804,7 +1844,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'npmrc', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'localMax', 'localMinFreeGB'];
+        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'localMax', 'localMinFreeGB'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;
@@ -1881,6 +1921,13 @@ async function openSettings() {
       } catch (err) {
         return toast(err.message);
       }
+    }
+    if (t.matches('[data-reg-add], [data-reg-del], [data-reg-notice]')) {
+      if (t.matches('[data-reg-add]')) cfg.registryAuth = [...(cfg.registryAuth || []), { url: '', env: '', scheme: 'bearer' }];
+      if (t.matches('[data-reg-del]')) cfg.registryAuth = (cfg.registryAuth || []).filter((_, i) => i !== Number(t.dataset.regDel));
+      if (t.matches('[data-reg-notice]')) cfg.registryNotice = [];
+      dlg.querySelector('[data-agent-tools]').innerHTML = agentToolSettings();
+      return;
     }
     // The user saw what moved: the notice goes once the settings are saved
     if (t.matches('[data-sk-notice]')) {
