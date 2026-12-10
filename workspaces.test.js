@@ -74,10 +74,15 @@ test('create / rename: a new workspace may start with the settings of another, t
   assert.match(fresh.id, /^w[0-9a-f]{6}$/);
   assert.equal(fresh.name, 'Personal');
   // A new workspace shows review requests only from its own repositories, so nothing of another login's board leaks in
-  assert.deepEqual(read(path.join(workspaces.dataOf(dir, fresh.id), 'config.json')), { reviewReposOnly: true });
+  assert.deepEqual(read(path.join(workspaces.dataOf(dir, fresh.id), 'config.json')), { registryAuth: [], setupMoved: true, reviewReposOnly: true });
+  // ... but never its registry credentials
+  const source = path.join(workspaces.dataOf(dir, 'default'), 'config.json');
+  const withCreds = { ...read(source), registryAuth: [{ url: 'https://npm.example.com/', env: 'NPM_TOKEN', scheme: 'bearer' }] };
+  fs.writeFileSync(source, JSON.stringify(withCreds));
   const copy = workspaces.create(dir, { name: 'Work', copyFrom: 'default' });
   const copied = path.join(workspaces.dataOf(dir, copy.id), 'config.json');
-  assert.deepEqual(read(copied), { ...read(path.join(workspaces.dataOf(dir, 'default'), 'config.json')), reviewReposOnly: true });
+  const { registryAuth: _r, ...rest } = withCreds;
+  assert.deepEqual(read(copied), { ...rest, registryAuth: [], setupMoved: true, reviewReposOnly: true });
   // The board, logs and results are not copied
   assert.deepEqual(fs.readdirSync(workspaces.dataOf(dir, copy.id)), ['config.json']);
   workspaces.rename(dir, copy.id, 'Company');
@@ -87,7 +92,7 @@ test('create / rename: a new workspace may start with the settings of another, t
   assert.throws(() => workspaces.rename(dir, 'nope', 'A'), /not found/);
   // An unknown workspace to copy from gives an empty one
   const none = workspaces.create(dir, { name: 'Empty', copyFrom: '../default' });
-  assert.deepEqual(read(path.join(workspaces.dataOf(dir, none.id), 'config.json')), { reviewReposOnly: true });
+  assert.deepEqual(read(path.join(workspaces.dataOf(dir, none.id), 'config.json')), { registryAuth: [], setupMoved: true, reviewReposOnly: true });
 });
 
 test('homeOf / otherHomes: the default workspace keeps the old folder; a run never reads the others\' clones and worktrees', () => {
@@ -148,9 +153,9 @@ test('tokenSource: a workspace names an environment variable holding its token; 
   }
 });
 
-test('deniedPaths: runs can\'t read the other workspaces\' folders or any npmrc a workspace names', () => {
+test('deniedPaths: runs can\'t read the other workspaces\' folders or any file a workspace reads registry credentials from', () => {
   const { deniedPaths } = require('./workspace');
-  const w = { otherHomes: ['/home/u/.docket-gits/workspaces/wabc123'], npmrcs: ['/home/u/work.npmrc'] };
+  const w = { otherHomes: ['/home/u/.docket-gits/workspaces/wabc123'], registryFiles: ['/home/u/work.npmrc'] };
   const denied = inWorkspace(w, () => deniedPaths('/data'));
   for (const p of ['/data', '/home/u/.docket-gits/workspaces/wabc123', '/home/u/work.npmrc', '~/.npmrc', '~/.config/gh']) assert.ok(denied.includes(p), p);
 });

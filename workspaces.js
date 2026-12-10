@@ -79,7 +79,8 @@ function cleanName(name) {
 
 // copyFrom: the id of a workspace whose settings the new one starts with (its board, runs and data are not copied).
 // A new workspace shows review requests only from its own repositories, so it shows nothing of another on the same login.
-// It starts in safe mode whatever the other's run mode (runmode.js): easy mode is turned on only by its own confirmation
+// It starts in safe mode whatever the other's run mode (runmode.js): easy mode is turned on only by its own confirmation,
+// and with no registry credentials, whatever the other's
 function create(dataDir, { name, copyFrom } = {}) {
   const clean = cleanName(name);
   if (!clean) throw new Error('invalid name');
@@ -89,7 +90,8 @@ function create(dataDir, { name, copyFrom } = {}) {
   const dir = dataOf(dataDir, id);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const config = copyFrom && items.some((w) => w.id === copyFrom) ? readJson(path.join(dataOf(dataDir, copyFrom), 'config.json'), null) : null;
-  writeJson(path.join(dir, 'config.json'), { ...omit(config || {}, [...APP_KEYS, 'runMode']), reviewReposOnly: true });
+  // Registry credentials stay the workspace's own: a new one starts with none (and has no earlier settings to move)
+  writeJson(path.join(dir, 'config.json'), { ...omit(config || {}, [...APP_KEYS, 'runMode', 'registryAuth', 'registryNotice']), registryAuth: [], setupMoved: true, reviewReposOnly: true });
   const item = { id, name: clean };
   writeJson(registryFile(dataDir), { list: [...items, item] });
   return item;
