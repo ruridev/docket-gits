@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { stepOf } = require('./runmode');
+const { stepOf, claudeSandboxHere } = require('./runmode');
 const { DEFAULT_CONFIG } = require('./defaults');
 const { claudeArgs, sanitizeConfig, actSettingsOf } = require('./server');
 const { runSetup } = require('./workspace');
@@ -23,6 +23,18 @@ test('runs: inside the OS sandbox where there is one, and without it where there
     assert.deepEqual(stepOf(cfg, { sandbox: false }), { fence: false });
   }
   assert.equal('runMode' in DEFAULT_CONFIG, false);
+});
+
+test('runs: Claude runs go without a fence where Claude Code\'s sandbox can\'t run (Linux without socat), instead of stopping', () => {
+  assert.equal(claudeSandboxHere({ platform: 'linux', sandbox: true, has: (n) => n !== 'socat' }), false);
+  assert.equal(claudeSandboxHere({ platform: 'linux', sandbox: true, has: () => true }), true);
+  assert.equal(claudeSandboxHere({ platform: 'darwin', sandbox: true, has: () => false }), true);
+  assert.equal(claudeSandboxHere({ platform: 'linux', sandbox: false, has: () => true }), false);
+  // A Claude run follows Claude's sandbox; every other step follows the OS sandbox
+  assert.deepEqual(stepOf({}, { agent: 'claude', sandbox: true, claude: false }), { fence: false });
+  assert.deepEqual(stepOf({}, { agent: 'claude', sandbox: true, claude: true }), { fence: true });
+  assert.deepEqual(stepOf({}, { agent: 'hermes', sandbox: true, claude: false }), { fence: true });
+  assert.deepEqual(stepOf({}, { sandbox: true, claude: false }), { fence: true });
 });
 
 test('runs: without the sandbox only the fence is off; the tool rules and limits are the same', () => {
@@ -104,7 +116,7 @@ test('GET /api/board: says whether runs are sandboxed here; a run mode sent with
     const headers = { 'X-Docket': (await signup.json()).token, Cookie: signup.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
     const board = () => fetch(`http://localhost:${port}/api/board`, { headers }).then((r) => r.json());
     let b = await board();
-    assert.equal(b.run.sandbox, require('./jail').available());
+    assert.equal(b.run.sandbox, require('./runmode').allFencedHere());
     assert.equal((await fetch(`http://localhost:${port}/api/config`, { method: 'PUT', headers, body: JSON.stringify({ runMode: 'easy', model: 'opus' }) })).status, 200);
     b = await board();
     assert.equal('runMode' in b.config, false);

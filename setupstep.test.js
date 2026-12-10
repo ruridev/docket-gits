@@ -96,3 +96,43 @@ test('setup step: the command\'s environment has no registry credential the work
   assert.equal(env.NODE_EXTRA_CA_CERTS, '/ca.pem');
   assert.equal(env.NO_PROXY, '');
 });
+
+test('setup step without an OS sandbox: the command still goes through the setup proxy, so registry sign-in works the same', async (t) => {
+  const { runSetup } = require('./workspace');
+  const cfg = { repos: { 'alice/lib': { setup: 'npm ci' } } };
+  const h = harness();
+  const out = await runSetupStep({ cfg, repo: 'alice/lib', ws: { cwd: '/wt' }, available: false, unfenced: true, sandboxOf: h.sandboxOf, run: (cwd, command, o) => (h.calls.runs.push({ ...o, command }), { ok: true, output: 'ok' }) });
+  assert.deepEqual(out, { ok: true, output: 'ok' });
+  assert.equal(h.calls.runs[0].unfenced, true);
+  assert.equal(h.calls.runs[0].sandbox.proxy, 'http://docket:secret@127.0.0.1:4100');
+  assert.deepEqual([h.calls.leases, h.calls.released], [1, 1]);
+  // runSetup then runs it as the user, with the proxy's settings in its env and the registry credentials' variables gone
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-setup-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const sandbox = { proxy: 'http://docket:secret@127.0.0.1:4100', certFile: path.join(home, 'ca.pem'), userconfig: path.join(home, 'npmrc'), hide: ['ZZ_REG_TOKEN'] };
+  const res = await runSetup(home, 'node -e "console.log([process.env.HTTPS_PROXY, process.env.NODE_EXTRA_CA_CERTS === process.env.SSL_CERT_FILE, process.env.ZZ_REG_TOKEN || \'none\'].join(\' \'))"',
+    { env: { ...process.env, ZZ_REG_TOKEN: 'x' }, extra: { ZZ_REG_TOKEN: 'x' }, sandbox, unfenced: true, home });
+  assert.equal(res.ok, true, res.output);
+  assert.equal(res.output.trim(), 'http://docket:secret@127.0.0.1:4100 true none');
+});
+
+test('setupEnvOf: npm runs scripts with the shell of this OS', () => {
+  const sandbox = { proxy: 'http://p', certFile: '/ca.pem', userconfig: '/npmrc', hide: [] };
+  const win = setupEnvOf({ env: { PATH: 'C:\\bin', ComSpec: 'C:\\Windows\\system32\\cmd.exe' }, home: 'C:\\h', tmp: 'C:\\t', sandbox, platform: 'win32' });
+  assert.deepEqual([win.npm_config_script_shell, win.npm_config_shell, win.npm_config_git, win.TEMP], ['C:\\Windows\\system32\\cmd.exe', 'C:\\Windows\\system32\\cmd.exe', 'git', 'C:\\t']);
+  const posix = setupEnvOf({ env: { PATH: '/usr/bin' }, home: '/h', tmp: '/t', sandbox, platform: 'linux' });
+  assert.deepEqual([posix.npm_config_script_shell, posix.npm_config_shell, posix.TEMP], ['/bin/sh', '/bin/sh', undefined]);
+});
+
+test('commandNote: an AI setup skill is told the shell its command runs in and where, as it is on this PC', () => {
+  const { commandNote } = require('./setupstep');
+  const win = commandNote({ fence: false, platform: 'win32' });
+  assert.match(win.answer, /cmd\.exe/);
+  assert.doesNotMatch(win.answer, /\bsh\b/);
+  assert.match(win.where, /without a sandbox/);
+  assert.doesNotMatch(win.where, /in its setup sandbox/);
+  const mac = commandNote({ fence: true, platform: 'darwin' });
+  assert.match(mac.answer, /\(sh, run in the worktree\)/);
+  assert.match(mac.where, /in its setup sandbox/);
+  assert.match(commandNote({ fence: false, platform: 'linux' }).answer, /\(sh, run in the worktree\)/);
+});

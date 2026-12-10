@@ -405,6 +405,23 @@ test('workspaceNote: what the sandbox lets commands reach is what the settings g
   assert.match(workspaceNote(ws, pr, { fence: false }), /without a sandbox/);
 });
 
+test('runTests: in the sandbox the tests reach local ports only when the settings let runs use them', async (t) => {
+  const jail = require('./jail');
+  const { runTests } = require('./workspace');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-tests-'));
+  const { wrap, localPorts } = jail;
+  const seen = [];
+  jail.wrap = (cmd, args, opts) => (seen.push(opts.ports), [process.execPath, ['-e', 'process.exit(0)']]);
+  jail.localPorts = () => [5432];
+  t.after(() => {
+    Object.assign(jail, { wrap, localPorts });
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  assert.equal((await runTests(home, 'npm test', { sandbox: { denyRead: [] }, localhost: true, home })).ok, true);
+  assert.equal((await runTests(home, 'npm test', { sandbox: { denyRead: [] }, home })).ok, true);
+  assert.deepEqual(seen, [[5432], []]);
+});
+
 test('agentKeyFiles: OpenCode\'s auth.json and the keys of every Hermes home, the one the settings name included', () => {
   const { agentKeyFiles, deniedPaths } = require('./workspace');
   const { inWorkspace } = require('./context');
