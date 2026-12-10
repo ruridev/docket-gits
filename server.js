@@ -42,6 +42,7 @@ const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 const { startRelays } = require('./relay');
+const { checkMounts } = require('./mounts');
 
 const PORT = Number(process.env.PORT || 4649);
 // 127.0.0.1 unless set: the Docker image sets 0.0.0.0, and compose publishes the port on the host's 127.0.0.1 only
@@ -3404,6 +3405,8 @@ function main() {
     .listen(PORT, HOST, () => {
       // Docker only (DOCKET_RELAY): model servers on the host, reached at this container's 127.0.0.1
       startRelays();
+      // Docker only (DOCKET_WRITABLE_MOUNTS): host folders the container must write, said when it can't
+      checkMounts();
       // Make the setup code before announcing the server, so it exists once the address is printed
       const code = !auth.hasAccount() && auth.setupCode();
       console.log(`docket-gits: http://127.0.0.1:${PORT}`);

@@ -33,6 +33,8 @@ services:
       PORT: ${DOCKET_GITS_PORT:-4649}
       DOCKET_RELAY: ${DOCKET_RELAY:-}
       DOCKET_RELAY_HOST: ${DOCKET_RELAY_HOST:-host.docker.internal}
+      # The host folders below the server writes; it says when it can't (Docker made one as root: docs/setup.md)
+      DOCKET_WRITABLE_MOUNTS: /work,/home/node/.claude/projects,/home/node/.local/share/opencode/runs/docket-gits,/home/node/.hermes/runs/docket-gits
       # Passed only when set on the host; never written into the image
       CLAUDE_CODE_OAUTH_TOKEN:
       GH_TOKEN:
