@@ -14,11 +14,12 @@ Input (tickets): $ARGUMENTS
 
 It holds the tickets in order, the requirement, the plan, the repository's rules, its commit rules (a pattern every commit subject must match, when it has one), and what to fix first.
 
-1. When the input has something to fix first (failed tests, findings, a conflict with the base), fix each item first: follow `${CLAUDE_SKILL_DIR}/../fix-finding/SKILL.md`, one commit per item.
-2. Then carry out the tickets that are not done yet: follow `${CLAUDE_SKILL_DIR}/../implement/SKILL.md`.
-3. Every commit subject keeps the commit rules in the input: pass them to the skills above. When the input says commits were sent back to be reworded, reword exactly those (they are not pushed yet) and change nothing else.
-4. Don't push, merge or post: docket-gits pushes the commits and checks them.
+1. When the input says the same failure came back, do what it asks before anything else: write down the premise every earlier fix assumed, and check it with an observation you run before you change the code. Then fix from what the check showed, and don't make the same fix again.
+2. When the input has something to fix first (failed tests, findings, a conflict with the base), fix each item first: follow `${CLAUDE_SKILL_DIR}/../fix-finding/SKILL.md`, one commit per item.
+3. Then carry out the tickets that are not done yet: follow `${CLAUDE_SKILL_DIR}/../implement/SKILL.md`.
+4. Every commit subject keeps the commit rules in the input: pass them to the skills above. When the input says commits were sent back to be reworded, reword exactly those (they are not pushed yet) and change nothing else.
+5. Don't push, merge or post: docket-gits pushes the commits and checks them.
 
 ## Output (code)
 
-End the answer with the `<docket-code>` block the implement skill writes, with the commits of both parts.
+End the answer with the `<docket-code>` block the implement skill writes, with the commits of both parts. When you checked a premise (step 1), add `"premise": { "assumed": "...", "check": "...", "result": "...", "held": true or false }` to its JSON.

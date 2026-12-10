@@ -279,6 +279,75 @@ test('runFlow: stops for the user at the round limit; resuming gives it more rou
   assert.equal(job.round, 4);
 });
 
+// The same test failing by name in every failed round; the code step gives premise when asked to check one
+function sameFailure(w, premise = null) {
+  const test0 = w.deps.test;
+  w.deps.test = async (...a) => {
+    const t = await test0(...a);
+    return t.pass ? t : { ...t, output: 'TAP version 13\nnot ok 1 - greets on /hello\n# fail 1' };
+  };
+  const run0 = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => {
+    const res = await run0(role, prompt, opts);
+    if (role === 'code' && premise && prompt.includes('## The same failure came back')) res.answer.premise = premise;
+    return res;
+  };
+  return w;
+}
+const codePrompts = (w) => w.prompts.filter(([role]) => role === 'code').map(([, p]) => p);
+
+test('runFlow: the same test failing three rounds in a row has the next round check the premise first; the report says what it showed', async () => {
+  const req = pinnedReq();
+  const premise = { assumed: 'The route is registered before the server starts', check: 'printed the routes at start', result: 'it is registered after', held: false };
+  const w = sameFailure(world(req, { tests: [false, false, false, true] }), premise);
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.round, 4);
+  const asked = codePrompts(w).map((p) => p.includes('## The same failure came back'));
+  assert.deepEqual(asked, [false, false, false, true]);
+  // The prompt names what failed, by name, and what the earlier rounds did
+  assert.match(codePrompts(w)[3], /the test `greets on \/hello`/);
+  assert.match(codePrompts(w)[3], /round 2: done/);
+  assert.deepEqual(job.rounds[0].tests.failing, ['greets on /hello']);
+  assert.deepEqual(job.rounds[3].premise, { signatures: ['test:greets on /hello'], rounds: [1, 2, 3], ...premise, missing: false });
+  assert.equal(job.rounds.filter((r) => r.premise).length, 1);
+  const report = w.prompts.find(([role]) => role === 'report')[1];
+  assert.match(report, /round 4: The same failure came back \(the test `greets on \/hello`\).*it assumed "The route is registered before the server starts".*the premise was wrong/);
+});
+
+test('runFlow: still failing the same way after the premise check, it waits for the user; resuming counts again from there', async () => {
+  const req = pinnedReq();
+  // A code step that doesn't say which premise it checked: recorded as missing, and the flow goes on
+  const w = sameFailure(world(req, { tests: [false] }));
+  let job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'held');
+  assert.equal(job.hold, 'repeat');
+  assert.equal(job.round, 4);
+  assert.deepEqual(job.stuck, ['test:greets on /hello']);
+  assert.equal(job.rounds[3].premise.missing, true);
+  assert.equal(job.step, 'code');
+  assert.equal(w.log.some((l) => l[0] === 'merge'), false);
+  assert.throws(() => decideHeld(job, 'approve'), /not waiting/);
+  req.job = decideHeld(job, 'resume');
+  assert.equal(req.job.roundBase, 4);
+  assert.equal(req.job.stuck, null);
+  job = await runFlow(req, w.deps);
+  // Three more rounds of fixes, then a premise check again, before it waits once more
+  assert.equal(job.hold, 'repeat');
+  assert.equal(job.round, 8);
+  assert.deepEqual(job.rounds.filter((r) => r.premise).map((r) => r.round), [4, 8]);
+});
+
+test('runFlow: failures the base branch has too are not the change\'s own, and don\'t count as coming back', async () => {
+  const req = pinnedReq();
+  const w = sameFailure(world(req, { tests: [false, false, false, true], findings: [[{ severity: 'must', title: 'a', body: 'b' }], [{ severity: 'must', title: 'a', body: 'b' }], [{ severity: 'must', title: 'a', body: 'b' }]], baseFails: ['greets on /hello'], unrelated: 'merge' }));
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(job.rounds[0].tests.failing, []);
+  // The findings had no file: nothing to compare, so no round checked a premise
+  assert.equal(job.rounds.some((r) => r.premise), false);
+});
+
 test("mergeOpen: only this flow's own pull request, its checked head, after the gate; never anyone else's", () => {
   const req = pinnedReq();
   req.job = { ...req.job, step: 'merge', pr: { number: 12 }, checks: { pass: true, sha: SHA('c') }, gate: { sha: SHA('c'), risky: [], approved: false, off: false } };

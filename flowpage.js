@@ -187,6 +187,19 @@ function reqIntakeBody(r) {
   };
 }
 
+// A failure that came back round after round (repeats.js signature: test:, tests: or file:)
+function failureHtml(sig) {
+  const [kind, ...rest] = String(sig).split(':');
+  const what = `<code>${esc(rest.join(':'))}</code>`;
+  return kind === 'test' ? what : tr(kind === 'tests' ? 'rf.sig.tests' : 'rf.sig.file', { what });
+}
+// A round that checked the premise of the fixes before it: what came back, and what the check showed
+function premiseHtml(p) {
+  const head = `${tr('rf.premise')}: ${p.signatures.map(failureHtml).join(', ')}`;
+  const body = p.missing ? tr('rf.premiseMissing') : `${esc(p.assumed)} → ${esc(p.check)}: ${esc(p.result)} <span class="chip ${p.held ? 'ok' : 'off'}">${tr(p.held ? 'rf.premiseHeld' : 'rf.premiseWrong')}</span>`;
+  return `<div class="muted">${head}</div><div>${body}</div>`;
+}
+
 // What the user decides on a card that waits for them, above everything else
 function reqDecision(r) {
   const many = Boolean(r.more?.length);
@@ -207,7 +220,8 @@ function reqDecision(r) {
     }
     const approve = ['gate', 'risky_push', 'human'].includes(j.hold);
     const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : j.hold === 'human' ? 'rf.goOn' : 'req.resume';
-    return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}
+    const stuck = j.hold === 'repeat' && j.stuck?.length ? `<ul>${j.stuck.map((s) => `<li>${failureHtml(s)}</li>`).join('')}</ul>` : '';
+    return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}${stuck}
       <div class="pending-actions"><button class="primary" data-req-held="${approve ? 'approve' : 'resume'}" data-req="${esc(r.id)}" data-req-part="${index}">${tr(label)}</button>
       <button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
   }).join('');
@@ -236,7 +250,7 @@ function reqTabBody(r, tab, part) {
       <h4>${tr('rf.tickets', { n: j.tickets.length })}</h4><ol>${j.tickets.map((t) => `<li><b>${esc(t.title)}</b><div class="muted req-text">${esc(t.body)}</div></li>`).join('')}</ol>
       ${j.open?.length ? `<h4>${tr('rf.open')}</h4><ul>${j.open.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}${issues}`;
   }
-  const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${esc(rd.code || '—')}</td>
+  const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${rd.premise ? premiseHtml(rd.premise) : ''}${esc(rd.code || '—')}</td>
     <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>` : '—'}</td>
     <td>${rd.findings ? rd.findings.length : '—'}</td></tr>`).join('');
   // The run going on now (live) and those that ended open in the log dialog, read again while it runs

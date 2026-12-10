@@ -51,10 +51,15 @@
 //     ready: waiting for the requirement's other parts (merge mode together), at the step it stopped before,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
 //     issues: [{ number, url, title, closed }] the tickets' issues, issueError: why writing them failed,
-//     rounds: [{ round, code, findings: [{ severity, title, path, line }], tests: { pass, command, output, sha } }],
+//     rounds: [{ round, code, findings: [{ severity, title, path, line }], tests: { pass, command, output, sha,
+//       failing: [names] | null (the change's own failing tests; null: not readable by name) },
+//       premise: null | { signatures, rounds, assumed, check, result, held, missing } the round checked the premise of
+//       the fixes before it (repeats.js) }],
 //     feedback: what the next code round fixes first, checks: null | { pass, sha },
+//     repeat: null | { signatures, rounds } the same failure came back: the next code round checks the premise first,
+//     stuck: null | [signatures] what still failed after that check (hold 'repeat'),
 //     gate: null | { sha, risky: [files], approved, off, before: 'push' | 'merge' }, allowRisky: the user let risky
-//     files be pushed, roundBase: the round the user resumed a job at the limit from,
+//     files be pushed, roundBase: the round the user resumed a job at the limit or a repeat from (both count again from there),
 //     refreshes: how often the update step found the head behind (the base merged in, or tested again),
 //     keepCommits: the next code round keeps the commits not pushed yet (sent back to be reworded),
 //     hold: null | one of HOLDS, after: the step a 'human' hold waits after, merged: null | { url, sha },
@@ -64,6 +69,8 @@
 
 const commitrules = require('./commitrules');
 const flowsteps = require('./flowsteps');
+const repeats = require('./repeats');
+const { failingTests } = require('./testfail');
 
 // docket-gits' own steps in order; a job runs the list it was started with (job.steps, flowsteps.js)
 const STEPS = [...flowsteps.BUILTIN, 'done'];
@@ -72,7 +79,8 @@ const MERGE_MODES = ['together', 'each'];
 // no_sandbox: only in jobs an earlier version held when the tests needed a sandbox there was none of
 // unrelated: only tests that fail on the base branch too failed, and the repository's settings ask the user;
 // unrelated_wait: the same, waiting for the requirement that fixes them (job.waitFor) to be merged
-const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait'];
+// repeat: the same failure came back after a round that checked the premise of the fixes before it (job.stuck: which)
+const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait', 'repeat'];
 // What the flow does with its pull request when only tests that fail on the base branch too failed (the repository's
 // setting unrelatedFailures): wait for the fix, merge it as it is, or ask
 const UNRELATED = ['wait', 'merge', 'ask'];
@@ -175,6 +183,34 @@ ${escapeXml(req.pinned.text)}
 const ticketsText = (job) => job.tickets.map((t, i) => `${i + 1}. ${t.title}\n${t.body}`).join('\n\n');
 // The repository's rules (its preset, flowsettings.js presetBlock), when it has one
 const rulesBlock = (rules) => (rules ? `\n\n${rules.trim()}` : '');
+// A failure that came back (repeats.js signature), in words
+const failureText = (sig) => {
+  const [kind, ...rest] = sig.split(':');
+  const what = rest.join(':');
+  if (kind === 'test') return `the test \`${what}\``;
+  if (kind === 'tests') return `the test command \`${what}\` (its failing tests can't be read by name)`;
+  return `findings that ask for a change on \`${what}\``;
+};
+// The code round that checks the premise of the fixes before it: what came back, what those rounds did, and how to check
+const premiseBlock = (job) => {
+  const p = job.rounds[job.rounds.length - 1]?.premise;
+  if (!p) return '';
+  const done = job.rounds.filter((r) => p.rounds.includes(r.round));
+  return `
+## The same failure came back
+These failed in each of rounds ${p.rounds.join(', ')}, after a fix for them in each round but the first:
+${p.signatures.map((s) => `- ${failureText(s)}`).join('\n')}
+
+What the code did in those rounds:
+${done.map((r) => `- round ${r.round}: ${r.code || '(no summary)'}`).join('\n')}
+
+Another fix of the same kind will most likely fail the same way. Before you change the code for them:
+1. Write down, in one sentence, what every fix above assumed (the premise).
+2. Find an observation that would come out differently if the premise were false, and make it: run it before you change the code.
+3. If the premise holds, fix from what the observation showed; if it doesn't, start from what it showed instead. Don't make the same fix again.
+Give the premise in your answer's \`premise\`: { "assumed": the sentence, "check": what you ran, "result": what it showed, "held": true or false }.
+`;
+};
 
 const prompts = {
   // Before the start gate: the draft (not pinned yet) against the workspace's content checks
@@ -210,7 +246,7 @@ ${job.plan}
 
 ## The tickets, in order
 ${ticketsText(job)}
-${job.feedback ? `\n## Fix this first (found in round ${job.round - 1})\n${job.feedback}\n` : ''}
+${premiseBlock(job)}${job.feedback ? `\n## Fix this first (found in round ${job.round - 1})\n${job.feedback}\n` : ''}
 ## How this run works
 - The current directory is the flow's own branch of ${req.repo}. Commit there; docket-gits pushes the commits, runs the tests and merges.`,
   loop: (head, req, rules = '', rounds = LOOP_ROUNDS, commit = null) => `${head} ${rounds}
@@ -239,7 +275,7 @@ ${job.tickets.length ? ticketsText(job) : 'none'}
 ## What happened
 - Requirement: ${req.title} (${req.repo}, into ${req.base})
 - Pull request: ${job.pr?.url || 'none'}
-- Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.code || ''} Review loop: ${r.findings ? `reviewed the change, ${r.findings.length} findings that ask for a change left` : 'did not answer'}. Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)${r.tests.output ? `, the last lines they printed:\n    ${r.tests.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'}`).join('\n  ')}
+- Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.premise ? `The same failure came back (${r.premise.signatures.map(failureText).join(', ')}), so this round checked the premise of the fixes before it first: ${r.premise.missing ? 'the code step did not say which.' : `it assumed "${r.premise.assumed}", checked ${r.premise.check}, which showed ${r.premise.result} (the premise ${r.premise.held ? 'held' : 'was wrong'}).`} ` : ''}${r.code || ''} Review loop: ${r.findings ? `reviewed the change, ${r.findings.length} findings that ask for a change left` : 'did not answer'}. Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)${r.tests.output ? `, the last lines they printed:\n    ${r.tests.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'}`).join('\n  ')}
 - Gate for risky changes: ${job.gate?.off ? 'off' : job.gate?.risky.length ? `${job.gate.risky.join(', ')} (approved by the user)` : 'nothing risky'}
 - Shown: ${job.evidence?.items?.length ? job.evidence.items.map((e) => `${e.title} (${e.how}): ${e.result.replace(/\s+/g, ' ').slice(0, 300)}`).join('; ') : 'nothing (the show step is off or showed nothing)'}
 - Merged: ${job.merged ? `${job.merged.sha} ${job.merged.url || ''}` : 'no'}
@@ -365,7 +401,9 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           if (entry.id === firstCode || !job.rounds.length) {
             const counted = job.round - (job.roundBase || 0);
             if (counted >= s.stop) return hold('limit');
-            set({ round: job.round + 1, warn: job.warn || counted + 1 > s.warn, checks: null, gate: null, rounds: [...job.rounds, { round: job.round + 1, code: null, findings: null, tests: null }] });
+            // The same failure came back: this round checks the premise of the fixes before it first
+            const premise = job.repeat ? { ...job.repeat } : null;
+            set({ round: job.round + 1, warn: job.warn || counted + 1 > s.warn, checks: null, gate: null, repeat: null, rounds: [...job.rounds, { round: job.round + 1, code: null, findings: null, tests: null, ...(premise && { premise }) }] });
           }
           // Commits sent back to be reworded are still in the worktree, not pushed
           const ws = await deps.ownWorktree(req, job.branch, job.pr, { keep: job.keepCommits === true });
@@ -373,6 +411,13 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const res = await run('code', prompts.code(head(), req, job, s.rules, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           round().code = [round().code, String(res.answer.summary || '')].filter(Boolean).join('\n');
+          // The premise it checked; an answer without one doesn't stop the flow, the record only says so
+          const p = round().premise;
+          if (p && !p.assumed) {
+            const given = res.answer.premise;
+            const a = given && typeof given === 'object' && ['assumed', 'check', 'result'].every((k) => typeof given[k] === 'string' && given[k].trim()) ? given : null;
+            round().premise = { ...p, ...(a ? { assumed: String(a.assumed), check: String(a.check), result: String(a.result).slice(0, 2000), held: a.held === true } : {}), missing: !a };
+          }
           if (next(entry.id, after(entry.id))) return job;
           break;
         }
@@ -423,6 +468,8 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           // Failures the base branch has too are not this change's: they are reported and fixed apart (a pull request
           // comment, an issue and a requirement of their own), and this change isn't sent back to fix them
           const known = t.pass === true ? null : await deps.baseFailures(req, t);
+          // The change's own failing tests by name, read from the whole output (the base's own failures are not its)
+          round().tests.failing = t.pass === true || known ? [] : failingTests(t.output);
           if (known) {
             const same = job.unrelated && job.unrelated.names.join('\n') === known.join('\n');
             const report = same ? job.unrelated : { names: known, command: t.command, ...(await deps.reportUnrelated(req, job, known, t)) };
@@ -441,7 +488,12 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             ...(t.pass === true ? [] : known ? [`These tests fail on the base branch ${req.base} too, before this change: leave them, they are fixed apart.\n${known.map((n) => `- ${n}`).join('\n')}`] : [`The tests failed (\`${t.command}\`):\n${String(t.output || '').slice(-3000)}`]),
             ...left.map((f, i) => `${i + 1}. [${f.severity}] ${f.path ? `${f.path}${f.line ? `:${f.line}` : ''} ` : ''}${f.title}\n${f.body}\nFix: ${f.fix || ''}`),
           ].join('\n\n');
-          set({ checks: { pass: false, sha: t.sha }, feedback, step: firstCode });
+          const back = { checks: { pass: false, sha: t.sha }, feedback, step: firstCode };
+          // A round that checked the premise and still fails the same way: another round of the same won't help
+          const stuck = repeats.premiseFailed(job.rounds, job.roundBase || 0);
+          if (stuck) return hold('repeat', { ...back, repeat: null, stuck });
+          // The same failure in each of the last rounds: the next one checks the premise of those fixes first
+          set({ ...back, repeat: repeats.repeated(job.rounds, job.roundBase || 0) });
           break;
         }
         case 'update': {
@@ -550,8 +602,9 @@ function decideHeld(job, action) {
   }
   if (action === 'resume') {
     if (['gate', 'risky_push', 'human'].includes(job.hold)) nope();
-    // Past the round limit the user gives it more rounds by resuming: the limit counts again from here
-    return { ...job, state: 'queued', ...(job.hold === 'limit' && { roundBase: job.round }) };
+    // Past the round limit, or after a premise check that didn't help, the user gives it more rounds by resuming: the
+    // limit and the repeats count again from here
+    return { ...job, state: 'queued', ...(['limit', 'repeat'].includes(job.hold) && { roundBase: job.round }), ...(job.hold === 'repeat' && { stuck: null }) };
   }
   return nope();
 }

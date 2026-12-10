@@ -149,6 +149,32 @@ test('a card that waits for the user: what to decide comes first, with the butto
   assert.match(open('h', 'plan'), /<b>Route<\/b>/);
 });
 
+test('a card held because the same failure came back: what still fails, Resume, and each premise check in its round', () => {
+  const tests = { pass: false, command: 'npm test', output: '', sha: 'a'.repeat(40) };
+  const sigs = ['test:greets <b>', 'file:src/a.js'];
+  const rounds = [1, 2, 3].map((n) => ({ round: n, code: `fix ${n}`, findings: [], tests }));
+  rounds.push({ round: 4, code: 'fix 4', findings: [], tests, premise: { signatures: sigs, rounds: [1, 2, 3], assumed: 'Routes <load> first', check: 'printed them', result: 'they load last', held: false, missing: false } });
+  rounds.push({ round: 5, code: 'fix 5', findings: [], tests, premise: { signatures: ['tests:npm test'], rounds: [2, 3, 4], missing: true } });
+  const list = [req('r', { pinned, job: job({ step: 'code', state: 'held', hold: 'repeat', round: 5, rounds, stuck: sigs }) })];
+  const p = page({ requirements: list, config: { repos: {} } });
+  p.run("reqOpen = { id: 'r', tab: null, shown: '' }; renderReqDialog()");
+  const h = p.el('req-dlg').innerHTML;
+  const decide = h.slice(h.indexOf('req-decide'), h.indexOf('req-tabs'));
+  assert.match(decide, /The same failure kept coming back/);
+  assert.match(decide, /<li><code>greets &lt;b&gt;<\/code><\/li><li>findings on <code>src\/a\.js<\/code><\/li>/);
+  assert.match(decide, /data-req-held="resume"[^>]*>Resume</);
+  p.run("reqOpen = { id: 'r', tab: 'progress', shown: '' }; renderReqDialog()");
+  const g = p.el('req-dlg').innerHTML;
+  assert.match(g, /The same failure came back: checked the premise: <code>greets &lt;b&gt;<\/code>, findings on <code>src\/a\.js<\/code>/);
+  assert.match(g, /Routes &lt;load&gt; first → printed them: they load last <span class="chip off">the premise was wrong<\/span>/);
+  assert.match(g, /the test command <code>npm test<\/code> \(its failing tests can't be read by name\)/);
+  assert.match(g, /The code step didn't say which premise it checked\./);
+  // Only the rounds that checked a premise say so
+  const table = g.slice(g.indexOf('req-rounds'));
+  assert.equal(table.match(/checked the premise/g).length, 2);
+  assert.match(table, /<td class="req-text">fix 1<\/td>/);
+});
+
 test('flow settings pane: samples until edited, waits per step, the step × repository table and presets', () => {
   const samples = [{ id: 'done', name: 'Done when', how: 'section', check: 'Done when', when: '', required: true }];
   const p = page({ requirements: [], config: { repos: { 'alice/shop': { preset: 'node' } } }, flow: { samples, presets: [{ id: 'node', name: 'Node.js', lint: 'ESLint', structure: '', rules: '' }] } });

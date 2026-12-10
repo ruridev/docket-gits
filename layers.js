@@ -86,6 +86,8 @@ const OUTPUTS = {
     if (!isText(a.summary)) return 'summary is not text';
     if (a.commits !== undefined && !(Array.isArray(a.commits) && a.commits.every((c) => isText(c) && SHA.test(c)))) return 'commits is not a list of commit SHAs';
     if (a.left !== undefined && !(Array.isArray(a.left) && a.left.every(isText))) return 'left is not a list of text';
+    // premise (when the input asked to check one) is not checked here: one that is missing or malformed doesn't fail
+    // the step, the flow only records that it wasn't given (flow.js)
     return null;
   },
   'requirement-check'(a) {
