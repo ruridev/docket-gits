@@ -294,7 +294,7 @@ test('runOpenCode: the user\'s OpenCode as it is: their config and credentials r
   assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-opencode-')).length, before);
 });
 
-test('runOpenCode: in easy mode the same setup is used, without the sandbox (and so without the proxy); no key kept', async (t) => {
+test('runOpenCode: without the sandbox the same setup is used (and so without the proxy); no key kept', async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const u = fakeUser(dir, CLOUD);
   const records = path.join(dir, 'records');
@@ -382,7 +382,7 @@ test('runOpenCode: no opencode, no run', async (t) => {
   assert.match(res.error, /OpenCode was not found/);
 });
 
-test('runOpenCode: the override kept from older settings runs, in easy mode without the sandbox', async (t) => {
+test('runOpenCode: the override kept from older settings runs, unfenced', async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const bin = path.join(dir, 'fake-opencode.js');
   fs.writeFileSync(bin, `${fakeHead()}console.log(JSON.stringify({ type: "error", error: { name: "APIError", data: { message: "Cannot connect to API" } } }));\n`);

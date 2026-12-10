@@ -69,6 +69,7 @@ const flowsteps = require('./flowsteps');
 const STEPS = [...flowsteps.BUILTIN, 'done'];
 const MERGE_MODES = ['together', 'each'];
 // Why a job waits for the user. human: the user asked to look after a step (job.after)
+// no_sandbox: only in jobs an earlier version held when the tests needed a sandbox there was none of
 const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human'];
 // Defaults of the settings (flowsettings.js limitsOf). Rounds of code, loop and test: past WARN the card asks for a
 // look and goes on; at STOP it waits for the user. LOOP: the loop skill's rounds inside one run
@@ -273,7 +274,7 @@ ${requirementBlock(req)}`,
  *   newCommits(ws) → { tip, files, risky, commits }   commits past ws.startSha (tip null: none), their risky paths and
  *                                   [{ sha, subject, merge }]
  *   push(ws, tip, { branch, pr }) → pr | null   pushes them (first time: opens the pull request and returns it)
- *   test(ws, req) → { pass, command, output, sha, missing: 'command' | 'sandbox' }
+ *   test(ws, req) → { pass, command, output, sha, missing: 'command' }
  *   changes(pr, sha, req) → { files, risky }   the pull request's change at sha against its base, risky by the merge gate
  *   refresh(req, job) → { head } | { sha } | { conflict: [files] }   brings origin's latest base into the flow's branch:
  *                                   head, the pushed head, when it already holds it; else the merge commit it made
@@ -406,7 +407,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
         case 'test': {
           const ws = await deps.prWorktree(job.pr);
           const t = await deps.test(ws, req);
-          if (t.missing) return hold(t.missing === 'sandbox' ? 'no_sandbox' : 'no_tests');
+          if (t.missing) return hold('no_tests');
           round().tests = { pass: t.pass === true, command: t.command, output: String(t.output || '').slice(-4000), sha: t.sha };
           const left = round().findings || [];
           if (t.pass === true && left.length === 0) {

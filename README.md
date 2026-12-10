@@ -20,7 +20,7 @@ Everything runs on your machine. There are no dependencies to install, and state
 
 ## Getting started
 
-Needs Node.js 22+, macOS or Linux (on Windows, `docker compose up`: see [Windows](docs/setup.md#windows)), a logged-in [GitHub CLI](https://cli.github.com/) (unless your repositories are on git only), and your AI agent:
+Needs Node.js 22+, macOS, Linux or Windows (without an OS sandbox there unless in Docker: see [Windows](docs/setup.md#windows)), a logged-in [GitHub CLI](https://cli.github.com/) (unless your repositories are on git only), and your AI agent:
 
 - **You already use OpenCode**: nothing to set up. docket-gits finds your `opencode` and runs it with your own config, provider, model and keys; it gives it only the skills and the work folder. Settings show which `opencode`, its version, the model it will use and the hosts its runs may reach.
 - **Claude Code**: logged in, as you use it.

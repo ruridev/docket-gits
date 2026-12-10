@@ -143,7 +143,7 @@ const commitDenies = (ws) => (ws.gitDir ? [path.join(ws.cwd, '.git'), path.join(
 
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
 // workdir: added to the run read-only (--add-dir would make it writable). act: the run's docket-act socket
-// fence: false for a run without the sandbox (runmode.js: easy mode, or a run with no tools where there is none)
+// fence: false for a run without the sandbox (runmode.js: there is none here)
 function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, act = null, fence = true }) {
   if (!fence) return { ...(envPath && { env: { PATH: envPath } }), sandbox: { enabled: false } };
   return {
@@ -468,7 +468,7 @@ async function removeFlowBranch(req, { home = homeNow() }) {
 // The repository's test command (config repos[repo].test), the requirements flow's machine check: run by the server in
 // jail.js's sandbox in the worktree, with no network at all and nothing writable but the worktree, the package cache
 // and its own temp folder. Its exit code decides. sandbox: { denyRead }; without it (no OS sandbox here) nothing runs,
-// unless unfenced (runmode.js: easy mode).
+// unless unfenced (runmode.js: no sandbox here).
 // Resolves to { ok, code, output (the last lines), skipped }
 function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
   if (!command || !command.trim()) return Promise.resolve({ ok: false, skipped: 'command' });
@@ -476,7 +476,7 @@ function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 
   const tmp = path.join(home, 'tmp', 'tests');
   for (const dir of [tmp, path.join(home, 'cache')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
-  // unfenced: run it anyway, without the sandbox, as the user (runmode.js: easy mode), as a setup command does
+  // unfenced: run it without the sandbox, as the user (runmode.js: none here), as a setup command does
   if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs, lines: 60 });
   const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp], denyWrite: [path.join(cwd, '.git')], ports: [] });
   return new Promise((resolve) => {
@@ -532,7 +532,7 @@ function setupEnvOf({ env = process.env, extra = {}, home = homeNow(), tmp, sand
 // which lets it read registries (adding the user's registry tokens itself) and nothing else.
 // sandbox: { port, proxy (its URL with this command's secret), certFile, userconfig, denyRead, hide } from the server; without it (no OS sandbox here) the command
 // is not run, and the run goes on without it. extra: the user's env vars for runs (runEnv).
-// unfenced: run it anyway, without the sandbox or the proxy, as the user (runmode.js: easy mode)
+// unfenced: run it without the sandbox or the proxy, as the user (runmode.js: none here)
 // ponytail: runs every time; pnpm/bundle are quick when installed
 function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
   if (!command || !command.trim()) return Promise.resolve({ ok: true });

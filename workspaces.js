@@ -79,8 +79,7 @@ function cleanName(name) {
 
 // copyFrom: the id of a workspace whose settings the new one starts with (its board, runs and data are not copied).
 // A new workspace shows review requests only from its own repositories, so it shows nothing of another on the same login.
-// It starts in safe mode whatever the other's run mode (runmode.js): easy mode is turned on only by its own confirmation,
-// and with no registry credentials, whatever the other's
+// It starts with no registry credentials, whatever the other's (and without a run mode an earlier version saved)
 function create(dataDir, { name, copyFrom } = {}) {
   const clean = cleanName(name);
   if (!clean) throw new Error('invalid name');

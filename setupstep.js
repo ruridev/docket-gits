@@ -27,7 +27,7 @@ function setupPlan(cfg = {}, repo = null) {
 /**
  * Runs the setup step of repo in the worktree ws. sandboxOf(repo): the setup sandbox (null where there is none);
  * run(cwd, command, { sandbox, unfenced }): workspace.js runSetup; plan(ref): an AI run of the skill, resolving to
- * { ok, command, error }. available: whether there is an OS sandbox here. unfenced: easy mode (runmode.js).
+ * { ok, command, error }. available: whether there is an OS sandbox here. unfenced: run without the sandbox (none here, runmode.js).
  * Resolves to the step's output { ok, output } (skipped: true when nothing could run here).
  */
 async function runSetupStep({ cfg, repo, ws, sandboxOf, run, plan, available = true, unfenced = false }) {

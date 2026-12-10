@@ -234,10 +234,10 @@ function renderWorkspaces() {
   const cur = board.workspace;
   menu.hidden = !cur;
   if (!cur || menu.open) return; // Rebuilding the open menu would lose the click
-  // A workspace in easy mode (no sandbox) is always marked, in the header and in the list
-  const easyChip = `<span class="easy-chip" title="${esc(tr('easy.chip.title'))}">${tr('easy.chip')}</span>`;
-  menu.querySelector('summary').innerHTML = `<span>${esc(cur.name)}</span>${board.run?.mode === 'easy' ? easyChip : ''}`;
-  menu.querySelector('nav').innerHTML = (board.workspaces || []).map((w) => `<a data-ws="${esc(w.id)}" class="${w.id === cur.id ? 'on' : ''}">${esc(w.name)}${w.easy ? ` ${easyChip}` : ''}</a>`).join('')
+  // Where there is no OS sandbox every run is unfenced (runmode.js): always marked
+  const noSandbox = board.run && !board.run.sandbox ? `<span class="nosb-chip" title="${esc(tr('nosb.chip.title'))}">${tr('nosb.chip')}</span>` : '';
+  menu.querySelector('summary').innerHTML = `<span>${esc(cur.name)}</span>${noSandbox}`;
+  menu.querySelector('nav').innerHTML = (board.workspaces || []).map((w) => `<a data-ws="${esc(w.id)}" class="${w.id === cur.id ? 'on' : ''}">${esc(w.name)}</a>`).join('')
     + `<hr><a data-ws-create>${tr('ws.create')}</a>`;
 }
 
@@ -1446,7 +1446,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['runMode', 'ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
+    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
@@ -1461,8 +1461,6 @@ async function openSettings() {
   const resetBtn = (p) => `<p><button data-pane-reset="${p}">${tr('pane.reset')}</button></p>`;
   // The workspace's name, saved with the rest; shown here so it is clear which workspace these settings are for
   let wsName = board.workspace?.name || '';
-  // Whether the user ticked the easy mode warning (runmode.js on the server): turning easy mode on needs it
-  let easyOk = false;
   // Marks a setting that is the same in every workspace
   const allWs = `<span class="all-ws">${tr('allWs')}</span>`;
   // Lanes being edited: the three boards, valid by construction (every state picks exactly one lane). The
@@ -1548,13 +1546,10 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
           <div class="form-row"><label>${tr('s.hosting')}</label><select data-cfg="hosting">${['github', 'git'].map((h) => `<option value="${h}" ${(cfg.hosting || 'github') === h ? 'selected' : ''}>${tr(`s.hosting.${h}`)}</option>`).join('')}</select></div>
           <p class="muted">${tr('s.hosting.help')}</p>
-          ${board.run?.sandbox ? '' : `<h4>${tr('s.runMode')}</h4>
-          <p class="muted">${tr('s.runMode.help')} <a href="${DOCKER_DOC}" target="_blank" rel="noopener noreferrer">${tr('sandbox.docker')}</a></p>
-          <div class="form-row"><label>${tr('s.runMode')}</label><select data-cfg="runMode" data-run-mode>${['safe', 'easy'].map((m) => `<option value="${m}" ${(cfg.runMode || 'safe') === m ? 'selected' : ''}>${tr(`s.runMode.${m}`)}</option>`).join('')}</select></div>
-          <div class="easy-warn" data-easy-warn ${cfg.runMode === 'easy' ? '' : 'hidden'}>
-            <p><strong>${tr('easy.warn')}</strong></p>
-            <ul>${['open', 'token', 'others', 'own', 'yours'].map((k) => `<li>${tr(`easy.warn.${k}`)}</li>`).join('')}</ul>
-            ${board.config.runMode === 'easy' ? '' : `<label><input type="checkbox" data-easy-ok ${easyOk ? 'checked' : ''}> ${tr('easy.confirm')}</label>`}
+          ${board.run?.sandbox ? '' : `<h4>${tr('s.noSandbox')}</h4>
+          <div class="nosb-warn">
+            <p>${tr('s.noSandbox.help')} <a href="${DOCKER_DOC}" target="_blank" rel="noopener noreferrer">${tr('sandbox.docker')}</a></p>
+            <ul>${['open', 'token', 'others', 'own', 'yours'].map((k) => `<li>${tr(`nosb.${k}`)}</li>`).join('')}</ul>
           </div>`}
           <h4>${tr('s.agent')}</h4>
           <p class="muted">${tr('s.agent.help')}</p>
@@ -1743,8 +1738,6 @@ async function openSettings() {
       cfg.agent = t.value;
       ocInfo();
     }
-    if (t.matches('[data-run-mode]')) dlg.querySelector('[data-easy-warn]').hidden = t.value !== 'easy';
-    if (t.matches('[data-easy-ok]')) easyOk = t.checked;
     if (t.dataset.chk) {
       const c = cfg.checks[Number(t.dataset.chkI)];
       c[t.dataset.chk] = t.type === 'checkbox' ? t.checked : t.value;
@@ -1844,7 +1837,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['runMode', 'claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'localMax', 'localMinFreeGB'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'localMax', 'localMinFreeGB'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;
@@ -2057,8 +2050,7 @@ async function openSettings() {
     if (t.matches('[data-save]')) {
       // On failure, keep the dialog open with the inputs intact and notify
       try {
-        // runModeConfirm: the user ticked the easy mode warning (the server refuses easy mode without it)
-        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesToSave() }), uiLang, runModeConfirm: easyOk } });
+        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesToSave() }), uiLang } });
         if (wsName.trim() !== board.workspace?.name) await api('/api/workspaces', { method: 'PUT', body: { id: board.workspace.id, name: wsName } });
       } catch (err) {
         return toast(err.message);

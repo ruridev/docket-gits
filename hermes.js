@@ -3,8 +3,8 @@
 // Hermes Agent: the other AI a workspace can choose instead of Claude Code, and the only way docket-gits uses a
 // local model. Hermes calls the model server on this PC; docket-gits only reads which models that server has loaded
 // (/v1/models) and never loads or unloads one. A pull request is text someone else wrote, so every Hermes run is
-// fenced as a whole with jail.js, and where there is no OS sandbox (Windows outside Docker) Hermes is not run at all,
-// unless the workspace is in easy mode (runmode.js: fence false), where it runs the same, only without the sandbox:
+// fenced as a whole with jail.js; where there is no OS sandbox (Windows outside Docker) it runs the same, only without
+// the sandbox (runmode.js: fence false):
 //   - a fresh HOME and Hermes home per run (0700, no .env: no keys, and no gateway left from another run; Hermes'
 //     gateway starts inside the sandbox and ends with it), removed afterwards. So the run's record is kept apart:
 //     its events (--format stream-json) are written as they come, by the server, to one jsonl file per run in the
@@ -221,7 +221,7 @@ function copySkill(from, to) {
  * run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON taken from the answer.
  * skillsDir: the user's Hermes skills folder, where a skill the prompt calls is found. logBase: <base>.out / .err get the output.
  * meta: what the run is (kind, repository, pull request, ...), the first line of its record.
- * fence: false runs it without the sandbox (easy mode, runmode.js). onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
+ * fence: false runs it without the sandbox (no sandbox here, runmode.js). onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
  * How many Hermes and OpenCode runs go at once on the PC, and when, is the server's (localgate.js).
  */
 function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {

@@ -11,7 +11,7 @@
 // through hosts resolving to loopback (the dev server the run started). On Linux the sandbox has a loopback of its
 // own and reaches only that proxy; its Playwright server is reached through a Unix socket. Without that sandbox
 // (macOS sandbox-exec, Linux bubblewrap) there is no browser, and runs are told so, unless the gateway is started
-// unfenced (fence: false, for easy mode where there is no sandbox, runmode.js): then the browser server runs as the
+// unfenced (fence: false, where there is no sandbox, runmode.js): then the browser server runs as the
 // user, still behind the proxy for page traffic.
 
 const crypto = require('node:crypto');

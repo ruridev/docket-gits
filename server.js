@@ -157,12 +157,9 @@ function dropWorktrees(before, after) {
 // Runs fn(ws) in the pull request's worktree (see workspace.js). clone: false gives an empty folder (a post's text needs no code).
 // workdir: the user's working directory: where their clones are found, read-only for runs
 // withSetup: false skips the repository's setup command (a review only reads the code)
-// A step on the code runs tools, so where the workspace's run mode doesn't let it run here it stops before the clone
 async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
   const unsafe = cwdError(workdir);
   if (unsafe) return { ok: false, error: unsafe };
-  const step = runmode.stepOf(config);
-  if (clone && step.blocked) return { ok: false, error: E(step.blocked) };
   if (!clone) return fn({ ...emptyDir(), workdir });
   let ws;
   try {
@@ -171,19 +168,20 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
     return { ok: false, error: E('workspaceFailed', { message: e.message }) };
   }
   if (withSetup) {
-    const setup = await setupStep(ws, pr.repo, pr, step.fence === false);
-    if (setup.skipped) console.warn(`setup ${pr.repo}: not run, the setup step needs an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux)`);
+    const setup = await setupStep(ws, pr.repo, pr);
     if (!setup.ok) return { ok: false, error: E('setupFailed', { message: setup.output }) };
   }
   return fn({ ...ws, workdir });
 }
 
 // The repository's setup step in a worktree (setupstep.js): its skill decides the command, and the server runs it in
-// the setup sandbox through the setup proxy. pr: the pull request, given to an AI setup skill (null before there is one)
+// the setup sandbox through the setup proxy, or without it where there is none (runmode.js). pr: the pull request,
+// given to an AI setup skill (null before there is one)
 const SETUP_TAG = 'docket-setup';
-function setupStep(ws, repo, pr = null, unfenced = false) {
+function setupStep(ws, repo, pr = null) {
+  const { fence } = runmode.stepOf(config);
   return runSetupStep({
-    cfg: config, repo, ws, available: jail.available(), unfenced,
+    cfg: config, repo, ws, available: fence, unfenced: !fence,
     sandboxOf: setupSandbox,
     run: (cwd, command, o) => runSetup(cwd, command, { extra: runEnv(config.runEnv), ...o }),
     plan: () => planSetup(ws, repo, pr),
@@ -1124,8 +1122,8 @@ const gitOnlyNow = () => config.hosting === 'git';
 const hostingNow = () => (gitOnlyNow() ? gitOnly({ git, login: () => config.ghUser || '' }) : github({ gh: ghIn, git, login: () => state.viewer?.login || config.ghUser || '' }));
 
 // Writes to the user's own pull requests: sent right away only when the settings say so, and at most this many a run
-// What docket-act's rules read of a workspace's settings. The run mode (runmode.js) is not among them: its defense
-// rules are the same in easy mode
+// What docket-act's rules read of a workspace's settings. Whether runs are sandboxed (runmode.js) is not among them:
+// its defense rules are the same either way
 const actSettingsOf = (cfg) => ({ mineAuto: cfg.actMineAuto === true, mineMax: Math.max(0, Math.min(100, Number(cfg.actMineMax) || 0)), riskyPaths: cfg.riskyPaths });
 const actSettings = () => actSettingsOf(config);
 
@@ -1516,7 +1514,9 @@ function sanitizeConfig(body) {
   if ('keptSkills' in out) out.keptSkills = Object.fromEntries(Object.entries(out.keptSkills).filter(([name, k]) => layers.keptSkill({ keptSkills: { [name]: k } }, `${layers.KEPT}${name}`) && typeof k.description === 'string').map(([name, k]) => [name, { slot: k.slot, description: k.description.slice(0, 1000), body: k.body }]));
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
   if ('agent' in out && !['claude', 'hermes', 'opencode'].includes(out.agent)) delete out.agent;
-  if ('runMode' in out && !runmode.MODES.includes(out.runMode)) delete out.runMode;
+  // Runs are fenced where there is a sandbox and not where there is none (runmode.js): a run mode saved by an earlier
+  // version means nothing now
+  delete out.runMode;
   if ('hermesBaseUrl' in out && out.hermesBaseUrl.trim() && !hermes.localBase(out.hermesBaseUrl)) delete out.hermesBaseUrl;
   if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
   if ('hermesBin' in out && (/[\r\n]/.test(out.hermesBin) || out.hermesBin.length > 300)) delete out.hermesBin;
@@ -1653,7 +1653,7 @@ const pruneOldLogs = () => {
 // the folders any of them names (as they are when it starts)
 let browserGateway = null;
 function browserEndpoint() {
-  // Without the sandbox only easy-mode workspaces run at all (runmode.js), so its browsers start unfenced
+  // Without the sandbox every run is unfenced (runmode.js), and so are its browsers
   browserGateway = browserGateway || outsideWorkspace(() => startGateway({ home: DOCKET_HOME, fence: runmode.sandboxHere(), denyRead: [...deniedPaths(DATA_DIR), ...[...openWs.values()].flatMap((w) => denyPaths(w.config.runDenyRead))] })).catch((e) => {
     browserGateway = null;
     throw e;
@@ -1670,14 +1670,12 @@ function runAgent(prompt, opts) {
 // checks: false for a review, which runs no tests (see workspaceNote). Every run on a pull request's worktree gets its
 // own docket-act socket, its only way to the Git hosting, closed when the run ends; what it left in the pending
 // list then goes through the workspace's check steps
-// A run the workspace's run mode doesn't let run here (runmode.js) is not started: its card says why
 // ai: the AI the requirements flow picked for this step ({ agent, model, effort }, flowsettings.js methodFor); none:
 // the workspace's. A run with no tools (compose) or only Read (ask) gets no docket-act: it can't run a command to use one
 async function startAgent(prompt, opts) {
   const agent = opts.ai?.agent || config.agent;
   const toolless = ['compose', 'ask'].includes(opts.mode);
-  const step = runmode.stepOf(config, { toolless: toolless && !['hermes', 'opencode'].includes(agent) });
-  if (step.blocked) return { ok: false, error: E(step.blocked) };
+  const step = runmode.stepOf(config);
   if (!usesLocalModel(agent, opts.ai?.model)) return startAgentNow(prompt, opts, agent, toolless, step);
   // A local-model run first waits for its place on this PC and for enough free memory (localgate.js); its card says
   // why meanwhile (localWaits). One cancelled while it waits never starts. The gate looks again from any workspace's
@@ -2366,9 +2364,8 @@ function flowDeps(whole, index = 0) {
     test: async (ws, r) => {
       const command = String(config.repos[r.repo]?.test || '').trim();
       if (!command) return { missing: 'command' };
-      // In easy mode (runmode.js) the tests run without the sandbox, as every other step does there
+      // Without a sandbox here (runmode.js) the tests run without it, as every other step does
       const step = runmode.stepOf(config);
-      if (step.blocked) return { missing: 'sandbox' };
       const t = await runTests(ws.cwd, command, { extra: runEnv(config.runEnv), ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
       return { pass: t.ok, command, output: t.output, sha: ws.headSha };
     },
@@ -2683,10 +2680,9 @@ function boardPayload() {
     // For the flow's settings: the checks a workspace has until it makes its own list, and the presets to start from
     flow: { samples: sampleViews(config.uiLang || config.outputLang), presets: flowsettings.SAMPLE_PRESETS },
     workspace: { id: W().id, name: W().name },
-    // easy: the workspace runs without the sandbox (runmode.js), always marked on screen
-    workspaces: workspaces.list(DATA_DIR).map((w) => ({ ...w, easy: runmode.modeOf(openWs.get(w.id)?.config) === 'easy' })),
-    // sandbox: this PC has the OS sandbox (the run mode is then not offered: safe applies); mode: the one that applies
-    run: { sandbox: runmode.sandboxHere(), mode: runmode.modeOf(config) },
+    workspaces: workspaces.list(DATA_DIR),
+    // sandbox: whether runs are fenced here (runmode.js); without it the page says they run as the user
+    run: { sandbox: runmode.sandboxHere() },
     config: W().config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
@@ -3036,9 +3032,6 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { removed, ...logStats(logDir()) });
   }
   if (req.method === 'PUT' && url.pathname === '/api/config') {
-    // Easy mode is turned on only with the user's confirmation of its warning (runmode.js)
-    const refused = runmode.changeError(W().config, body);
-    if (refused) return send(res, 400, { error: E(refused) });
     // An older settings file (imported) has per-repository skills and prompts: they move onto the steps first. A
     // text whose new skill could not be written is not saved over: the user keeps it in the file
     const moved = moveOlder(fromPage(body));
@@ -3256,7 +3249,7 @@ function openWorkspace({ id, name }) {
   const fresh = !fs.existsSync(path.join(dir, 'config.json'));
   // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
   // provider / codex* were settings while Codex was supported: drop them too
-  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...read } = readJson(path.join(dir, 'config.json'), {});
+  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, runMode: _runMode, ...read } = readJson(path.join(dir, 'config.json'), {});
   // Settings of before the layers move onto the steps (roles, per-repository skills, the user's own prompts, setup
   // commands), once: what moved is saved right away, and a text that could not move stays in the file (layers.js
   // migrateSettings, migrateSetup)

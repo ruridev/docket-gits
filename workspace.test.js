@@ -436,7 +436,7 @@ test("prepareFlowBranch: the flow's own branch from the base, its commits kept u
   // The machine check runs only with a command and an OS sandbox
   assert.deepEqual(await runTests(next.cwd, '', { home }), { ok: false, skipped: 'command' });
   assert.deepEqual(await runTests(next.cwd, 'true', { home }), { ok: false, skipped: 'sandbox' });
-  // In easy mode it runs without the sandbox
+  // Unfenced it runs without the sandbox
   assert.equal((await runTests(next.cwd, 'exit 0', { home, unfenced: true })).ok, true);
   assert.equal((await runTests(next.cwd, 'exit 3', { home, unfenced: true })).ok, false);
   // What the tests printed is kept when they pass too: it is the round's record and what the report shows

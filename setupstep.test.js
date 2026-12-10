@@ -73,7 +73,7 @@ test('setup step: whichever skill, its command runs in the setup sandbox through
   const none = await runSetupStep({ cfg, repo: 'alice/web', ws, sandboxOf: h.sandboxOf, run: h.run, plan: async () => ({ ok: false, error: 'no <docket-setup> block with a command' }) });
   assert.equal(none.ok, false);
   assert.match(none.output, /zz-setup-ai gave no command/);
-  // Where there is no OS sandbox (safe mode), nothing runs and no AI is asked
+  // Asked to run fenced where there is no OS sandbox, nothing runs and no AI is asked
   const quiet = harness();
   let asked = false;
   assert.deepEqual(await runSetupStep({ cfg, repo: 'alice/web', ws, available: false, sandboxOf: quiet.sandboxOf, run: quiet.run, plan: async () => { asked = true; return { ok: true, command: 'x' }; } }), { ok: true, output: '', skipped: true });

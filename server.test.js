@@ -1568,9 +1568,9 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   const mineKey = 'mine:acme/api#1';
   const mapping = {};
   // Settings and cards saved while Codex was supported still load
-  // Where there is no OS sandbox, safe mode wouldn't start the runs at all (runmode.js): there the flow runs in easy mode
-  const runMode = require('./jail').available() ? 'safe' : 'easy';
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ consentVersion: 2, provider: 'codex', codexModel: 'm', codexEffort: 'high', codexArgs: '--approve-for-me', workdir: dir, runMode, repos: { 'acme/api': mapping } }));
+  // Runs are sandboxed where there is a sandbox, and not where there is none (runmode.js)
+  const fenced = require('./jail').available();
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ consentVersion: 2, provider: 'codex', codexModel: 'm', codexEffort: 'high', codexArgs: '--approve-for-me', workdir: dir, repos: { 'acme/api': mapping } }));
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ prs: { 'acme/api#1': { status: 'requested', provider: 'codex', pr } }, mine: { [mineKey]: { status: 'idle', provider: 'codex', pr, threads: [{ no: 1, url: 'https://github.com/acme/api/pull/1#discussion_r1', comment: 'fix this', author: 'reviewer' }] } } }));
   const port = await new Promise((resolve) => {
     const server = require('node:net').createServer().listen(0, '127.0.0.1', () => {
@@ -1642,9 +1642,9 @@ test('HTTP flow: review, post, self-review, apply and fix plan run claude, and l
   for (const args of [review, check, self, fix]) assert.ok(!args.includes('--permission-mode') && args[args.indexOf('--allowedTools') + 1] === 'Bash');
   assert.ok(apply.includes('--permission-mode'));
   for (const args of calls.map((c) => c.args)) assert.ok(!args.includes('--resume'));
-  // Every run is sandboxed (in easy mode none is, and nothing else changes), holds no token (gh has no login; the
+  // Every run is sandboxed (where there is no sandbox none is, and nothing else changes), holds no token (gh has no login; the
   // hosting is docket-act's, through the run's own socket), and works in the pull request's worktree
-  for (const args of calls.map((c) => c.args)) assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.enabled, runMode === 'safe');
+  for (const args of calls.map((c) => c.args)) assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).sandbox.enabled, fenced);
   const worktree = fs.realpathSync(path.join(dir, 'home', 'worktrees', 'acme-api-1'));
   for (const c of calls) {
     assert.equal(c.token, null);
@@ -1881,8 +1881,7 @@ test('HTTP merge target: a repository added gets an AI suggestion from its branc
     git(seed, 'checkout', '-q', 'main');
     git(dir, 'clone', '-q', '--bare', seed, path.join(dir, 'origins', 'alice', `${name}.git`));
   }
-  const runMode = require('./jail').available() ? 'safe' : 'easy';
-  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ consentVersion: 2, workdir: dir, runMode, repos: {} }));
+  fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ consentVersion: 2, workdir: dir, repos: {} }));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = spawn(process.execPath, ['--require', preload, path.join(__dirname, 'server.js')], { env: { ...process.env, DOCKET_DATA: dir, PORT: String(port), DOCKET_CLONE_BASE: path.join(dir, 'origins'), DOCKET_HOME: path.join(dir, 'home') } });
   let stderr = '';
@@ -2270,7 +2269,7 @@ fs.writeFileSync(path.join(dir, 'started-' + process.pid), '');
 const t = setInterval(() => { if (fs.existsSync(path.join(dir, 'release'))) { clearInterval(t); process.exit(0); } }, 50);
 setTimeout(() => process.exit(1), 60000);
 `);
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, runMode: 'easy', agent: 'hermes', hermesBin: bin, hermesBaseUrl: 'http://127.0.0.1:8080', hermesModel: 'local-model', hermesHome: path.join(dir, 'hermes'), repos: { 'acme/api': {} }, localMinFreeGB: 0 }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, agent: 'hermes', hermesBin: bin, hermesBaseUrl: 'http://127.0.0.1:8080', hermesModel: 'local-model', hermesHome: path.join(dir, 'hermes'), repos: { 'acme/api': {} }, localMinFreeGB: 0 }));
   const started = () => fs.readdirSync(dir).filter((f) => f.startsWith('started-')).length;
   const until = async (what, ok) => {
     for (let i = 0; i < 200; i++) {
@@ -2291,7 +2290,6 @@ setTimeout(() => process.exit(1), 60000);
     const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
       .then(async (r) => ({ status: r.status, body: await r.json() }));
     const other = (await call('/api/workspaces', { method: 'POST', body: { name: 'Personal', copyFrom: 'default' } })).body.workspace.id;
-    assert.equal((await call('/api/config', { ws: other, method: 'PUT', body: { runMode: 'easy', runModeConfirm: true } })).status, 200);
     const newReq = async (ws) => (await call('/api/requirements', { ws, method: 'POST', body: { kind: 'paste', repo: 'acme/api', base: 'main', text: '# Export\nUsers export orders as CSV.' } })).body.id;
     const waits = async (ws) => (await call('/api/board', { ws })).body.waits;
 

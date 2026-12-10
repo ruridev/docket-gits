@@ -3,10 +3,9 @@
 // OpenCode: with Hermes (hermes.js), the other agent a workspace can run its AI work with. It is the user's own
 // OpenCode, run as they set it up (opencode-user.js): their global config, providers, model and credentials, whatever
 // the provider (a model server on this PC, OpenRouter, Anthropic, ...). docket-gits gives it the skills and the work
-// folder only. A pull request is text and code someone else wrote, so every run is fenced as a whole with jail.js, and
-// where there is no OS sandbox (Windows outside Docker) OpenCode is not run at all, unless the workspace is in easy
-// mode (runmode.js: fence false), where it runs the same, only without the sandbox (and so without the hiding of the
-// repository's setup, the read-only credentials and the network allow-list):
+// folder only. A pull request is text and code someone else wrote, so every run is fenced as a whole with jail.js;
+// where there is no OS sandbox (Windows outside Docker) it runs the same, only without the sandbox (runmode.js: fence
+// false; and so without the hiding of the repository's setup, the read-only credentials and the network allow-list):
 //   - the user's OpenCode config folder and their credentials (auth.json) are read where OpenCode finds them, and
 //     only read: the sandbox lets the run write nothing there (OpenCode gets a config folder in the run's home that
 //     links to the user's entries, for what it writes beside them: linkConfig). The rest of the user's OpenCode (sessions, cache,
@@ -244,7 +243,7 @@ function linkConfig(home, env = process.env, userHome = os.homedir()) {
  * tests: a read run that may run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON
  * taken from the answer. skillsDirs: the user's Claude Code skills folders (the user's OpenCode ones are added here).
  * logBase: <base>.out / .err get the output. meta: what the run is (kind, repository, pull request, ...), the first
- * line of its record. fence: false runs it without the sandbox (easy mode, runmode.js). onSpawn(pid): the run started.
+ * line of its record. fence: false runs it without the sandbox (no sandbox here, runmode.js). onSpawn(pid): the run started.
  * userEnv / userHome: where the user's OpenCode is looked for (tests). Resolves to { ok, result, structured, error }
  * (never rejects). How many run at once on the PC, and when, is the server's (localgate.js).
  */
@@ -355,7 +354,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
       resolve(res);
     };
     const launch = async () => {
-      // The providers off this PC: only through the run's own allow-list proxy (in easy mode nothing is fenced anyway)
+      // The providers off this PC: only through the run's own allow-list proxy (unfenced, nothing is held back anyway)
       if (fence && net.remote.length) {
         proxy = await startHostProxy(net.remote, { log: note });
         const url = `http://127.0.0.1:${proxy.port}`;
