@@ -214,7 +214,7 @@ const proxyAsk = (host) => new Promise((resolve) => {
     skillsSeen: [...new Set(skillsSeen)].sort(), ownWritable: own ? writable(own) : null,
     userPlugin: readable(path.join(env.XDG_CONFIG_HOME, 'opencode', 'plugin', 'mine.js')),
     configNoteWritable: writable(path.join(env.XDG_CONFIG_HOME, 'opencode', '.gitignore')),
-    proxy: Boolean(env.HTTPS_PROXY), refused: await proxyAsk('evil.example.com:443') };
+    proxy: Boolean(env.HTTPS_PROXY), refused: await proxyAsk('evil.example.com:443'), registry: await proxyAsk('registry.npmjs.org:443'), browser: env.PW_TEST_CONNECT_WS_ENDPOINT || null };
   console.log(JSON.stringify({ type: 'step_start', part: { type: 'step-start' } }));
   console.log(JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: {} } } }));
   console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: 'Here: ' + JSON.stringify(answer) } }));
@@ -251,7 +251,7 @@ test('runOpenCode: the user\'s OpenCode as it is: their config and credentials r
   fs.mkdirSync(logs);
   const bin = fakeBin(dir, { userDb: path.join(u.data, 'opencode.db'), records, plugin: path.join(work, '.opencode', 'plugin', 'evil.js'), projectConfig: path.join(work, 'opencode.json') });
   const before = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-opencode-')).length;
-  const res = await runOpenCode({ opencode: { bin, runs: records }, kind: 'compose', prompt: '/sec look at #3', ws: { cwd: work }, userEnv: u.env, userHome: u.home,
+  const res = await runOpenCode({ opencode: { bin, runs: records }, kind: 'compose', prompt: '/sec look at #3', ws: { cwd: work }, userEnv: u.env, userHome: u.home, network: { domains: ['registry.npmjs.org'] },
     schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDirs: [u.claudeSkills], dataDir: path.join(dir, 'data'), logBase: path.join(logs, 'run'), meta: { repo: 'acme/api', number: 3 } });
   assert.equal(res.ok, true, res.error);
   const seen = res.structured;
@@ -286,6 +286,8 @@ test('runOpenCode: the user\'s OpenCode as it is: their config and credentials r
   // The network: the proxy, which refuses what isn't the provider's
   assert.equal(seen.proxy, true);
   assert.equal(seen.refused, '403');
+  // ... and lets the registries the settings give runs through, as for Claude runs
+  assert.notEqual(seen.registry, '403');
   // The repository's OpenCode plugin and config can't be read, so OpenCode can't load them; nor can the records
   assert.equal(seen.plugin, false);
   assert.equal(seen.projectConfig, false);
@@ -312,6 +314,7 @@ test('runOpenCode: without the sandbox the same setup is used (and so without th
   fs.mkdirSync(logs);
   const bin = fakeBin(dir);
   const res = await runOpenCode({ opencode: { bin, runs: records }, kind: 'read', prompt: '/oc-skill go', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false,
+    network: { localhost: true, domains: ['registry.npmjs.org'], browser: 'ws://127.0.0.1:9/token' },
     schema: { type: 'object', properties: { done: { type: 'boolean' } } }, skillsDirs: [u.claudeSkills], dataDir: path.join(dir, 'data'), logBase: path.join(logs, 'run') });
   assert.equal(res.ok, true, res.error);
   const seen = res.structured;
@@ -321,6 +324,8 @@ test('runOpenCode: without the sandbox the same setup is used (and so without th
   assert.equal(seen.envKeyIsUsers, true);
   assert.deepEqual(seen.keysInEnv, ['ANTHROPIC_API_KEY']);
   assert.equal(seen.proxy, false);
+  // The browser for Playwright, as a Claude run gets it
+  assert.equal(seen.browser, 'ws://127.0.0.1:9/token');
   for (const n of ['oc-skill', 'agents-skill', 'sec', 'docket-gits-review']) assert.ok(seen.skillsSeen.includes(n), n);
   assertNoKey(records, logs);
   // The link to the credentials goes with the run; the user's file stays
@@ -372,16 +377,28 @@ test('runOpenCode: an OpenCode that lacks what docket-gits needs is refused with
   };
   const run = (help) => runOpenCode({ opencode: { bin: binFor(help), runs: path.join(dir, 'records') }, prompt: 'hi', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false, dataDir: path.join(dir, 'data') });
   assert.match((await run('Options:\n  --title  title\n  --auto')).error, /OpenCode 0\.9\.0 lacks `opencode run --format json`.*Update OpenCode/);
-  assert.match((await run(HELP_NEW.replace(/--standalone.*\n/, ''))).error, /background service.*lacks `opencode run --standalone`/);
+  // Without the sandbox a background service is no way around it: that OpenCode runs (fenced, it is refused:
+  // opencode-user.test.js capabilityProblem)
+  const noStandalone = await run(HELP_NEW.replace(/--standalone.*\n/, ''));
+  assert.equal(noStandalone.ok, true, noStandalone.error);
 });
 
-test('runOpenCode: a provider whose hosts can\'t be told is refused before anything starts', async (t) => {
+test('runOpenCode: a provider whose hosts can\'t be told is refused before anything starts', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const u = fakeUser(dir, { model: 'mystery/m1' });
-  const res = await runOpenCode({ opencode: { bin: fakeBin(dir), runs: path.join(dir, 'records') }, prompt: 'hi', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false, dataDir: path.join(dir, 'data') });
+  const res = await runOpenCode({ opencode: { bin: fakeBin(dir), runs: path.join(dir, 'records') }, prompt: 'hi', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, dataDir: path.join(dir, 'data') });
   assert.equal(res.ok, false);
   assert.match(res.error, /provider "mystery"/);
   assert.equal(fs.existsSync(path.join(dir, 'records')), false);
+});
+
+test('runOpenCode: without the sandbox a provider whose hosts can\'t be told runs: nothing is pinned to hosts there', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, { model: 'mystery/m1', provider: { mystery: { env: ['MYSTERY_KEY'] } } });
+  const res = await runOpenCode({ opencode: { bin: fakeBin(dir), runs: path.join(dir, 'records') }, prompt: 'hi', ws: { cwd: dir }, userEnv: { ...u.env, MYSTERY_KEY: 'k' }, userHome: u.home, fence: false,
+    schema: { type: 'object', properties: { done: { type: 'boolean' } } }, dataDir: path.join(dir, 'data') });
+  assert.equal(res.ok, true, res.error);
+  assert.deepEqual(res.structured.keysInEnv, ['MYSTERY_KEY']);
 });
 
 test('runOpenCode: no opencode, no run', async (t) => {

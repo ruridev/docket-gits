@@ -127,10 +127,10 @@ const RUN_TOOLS = { read: ['Read', 'Glob', 'Grep', 'Bash'], apply: ['Read', 'Edi
 // Each kind gets only the built-in tools its step needs (RUN_TOOLS, --tools): never the user's whole list (messages to
 // other sessions, schedules, other shells...). A kind not listed gets the read list
 function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, repo = '', channel = null, plugin = null, fence = true) {
-  const network = cfg.repos?.[repo]?.network === true;
+  const net = runNetwork(cfg, repo);
   const turns = Math.floor(Number(cfg.runMaxTurns)) > 0 ? ['--max-turns', String(Math.floor(Number(cfg.runMaxTurns)))] : [];
   const env = agentArgs({ ws, workdir: ws.workdir, dataDir: DATA_DIR, envPath: channel ? actPath(channel, process.env.PATH) : process.env.PATH, act: channel?.socket || null, deny: mode === 'read' ? ['Write', 'Edit', 'NotebookEdit'] : [], skills: mode === 'compose' ? null : plugin, fence, addDir: mode !== 'ask',
-    network: { allowLocal: cfg.runLocalhost === true || cfg.runBrowser === true, domains: network && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] } });
+    network: { allowLocal: net.localhost, domains: net.domains } });
   const tools = ['--tools', (RUN_TOOLS[mode] || RUN_TOOLS.read).join(',')];
   if (mode === 'compose') return [...tools, '--json-schema', JSON.stringify(POST_SCHEMA), ...env];
   // A step skill follows the function skills it uses from their files: Read is its one tool, allowed in the skills only
@@ -143,6 +143,15 @@ function claudeArgs(mode = 'apply', ws = {}, cfg = config || DEFAULT_CONFIG, rep
   if (mode === 'apply') return [...tools, '--permission-mode', 'acceptEdits', ...bash, ...turns, '--json-schema', JSON.stringify(APPLY_SCHEMA), ...env];
   return [...tools, ...bash, ...turns, ...env];
 }
+
+// What the settings let a run's commands reach, for every agent: local ports (runLocalhost, or the browser, whose pages
+// are served on them) and, for repositories turned on (repos[repo].network), the hosts listed (runDomains)
+function runNetwork(cfg = config || DEFAULT_CONFIG, repo = '') {
+  const open_ = cfg.repos?.[repo]?.network === true;
+  return { localhost: cfg.runLocalhost === true || cfg.runBrowser === true,
+    domains: open_ && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [] };
+}
+const netNote = (net) => ({ registries: net.domains.length > 0, localhost: net.localhost });
 
 // Where a run that needs no code starts: an empty folder of the workspace
 function emptyDir() {
@@ -1755,13 +1764,16 @@ function postedByRun(wrote) {
 // The same run with the workspace's local-model AI: Hermes Agent (hermes.js) or OpenCode (opencode.js). Its output goes
 // to the same log files. A flow step's run (take) is taken up after a restart (attachRun); a card's goes back like an
 // interrupted run (startWorkspace)
-function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null, fence = true, ai = null, take = null, actRead = false }) {
+function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser = null, checks = true, act: channel = null, fence = true, ai = null, take = null, actRead = false }) {
   const mode = forced || (readOnly ? 'read' : 'apply');
-  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks, fence })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
+  // The same network as a Claude run's (runNetwork), and the browser runAgent started for it
+  const net = runNetwork(config, pr?.repo);
+  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks, fence, net: netNote(net) })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
   const common = {
     kind: mode === 'code' ? 'apply' : mode === 'ask' ? 'compose' : mode, prompt: instruction, ws, tests: mode === 'read' && checks === true, act: channel, fence,
+    network: { ...net, browser },
     schema: mode === 'compose' ? POST_SCHEMA : mode === 'apply' ? APPLY_SCHEMA : null,
     dataDir: DATA_DIR, logBase: base,
     ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
@@ -1871,7 +1883,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       // Only fix runs may edit skills, and only when turned on: review and post runs read other people's PRs
       const mode = forced || (readOnly ? 'read' : 'apply');
       // Runs in a worktree are told what it lacks and where the user's clone is (a post's text needs no folder)
-      const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks, fence })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
+      const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks, fence, net: netNote(runNetwork(config, pr?.repo)) })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
       const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel, plugin, fence)];
       if (resume) args.push('--resume', resume);
       fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });

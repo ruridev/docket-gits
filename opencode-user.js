@@ -241,9 +241,10 @@ function plan({ config = {}, auth = {}, wellknown = [], settings = {}, stepModel
   }
   for (const id of ids) {
     const p = providerEndpoints(id, config, auth, env);
+    // Its keys still go to a run without the sandbox, which needs no hosts (runmode.js)
+    for (const n of p.env) names.add(n);
     if (p.problem) return out({ model, problem: p.problem });
     for (const e of p.endpoints) add(e);
-    for (const n of p.env) names.add(n);
   }
   // An organization's remote config, which OpenCode fetches when it starts
   for (const u of wellknown) add(endpointOf(u.href) || { host: u.hostname, port: 443 });
@@ -275,12 +276,13 @@ function parseRunHelp(text) {
   return { format: has('format') && /\bjson\b/.test(t), standalone: has('standalone'), server: has('server'), command: has('command'), title: has('title'), file: has('file'), auto: has('auto') };
 }
 
-// Why this OpenCode can't run docket-gits' runs, as the user can act on it, or null
-function capabilityProblem(caps, version) {
+// Why this OpenCode can't run docket-gits' runs, as the user can act on it, or null. fence: false where runs go without
+// the OS sandbox (runmode.js): a background service then has nothing to get around
+function capabilityProblem(caps, version, { fence = true } = {}) {
   const v = version ? `OpenCode ${version}` : 'This OpenCode';
   if (!caps) return `${v} did not answer \`opencode run --help\`, so docket-gits can't tell how to run it. Update OpenCode (opencode upgrade), or set the path of a working one.`;
   if (!caps.format) return `${v} lacks \`opencode run --format json\`, the events docket-gits reads a run from. Update OpenCode to 1.19.6 or later.`;
-  if (caps.server && !caps.standalone) return `${v} runs through a background service docket-gits can't fence, and lacks \`opencode run --standalone\`. Update OpenCode to a version that has it.`;
+  if (fence && caps.server && !caps.standalone) return `${v} runs through a background service docket-gits can't fence, and lacks \`opencode run --standalone\`. Update OpenCode to a version that has it.`;
   return null;
 }
 
@@ -302,10 +304,10 @@ function runHelp(bin) {
   return p;
 }
 
-/** What a run needs to know of the binary: { version, caps, problem }. */
-async function capabilities(bin) {
+/** What a run needs to know of the binary: { version, caps, problem }. fence: whether runs go in the OS sandbox. */
+async function capabilities(bin, { fence = true } = {}) {
   const [v, caps] = await Promise.all([version(bin), runHelp(bin)]);
-  return { version: v, caps, problem: capabilityProblem(caps, v) };
+  return { version: v, caps, problem: capabilityProblem(caps, v, { fence }) };
 }
 
 // Where OpenCode Desktop keeps the CLI it bundles (resources/opencode-cli of the Electron app). Windows as installed;
@@ -368,9 +370,10 @@ function read(settings = {}, env = process.env, home = os.homedir()) {
 }
 
 /** For the settings: what will run, shown to the user. Never a key, nor a path beyond the user's own home as ~. */
-async function describe(settings = {}, env = process.env, home = os.homedir()) {
+// fence: whether runs go in the OS sandbox here (runmode.js); without it a provider's hosts need not be known
+async function describe(settings = {}, env = process.env, home = os.homedir(), fence = require('./runmode').sandboxHere()) {
   const u = read(settings, env, home);
-  const c = await capabilities(u.bin);
+  const c = await capabilities(u.bin, { fence });
   const p = plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings, env });
   const v = c.version;
   const tilde = (f) => (f && f.startsWith(home) ? `~${f.slice(home.length).replaceAll('\\', '/')}` : f);
@@ -379,7 +382,7 @@ async function describe(settings = {}, env = process.env, home = os.homedir()) {
     files: u.files.map(tilde), errors: u.errors.map(tilde), model: p.model || null, defaultModel: Boolean(p.defaultModel), override: Boolean(p.override),
     providers: Object.keys(u.auth), local: p.local, remote: p.remote.map((r) => `${r.host}${r.port === 443 ? '' : `:${r.port}`}`),
     mcp: Object.keys(mcpServers(u.config).servers), plugins: pluginsOf(u.config),
-    noTitle: Boolean(c.caps && !c.caps.title), problem: (u.bin && c.problem) || p.problem || null,
+    noTitle: Boolean(c.caps && !c.caps.title), problem: (u.bin && c.problem) || (fence && p.problem) || null,
   };
 }
 

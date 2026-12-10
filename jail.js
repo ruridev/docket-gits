@@ -35,6 +35,32 @@ const available = () => (process.platform === 'darwin' ? fs.existsSync(SANDBOX_E
 // and a server inside is reached through a Unix socket (wrap's inward)
 const ownLoopback = process.platform === 'linux';
 
+// The loopback ports a fenced command may reach when the settings let runs use local ports (a database tests use):
+// any on macOS; on Linux, whose sandbox has a loopback of its own and reaches only the ports bridged in, the TCP ports
+// that listen on this PC's loopback (or on every address) as the command starts. A server started later is not covered
+const LOOPBACK_HEX = /^(0{8}|[0-9A-F]{6}7F|0{32}|0{24}01000000|0{16}FFFF0000(0{8}|[0-9A-F]{6}7F))$/;
+function localPorts({ platform = process.platform, read = (f) => fs.readFileSync(f, 'utf8') } = {}) {
+  if (platform === 'darwin') return '*';
+  const ports = new Set();
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let text = '';
+    try {
+      text = read(file);
+    } catch {
+      continue;
+    }
+    for (const line of text.split('\n').slice(1)) {
+      const [, local, , state] = line.trim().split(/\s+/);
+      const [addr, port] = String(local || '').split(':');
+      if (state === '0A' && LOOPBACK_HEX.test(String(addr).toUpperCase()) && port) ports.add(parseInt(port, 16));
+    }
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+// Port lists put together: '*' (any loopback port) if one of them is
+const mergePorts = (...lists) => (lists.includes('*') ? '*' : [...new Set(lists.flat().map(Number).filter((p) => p > 0 && p < 65536))]);
+
 // The real path of p (the sandbox matches real paths: /tmp is /private/tmp on macOS), or of its nearest
 // existing parent plus the rest, so a path made later is still covered
 function real(p, home = os.homedir()) {
@@ -137,4 +163,4 @@ function wrap(cmd, args, opts = {}) {
   return [process.execPath, [BRIDGE, 'outside', JSON.stringify(spec), cmd, ...args]];
 }
 
-module.exports = { available, ownLoopback, profile, bwrapArgs, wrap, real, SANDBOX_EXEC, BRIDGE };
+module.exports = { available, ownLoopback, localPorts, mergePorts, profile, bwrapArgs, wrap, real, SANDBOX_EXEC, BRIDGE };

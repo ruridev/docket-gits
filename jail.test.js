@@ -25,6 +25,23 @@ test('profile: real paths, quoted; ~ is the home folder; only the listed ports',
   assert.match(jail.profile({ ports: '*' }), /\(remote ip "localhost:\*"\)/);
 });
 
+test('localPorts: any loopback port on macOS; on Linux the ports listening on loopback or every address', () => {
+  assert.equal(jail.localPorts({ platform: 'darwin' }), '*');
+  const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n';
+  const files = {
+    '/proc/net/tcp': `${head}   0: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000 0 1\n   1: 00000000:0CEA 00000000:0000 0A 0 0 0 0 0 2\n   2: 0101A8C0:1F90 00000000:0000 0A 0 0 0 0 0 3\n   3: 0100007F:9C40 0100007F:1538 01 0 0 0 0 0 4\n`,
+    '/proc/net/tcp6': `${head}   0: 00000000000000000000000001000000:18EB 00000000000000000000000000000000:0000 0A 0 0 0 0 0 5\n   1: 0000000000000000FFFF00000100007F:2382 00000000000000000000000000000000:0000 0A 0 0 0 0 0 6\n`,
+  };
+  // 5432 on 127.0.0.1, 3306 on every address, 6379 on ::1, 9090 on ::ffff:127.0.0.1; not 8080 on 192.168.1.1, not a connection
+  assert.deepEqual(jail.localPorts({ platform: 'linux', read: (f) => files[f] }), [3306, 5432, 6379, 9090]);
+  assert.deepEqual(jail.localPorts({ platform: 'linux', read: () => { throw new Error('no /proc'); } }), []);
+});
+
+test('mergePorts: ports put together once; any port if one list is any', () => {
+  assert.deepEqual(jail.mergePorts([8080], [5432, 8080], []), [8080, 5432]);
+  assert.equal(jail.mergePorts([8080], '*'), '*');
+});
+
 test('the sandbox: nothing it runs can start outside it (apps, documents, Apple events, launchd)', { skip: (process.platform !== 'darwin' || !jail.available()) && 'macOS only' }, (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-jail-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -17,6 +17,19 @@ function connect(proxyPort, target) {
   });
 }
 
+test('startHostProxy: a *.name host lets the names under it through on its port, and nothing else', async (t) => {
+  const refused = [];
+  const proxy = await startHostProxy([{ host: '*.registry.example', port: 443 }], { log: (l) => refused.push(l) });
+  t.after(() => proxy.close());
+  for (const target of ['registry.example:443', 'evilregistry.example:443', 'npm.registry.example:80', 'npm.registry.example.evil.example:443']) {
+    const no = await connect(proxy.port, target);
+    assert.equal(no.status, 403, target);
+    no.socket.destroy();
+  }
+  assert.equal(refused.length, 4);
+  assert.ok(refused.every((l) => l.endsWith('not an allowed host')), refused.join('\n'));
+});
+
 test('startHostProxy: only the allowed host:port pairs, as a tunnel or forwarded; anything else refused before any lookup', async (t) => {
   const echo = net.createServer((s) => s.pipe(s));
   const echoPort = await listen(echo);

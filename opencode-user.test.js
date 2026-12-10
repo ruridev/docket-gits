@@ -67,6 +67,8 @@ test('plan: an address in the config wins, with {env:} filled in; one read from 
   assert.deepEqual(u.plan({ config: { model: 'openai/gpt', provider: { openai: { options: { baseURL: 'https://proxy.example/v1' } } } } }).remote, [{ host: 'proxy.example', port: 443 }]);
   assert.match(u.plan({ config: { model: 'corp/m', provider: { corp: { options: { baseURL: '{file:~/url.txt}' } } } } }).problem, /read from a file/);
   assert.match(u.plan({ config: { model: 'mystery/m' } }).problem, /provider "mystery"/);
+  // The key an unknown provider takes is still known, for a run without the sandbox
+  assert.deepEqual(u.plan({ config: { model: 'mystery/m', provider: { mystery: { env: ['MYSTERY_KEY'] } } } }).env, ['MYSTERY_KEY']);
   assert.match(u.plan({ config: {}, env: { OPENCODE_DISABLE_FREE_MODELS: '1' } }).problem, /names no model/);
   assert.match(u.plan({ config: { model: 'no-slash' } }).problem, /provider\/model/);
   assert.deepEqual(u.plan({ config: { model: 'azure/gpt', provider: { azure: { options: { resourceName: 'acme' } } } } }).remote, [{ host: 'acme.openai.azure.com', port: 443 }]);
@@ -134,6 +136,9 @@ test('parseRunHelp and capabilityProblem: what a version of opencode run offers,
   assert.equal(u.capabilityProblem(u.parseRunHelp(newHelp), '2.5.1'), null);
   assert.match(u.capabilityProblem(u.parseRunHelp('--title'), '0.9.0'), /^OpenCode 0\.9\.0 lacks `opencode run --format json`/);
   assert.match(u.capabilityProblem(u.parseRunHelp(newHelp.replace(/--standalone.*\n/, '')), '3.0.0'), /background service/);
+  // Without the OS sandbox (runmode.js) a background service has no fence to get around: it runs
+  assert.equal(u.capabilityProblem(u.parseRunHelp(newHelp.replace(/--standalone.*\n/, '')), '3.0.0', { fence: false }), null);
+  assert.match(u.capabilityProblem(u.parseRunHelp('--title'), '0.9.0', { fence: false }), /lacks `opencode run --format json`/);
   assert.match(u.capabilityProblem(null, null), /did not answer/);
 });
 

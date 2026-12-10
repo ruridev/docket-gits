@@ -394,6 +394,17 @@ test('deniedPaths: credentials and docket-gits\' data, plus what the workspace n
   for (const p of ['~/.ssh', '~/.config/gh', '~/.aws', '~/.config/gcloud', '~/.azure']) assert.ok(SECRET_PATHS.includes(p), p);
 });
 
+test('workspaceNote: what the sandbox lets commands reach is what the settings give the run', () => {
+  const ws = { cwd: '/w', branch: 'docket/pr-1', sourceClone: null };
+  const pr = { repo: 'acme/api', number: 1 };
+  const line = (net) => workspaceNote(ws, pr, { net }).split('\n').find((l) => l.startsWith('- Commands run in a sandbox'));
+  assert.match(line({ registries: true, localhost: true }), /reaches only package registries and local ports/);
+  assert.match(line({ registries: true, localhost: false }), /reaches only package registries; local ports .* are off/);
+  assert.match(line({ registries: false, localhost: true }), /reaches only local ports .*package registries are off for this repository/);
+  assert.match(line({ registries: false, localhost: false }), /there is no network/);
+  assert.match(workspaceNote(ws, pr, { fence: false }), /without a sandbox/);
+});
+
 test('agentKeyFiles: OpenCode\'s auth.json and the keys of every Hermes home, the one the settings name included', () => {
   const { agentKeyFiles, deniedPaths } = require('./workspace');
   const { inWorkspace } = require('./context');

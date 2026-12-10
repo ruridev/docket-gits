@@ -13,7 +13,9 @@
 //     read the Claude Code plugin they come in. A skill of the user's the run calls (/<skill> ...) is found in the
 //     user's Hermes skills folder (<Hermes home>/skills) and only it is copied too; -s is refused one-shot. Nothing
 //     else of the user's Hermes home is read;
-//   - the network is the model server's port and the run's docket-act socket (act.js), its only way to the Git hosting;
+//   - the network is the model server's port and the run's docket-act socket (act.js), its only way to the Git hosting,
+//     plus what the settings give every run (network): the package registries (through an allow-list proxy of the
+//     run's own, hostproxy.js), the local ports and the browser for Playwright;
 //   - the user's own Hermes folder, credentials, docket-gits data and other workspaces can't be read; only the run's
 //     home is writable, plus the worktree (and what a commit needs in the clone) for runs that change code or test;
 //   - --ignore-user-config and --ignore-rules: the user's config, AGENTS.md, memory and skills stay out.
@@ -29,6 +31,7 @@ const { spawn } = require('node:child_process');
 const jail = require('./jail');
 const { copyForHermes } = require('./skills');
 const { follow, takeUp, readText } = require('./runfollow');
+const { startHostProxy } = require('./hostproxy');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv } = require('./workspace');
 
 const EFFORTS = ['', 'none', 'low', 'medium', 'high'];
@@ -239,9 +242,11 @@ function copySkill(from, to) {
  * skillsDir: the user's Hermes skills folder, where a skill the prompt calls is found. logBase: <base>.out / .err get the output.
  * meta: what the run is (kind, repository, pull request, ...), the first line of its record.
  * fence: false runs it without the sandbox (no sandbox here, runmode.js). onSpawn(pid): the run started. Resolves to { ok, result, structured, error } (never rejects).
+ * network: what the settings let runs reach, as for Claude runs: { localhost (local ports), domains (package registries,
+ * on 443), browser (the Playwright gateway's ws endpoint, browser.js) }.
  * How many Hermes and OpenCode runs go at once on the PC, and when, is the server's (localgate.js).
  */
-function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true }) {
+function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true, network = {} }) {
   if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
@@ -268,17 +273,18 @@ function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, sche
   const bin = String(hermes.bin || 'hermes');
   const [cmd0, args0] = bin.endsWith('.js') ? [process.execPath, [bin, ...args]] : [bin, args];
   const writesWorktree = Boolean(ws?.gitDir) && (kind === 'apply' || tests);
-  const [cmd, cmdArgs] = !fence ? [cmd0, args0] : jail.wrap(cmd0, args0, {
+  const fenced = (proxy) => jail.wrap(cmd0, args0, {
     denyRead: [...deniedPaths(dataDir), ...userHermes(process.env, hermes.home), recordsDir(hermes)],
     allowWrite: [dirs.home, dirs.hermes, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
     denyWrite: [path.join(dirs.hermes, 'skills'), ...(writesWorktree ? commitDenies(ws) : [])],
-    ports: [portOf(base)],
+    ports: jail.mergePorts([portOf(base)], proxy ? [proxy.port] : [], network.localhost ? jail.localPorts() : [], network.browser ? [portOf(network.browser)] : []),
     sockets: act ? [act.socket] : [],
   });
   // Commits use the run's name and email and no hooks, as for Claude runs (agentEnv)
   const gitEnv = Object.fromEntries(Object.entries(agentEnv(process.env)).filter(([k]) => /^GIT_/.test(k)));
   // act: the run's docket-act (its socket, key and the folder of its command, first on PATH)
-  const env = { ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: dirs.tmp, TMP: dirs.tmp }), ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1', ...gitEnv };
+  const env = { ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: dirs.tmp, TMP: dirs.tmp }), ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1',
+    ...(network.browser && { PW_TEST_CONNECT_WS_ENDPOINT: network.browser }), ...gitEnv };
   return new Promise((resolve) => {
     const out = [];
     const err = [];
@@ -301,39 +307,53 @@ function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, sche
         record = null;
       }
     };
-    const finish = (res) => {
+    let proxy = null;
+    let timer = null;
+    const finish = async (res) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       tail?.stop();
+      await proxy?.close().catch(() => {});
       for (const f of [outFile, errFile]) if (f) fs.closeSync(f);
       try { record?.close(); } catch { /* already gone */ }
       fs.rmSync(run, { recursive: true, force: true });
       resolve(res);
     };
-    let child;
-    try {
-      // With log files the run writes its output there itself, so it goes on if the server stops (runfollow.js)
-      child = spawn(cmd, cmdArgs, { cwd: ws?.cwd || dirs.work, env, stdio: ['ignore', toFiles ? outFile : 'pipe', toFiles ? errFile : 'pipe'], detached: true, windowsHide: true });
-    } catch (e) {
-      return finish({ ok: false, error: `Hermes could not start: ${e.message}` });
-    }
-    const timer = setTimeout(() => {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-      finish({ ok: false, error: `Hermes gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
-    }, timeoutMs);
-    // What a later server needs to take the run up
-    if (child.pid) onSpawn(child.pid, { resumable: toFiles, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
-    if (toFiles) tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
-    else {
-      child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
-      child.stderr.on('data', (c) => err.push(c));
-    }
-    child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `Hermes was not found (${bin})` : e.message }));
-    child.on('close', (code) => {
-      tail?.stop();
-      finish(outcome(Buffer.concat(out).toString('utf8'), toFiles ? readText(`${logBase}.err`) : Buffer.concat(err).toString('utf8'), code, schema));
-    });
+    const launch = async () => {
+      // The registries: only through the run's own allow-list proxy (unfenced, nothing is held back anyway)
+      if (fence && network.domains?.length) {
+        proxy = await startHostProxy(network.domains.map((h) => ({ host: h, port: 443 })), {
+          log: (line) => { try { if (errFile) fs.writeSync(errFile, `docket-gits: ${line}\n`); } catch {} } });
+        const url = `http://127.0.0.1:${proxy.port}`;
+        Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
+      }
+      const [cmd, cmdArgs] = fence ? fenced(proxy) : [cmd0, args0];
+      let child;
+      try {
+        // With log files the run writes its output there itself, so it goes on if the server stops (runfollow.js)
+        child = spawn(cmd, cmdArgs, { cwd: ws?.cwd || dirs.work, env, stdio: ['ignore', toFiles ? outFile : 'pipe', toFiles ? errFile : 'pipe'], detached: true, windowsHide: true });
+      } catch (e) {
+        return finish({ ok: false, error: `Hermes could not start: ${e.message}` });
+      }
+      timer = setTimeout(() => {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+        finish({ ok: false, error: `Hermes gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
+      }, timeoutMs);
+      // What a later server needs to take the run up: none through a proxy or browser of this one (they would be gone)
+      if (child.pid) onSpawn(child.pid, { resumable: toFiles && !proxy && !network.browser, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
+      if (toFiles) tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
+      else {
+        child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
+        child.stderr.on('data', (c) => err.push(c));
+      }
+      child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `Hermes was not found (${bin})` : e.message }));
+      child.on('close', (code) => {
+        tail?.stop();
+        finish(outcome(Buffer.concat(out).toString('utf8'), toFiles ? readText(`${logBase}.err`) : Buffer.concat(err).toString('utf8'), code, schema));
+      });
+    };
+    launch().catch((e) => finish({ ok: false, error: `Hermes could not start: ${e.message}` }));
   });
 }
 

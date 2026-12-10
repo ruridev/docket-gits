@@ -25,7 +25,9 @@
 //     title calls (--title: one model call at a time);
 //   - the network is exactly the endpoints of the providers the run's model needs: loopback ports of a model server
 //     on this PC as they are, any other host only through the run's allow-list proxy (hostproxy.js). A provider whose
-//     hosts can't be told is refused. Plus the run's docket-act socket (act.js), its only way to the Git hosting;
+//     hosts can't be told is refused (fenced runs only: without the sandbox nothing is pinned). Plus the run's docket-act
+//     socket (act.js), its only way to the Git hosting, and what the settings give every run (network): the package
+//     registries (through the same proxy), the local ports and the browser for Playwright;
 //   - docket-gits data and other workspaces can't be read; only the run's home is writable, plus the worktree (and
 //     what a commit needs in the clone) for runs that change code or test.
 // OpenCode can't hold its answer to a schema either: the schema is asked for in the prompt and the last JSON object taken.
@@ -38,7 +40,7 @@ const { spawn } = require('node:child_process');
 const jail = require('./jail');
 const { copyForHermes, parseFrontMatter, declared } = require('./skills');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv } = require('./workspace');
-const { KINDS: TURNS, localBase, jsonIn, openRecord, skillOf } = require('./hermes');
+const { KINDS: TURNS, localBase, portOf, jsonIn, openRecord, skillOf } = require('./hermes');
 const user = require('./opencode-user');
 const { startHostProxy } = require('./hostproxy');
 const { follow, takeUp, readText } = require('./runfollow');
@@ -280,18 +282,21 @@ function linkConfig(home, env = process.env, userHome = os.homedir()) {
  * taken from the answer. skillsDirs: the user's Claude Code skills folders (the user's OpenCode ones are added here).
  * logBase: <base>.out / .err get the output. meta: what the run is (kind, repository, pull request, ...), the first
  * line of its record. fence: false runs it without the sandbox (no sandbox here, runmode.js). onSpawn(pid): the run started.
+ * network: what the settings let runs reach, as for Claude runs: { localhost (local ports), domains (package registries,
+ * on 443), browser (the Playwright gateway's ws endpoint, browser.js) }.
  * userEnv / userHome: where the user's OpenCode is looked for (tests). Resolves to { ok, result, structured, error }
  * (never rejects). How many run at once on the PC, and when, is the server's (localgate.js).
  */
-function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws, tests = false, schema = null, skillsDirs = [], dataDir: appData, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true, userEnv = process.env, userHome = os.homedir() }) {
+function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws, tests = false, schema = null, skillsDirs = [], dataDir: appData, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true, network = {}, userEnv = process.env, userHome = os.homedir() }) {
   if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'OpenCode runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run.' });
   const settings = { opencodeBin: opencode.bin, opencodeBaseUrl: opencode.baseUrl, opencodeModel: opencode.model };
   const u = user.read(settings, userEnv, userHome);
   if (!u.bin) return Promise.resolve({ ok: false, error: `OpenCode was not found (${String(opencode.bin || 'opencode on PATH')}). Install it, or set its path in Settings → This workspace.` });
   const net = user.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings, stepModel, env: userEnv });
-  if (net.problem) return Promise.resolve({ ok: false, error: net.problem });
+  // The hosts of the providers matter only to the sandbox: without it OpenCode reaches them as it would anyway
+  if (net.problem && fence) return Promise.resolve({ ok: false, error: net.problem });
   // What this version of opencode run offers (opencode-user.js capabilities): a missing need is refused, said so
-  return user.capabilities(u.bin).then((c) => (c.problem ? { ok: false, error: c.problem } : runWith(c.caps)));
+  return user.capabilities(u.bin, { fence }).then((c) => (c.problem ? { ok: false, error: c.problem } : runWith(c.caps)));
 
   function runWith(caps) {
   const spec = KINDS[kind] || KINDS.read;
@@ -342,6 +347,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   const env = {
     ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: dirs.tmp, TMP: dirs.tmp }),
     ...keys, ...pointers, ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, TMPDIR: dirs.tmp, LANG: 'C.UTF-8',
+    ...(network.browser && { PW_TEST_CONNECT_WS_ENDPOINT: network.browser }),
     XDG_CONFIG_HOME: (fence && linkConfig(home, userEnv, userHome)) || user.configBase(userEnv, userHome), XDG_DATA_HOME: dirs.data, XDG_CACHE_HOME: dirs.cache, XDG_STATE_HOME: dirs.state,
     OPENCODE_DB: path.join(dirs.data, 'opencode', 'opencode.db'),
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
@@ -394,9 +400,11 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
       resolve(res);
     };
     const launch = async () => {
-      // The providers off this PC: only through the run's own allow-list proxy (unfenced, nothing is held back anyway)
-      if (fence && net.remote.length) {
-        proxy = await startHostProxy(net.remote, { log: note });
+      // The providers off this PC and the registries: only through the run's own allow-list proxy (unfenced, nothing is
+      // held back anyway)
+      const hosts = [...net.remote, ...(network.domains || []).map((h) => ({ host: h, port: 443 }))];
+      if (fence && hosts.length) {
+        proxy = await startHostProxy(hosts, { log: note });
         const url = `http://127.0.0.1:${proxy.port}`;
         Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
       }
@@ -404,7 +412,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         denyRead: [...deniedForRun(appData, userEnv, userHome), ...hiddenUserOpenCode(userEnv, userHome), ...userPlugins(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
         allowWrite: [dirs.home, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
         denyWrite: [dirs.skills, ...(writesWorktree ? commitDenies(ws) : [])],
-        ports: [...net.local, ...(proxy ? [proxy.port] : [])],
+        ports: jail.mergePorts(net.local, proxy ? [proxy.port] : [], network.localhost ? jail.localPorts() : [], network.browser ? [portOf(network.browser)] : []),
         sockets: act ? [act.socket] : [],
       });
       let child;
@@ -418,8 +426,8 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         finish({ ok: false, error: `OpenCode gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
       }, timeoutMs);
-      // What a later server needs to take the run up: none through a proxy of this one (it would be gone)
-      if (child.pid) onSpawn(child.pid, { resumable: toFiles && !proxy, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
+      // What a later server needs to take the run up: none through a proxy or browser of this one (they would be gone)
+      if (child.pid) onSpawn(child.pid, { resumable: toFiles && !proxy && !network.browser, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
       if (toFiles) tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
       else {
         child.stdout.on('data', (c) => { out.push(c); toRecord(c); });

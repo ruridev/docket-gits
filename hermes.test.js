@@ -202,6 +202,18 @@ console.log(JSON.stringify({ type: 'result', exit_code: 0, text: 'thinking... ' 
   assert.equal(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('docket-gits-hermes-')).length, before);
 });
 
+test('runHermes: without the sandbox the same run, with the browser for Playwright the settings give runs; no proxy', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'fake-hermes.js');
+  fs.writeFileSync(bin, `const answer = JSON.stringify({ done: true, browser: process.env.PW_TEST_CONNECT_WS_ENDPOINT || null, proxy: Boolean(process.env.HTTPS_PROXY) });
+console.log(JSON.stringify({ type: 'result', exit_code: 0, text: answer }));`);
+  const res = await runHermes({ hermes: { bin, baseUrl: 'http://127.0.0.1:8080', model: 'm', runs: path.join(dir, 'records') }, kind: 'read', prompt: 'hi', ws: { cwd: dir }, fence: false,
+    network: { localhost: true, domains: ['registry.npmjs.org'], browser: 'ws://127.0.0.1:9/token' }, schema: { type: 'object', properties: { done: { type: 'boolean' } } }, dataDir: path.join(dir, 'data') });
+  assert.equal(res.ok, true, res.error);
+  assert.deepEqual(res.structured, { done: true, browser: 'ws://127.0.0.1:9/token', proxy: false });
+});
+
 test('sanitizeConfig: the AI is Claude Code or Hermes; Hermes calls only a model server on this PC', () => {
   assert.deepEqual(sanitizeConfig({ agent: 'hermes', hermesBaseUrl: 'http://127.0.0.1:8080', hermesEffort: 'low', hermesModel: 'qwen' }), { agent: 'hermes', hermesBaseUrl: 'http://127.0.0.1:8080', hermesEffort: 'low', hermesModel: 'qwen' });
   assert.deepEqual(sanitizeConfig({ agent: 'gpt', hermesBaseUrl: 'http://example.com:8080', hermesEffort: 'max', hermesBin: 'a\nb' }), {});
