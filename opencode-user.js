@@ -316,8 +316,8 @@ function desktopBins(env = process.env, home = os.homedir(), platform = process.
   return ['/opt/OpenCode/resources/opencode-cli'];
 }
 
-// The opencode to run: the settings' (a path, or a name looked up on PATH), else `opencode` on PATH, else the CLI of
-// OpenCode Desktop. null: not found
+// The opencode to run: the settings' (a path, or a name looked up on PATH), else `opencode` on PATH, else, when the
+// setting is empty or the default name `opencode`, the CLI of OpenCode Desktop. null: not found
 function findBin(setting = '', env = process.env, home = os.homedir(), platform = process.platform) {
   const want = String(setting || '').trim() || 'opencode';
   if (path.isAbsolute(want) || want.includes('/') || want.includes('\\')) return fs.existsSync(want) ? path.resolve(want) : null;
@@ -330,7 +330,7 @@ function findBin(setting = '', env = process.env, home = os.homedir(), platform 
       } catch {}
     }
   }
-  if (String(setting || '').trim()) return null;
+  if (want !== 'opencode') return null;
   return desktopBins(env, home, platform).find((p) => fs.existsSync(p)) || null;
 }
 

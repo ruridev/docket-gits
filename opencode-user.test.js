@@ -153,6 +153,10 @@ test('findBin: OpenCode Desktop\'s bundled CLI when there is no opencode on PATH
   fs.mkdirSync(path.dirname(cli), { recursive: true });
   fs.writeFileSync(cli, '');
   assert.equal(u.findBin('', { PATH: '', LOCALAPPDATA: h }, h, 'win32'), cli);
+  // The default name, as saved settings hold it, finds it too
+  assert.equal(u.findBin('opencode', { PATH: '', LOCALAPPDATA: h }, h, 'win32'), cli);
+  // Another name the user set is not replaced by it
+  assert.equal(u.findBin('opencode-dev', { PATH: '', LOCALAPPDATA: h }, h, 'win32'), null);
   // A path the user set that isn't there is not replaced by another
   assert.equal(u.findBin(path.join(h, 'none.exe'), { PATH: '', LOCALAPPDATA: h }, h, 'win32'), null);
   assert.equal(u.desktopBins({}, '/home/a', 'darwin')[0], '/Applications/OpenCode.app/Contents/Resources/opencode-cli');
