@@ -277,13 +277,14 @@ test('kept step skills: a run starts with the text itself, given the pull reques
   assert.throws(() => layers.copyKept(saved, 'kept:zz-gone', dir), { code: 'unknown' });
 });
 
-test('the setup step: docket-gits runs it itself with its own step skill; a repository\'s setup command moves onto it once', () => {
+test('the setup step: its own step skill by default, or one of the user\'s of its shapes; a repository\'s setup command moves onto it once', () => {
   assert.equal(layers.stepRef({}, 'setup', 'alice/api'), 'docket-gits:step-setup');
   assert.equal(layers.slotProblem({}, 'setup', 'docket-gits:step-setup'), null);
   assert.equal(layers.slotProblem({}, 'setup', 'docket-gits:step-review').code, 'stepMismatch');
-  // No skill of the user's fits it, not even one that declares its shapes: no model runs this step
-  const cfg = userSkills({ 'zz-my-setup': decl('step', 'worktree', 'setup-result') });
-  assert.match(layers.slotProblem(cfg, 'setup', 'zz-my-setup').params.what, /runs this step itself/);
+  // A skill of the user's that declares its shapes fits it (setupstep.js runs what it gives in the setup sandbox)
+  const cfg = userSkills({ 'zz-my-setup': decl('step', 'worktree', 'setup-result'), 'zz-review': decl('step', 'pull-request', 'findings') });
+  assert.equal(layers.slotProblem(cfg, 'setup', 'zz-my-setup'), null);
+  assert.equal(layers.slotProblem(cfg, 'setup', 'zz-review').code, 'stepMismatch');
   assert.equal(layers.checkAnswer('setup-result', { ok: false, output: 'npm ERR! 404' }), null);
   assert.match(layers.checkAnswer('setup-result', { output: 'x' }), /ok/);
   const old = { repos: { 'alice/api': { setup: 'npm ci', test: 'npm test' }, 'alice/web': { setup: '  ' } }, stepsNotice: [] };

@@ -51,12 +51,14 @@ function parseFrontMatter(src) {
   return { meta, body: m[2].trim() };
 }
 
-// What a SKILL.md's metadata declares: { layer, input, output, uses: [names] }, or null when it declares no layer
+// What a SKILL.md's metadata declares: { layer, input, output, uses: [names] } (and command: the shell command of a
+// setup skill that runs without a model, docket-gits-command), or null when it declares no layer
 function declared(meta = {}) {
   const m = meta.metadata && typeof meta.metadata === 'object' ? meta.metadata : {};
   const layer = m['docket-gits-layer'];
   if (!LAYERS.includes(layer)) return null;
-  return { layer, input: m['docket-gits-input'] || null, output: m['docket-gits-output'] || null, uses: String(m['docket-gits-uses'] || '').split(/\s+/).filter(Boolean) };
+  const command = typeof m['docket-gits-command'] === 'string' && m['docket-gits-command'].trim() ? m['docket-gits-command'].trim() : null;
+  return { layer, input: m['docket-gits-input'] || null, output: m['docket-gits-output'] || null, uses: String(m['docket-gits-uses'] || '').split(/\s+/).filter(Boolean), ...(command && { command }) };
 }
 
 // A function skill that is one docket-act action: the same in every run, never copied or replaced

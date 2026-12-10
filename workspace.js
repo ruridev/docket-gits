@@ -500,30 +500,17 @@ function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 
   });
 }
 
-// The repository's setup command (config repos[repo].setup), run by the server in the worktree before the run.
-// The command is the user's, but what it installs and how is up to the pull request (lockfile, .npmrc, install
-// code), so it runs in jail.js's sandbox like a run: it can't read credentials or docket-gits' data, writes only the
-// worktree, the package cache and its own temp folder, and reaches the network only through setup-proxy.js,
-// which lets it read registries (adding the user's registry tokens itself) and nothing else.
-// sandbox: { port, proxy (its URL with this command's secret), certFile, userconfig, denyRead } from the server; without it (no OS sandbox here) the command
-// is not run, and the run goes on without it. extra: the user's env vars for runs (runEnv).
-// unfenced: run it anyway, without the sandbox or the proxy, as the user (runmode.js: easy mode)
-// ponytail: runs every time; pnpm/bundle are quick when installed
-function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
-  if (!command || !command.trim()) return Promise.resolve({ ok: true });
-  if (!sandbox && !unfenced) return Promise.resolve({ ok: true, skipped: true });
-  const tmp = path.join(home, 'tmp', 'setup');
-  for (const dir of [tmp, path.join(home, 'cache'), ...(sandbox ? PNPM_LOCKS : [])]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // The env of a run without what only claude needs (its API keys, cloud credentials). Every https request ends at
-  // the proxy, so tools trust its authority only
+// The environment of a setup command: a run's without what only claude needs (its API keys, cloud credentials), and
+// never the variables the workspace's registry credentials are read from (sandbox.hide), even when the user's run env
+// sets them. In the sandbox every https request ends at the setup proxy, so tools trust its authority only
+function setupEnvOf({ env = process.env, extra = {}, home = homeNow(), tmp, sandbox = null }) {
   const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
-  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs });
+  if (!sandbox) return { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  for (const k of sandbox.hide || []) delete base[k];
   const { proxy } = sandbox;
   const ca = sandbox.certFile;
   // CI: no terminal to answer prompts. pnpm asks before replacing a node_modules installed with another store
   // (and pnpm 10 reads its confirmModulesPurge setting from no env var or user config), then gives up
-  // The variables the workspace's registry credentials are read from never reach the command (sandbox.hide)
-  for (const k of sandbox.hide || []) delete base[k];
   const setupEnv = { ...base, CI: 'true', TMPDIR: tmp, npm_config_userconfig: sandbox.userconfig,
     NODE_EXTRA_CA_CERTS: ca, SSL_CERT_FILE: ca, CURL_CA_BUNDLE: ca, GIT_SSL_CAINFO: ca, REQUESTS_CA_BUNDLE: ca, PIP_CERT: ca,
     ...Object.fromEntries(['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'npm_config_proxy', 'npm_config_https_proxy'].map((k) => [k, proxy])),
@@ -534,8 +521,26 @@ function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 
   // git settings that name a program, over any repository config git finds (env outranks it)
   const gitPins = { 'core.hooksPath': '/dev/null', 'gc.auto': '0', 'core.sshCommand': 'ssh', 'core.fsmonitor': 'false', 'core.askPass': '', 'core.gitProxy': '',
     'credential.helper': '', 'protocol.ext.allow': 'never', 'diff.external': '', 'core.pager': 'cat', 'uploadpack.packObjectsHook': '' };
-  Object.assign(setupEnv, { GIT_CONFIG_COUNT: String(Object.keys(gitPins).length), GIT_CONFIG_NOSYSTEM: '1',
+  return Object.assign(setupEnv, { GIT_CONFIG_COUNT: String(Object.keys(gitPins).length), GIT_CONFIG_NOSYSTEM: '1',
     ...Object.fromEntries(Object.entries(gitPins).flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])) });
+}
+
+// The repository's setup command (config repos[repo].setup), run by the server in the worktree before the run.
+// The command is the user's, but what it installs and how is up to the pull request (lockfile, .npmrc, install
+// code), so it runs in jail.js's sandbox like a run: it can't read credentials or docket-gits' data, writes only the
+// worktree, the package cache and its own temp folder, and reaches the network only through setup-proxy.js,
+// which lets it read registries (adding the user's registry tokens itself) and nothing else.
+// sandbox: { port, proxy (its URL with this command's secret), certFile, userconfig, denyRead, hide } from the server; without it (no OS sandbox here) the command
+// is not run, and the run goes on without it. extra: the user's env vars for runs (runEnv).
+// unfenced: run it anyway, without the sandbox or the proxy, as the user (runmode.js: easy mode)
+// ponytail: runs every time; pnpm/bundle are quick when installed
+function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
+  if (!command || !command.trim()) return Promise.resolve({ ok: true });
+  if (!sandbox && !unfenced) return Promise.resolve({ ok: true, skipped: true });
+  const tmp = path.join(home, 'tmp', 'setup');
+  for (const dir of [tmp, path.join(home, 'cache'), ...(sandbox ? PNPM_LOCKS : [])]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const setupEnv = setupEnvOf({ env, extra, home, tmp, sandbox });
+  if (!sandbox) return runCommand(shellOf(command), { cwd, env: setupEnv, timeoutMs });
   const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp, ...PNPM_LOCKS],
     denyWrite: [path.join(cwd, '.git')], ports: [sandbox.port] });
   return runCommand({ cmd, args }, { cwd, env: setupEnv, timeoutMs });
@@ -588,4 +593,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { setupEnvOf, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

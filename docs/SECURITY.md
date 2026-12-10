@@ -133,6 +133,15 @@ What it installs and how is up to the pull request (the lockfile, `.npmrc`, inst
 - On Linux the sandbox has a network of its own with nothing in it but its loopback; docket-gits carries only the proxy's port into it (over a Unix socket, `jail-bridge.js`).
 - Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows outside Docker) the setup command is not run in safe mode, and the run goes on without it. In easy mode it runs as you, without the sandbox or the proxy, with your own tool config: registry credentials are not added then.
 
+### Setup skills of your own
+
+A repository can pick a step skill of yours for its setup step (**Step skills per repository**) when it declares the step's layer, input and output (`docket-gits-layer: step`, `docket-gits-input: worktree`, `docket-gits-output: setup-result`). Whatever skill it is, what runs in the worktree is one shell command, run by docket-gits in the sandbox above, through the setup proxy:
+
+- A skill that declares `docket-gits-command: <command>` under metadata: docket-gits runs that command, with no model.
+- Any other: an AI run of the skill reads the worktree and answers with the command, then docket-gits runs it. That run can only read (no tool that runs a command, no `docket-act`) and reaches only its model, as other runs do. A model is reached with requests the setup proxy never lets through (it only reads registries), so the AI itself is never in the setup sandbox; only its command is.
+
+The risk is the setup command's, and a little more for an AI skill. The command, or the install code it starts, can fetch anything from the listed private registries through the proxy, and could send out what it can read slowly through what it fetches; it never sees a token. An AI skill picks its command after reading files the pull request's author wrote, who could word them to steer it to another command; that command still runs only in this sandbox. Pick an AI setup skill only for repositories where you would accept any setup command a pull request suggests.
+
 ### Registry credentials
 
 **Settings → Claude settings → Registry credentials** lists, per workspace, the registries setup commands sign in to (`https://host/path/`) and where each token is read from: an environment variable of the server, or a file (an `.npmrc`, a `pip.conf` / `pip.ini`, a Maven `settings.xml` with the `<server>` id, or a file holding only the token). Only the server reads them, each time a setup command starts, so a changed token is used from the next setup on.

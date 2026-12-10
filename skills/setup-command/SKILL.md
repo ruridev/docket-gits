@@ -1,6 +1,6 @@
 ---
 name: setup-command
-description: Runs the repository's setup command in the worktree, as it was set in docket-gits' settings, and says whether it worked. A function skill of docket-gits that docket-gits runs itself, without a model; an AI never runs it.
+description: Runs the repository's setup command in the worktree, as it was set in docket-gits' settings, and says whether it worked. A function skill of docket-gits that docket-gits runs itself, without a model; an AI never runs it. A setup step skill of the user's own can give another command instead (docket-gits-command, or an AI run that answers with one).
 disable-model-invocation: true
 metadata:
   docket-gits-layer: function

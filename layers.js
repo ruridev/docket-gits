@@ -147,8 +147,8 @@ const checkAnswer = (output, answer) => (OUTPUTS[output] ? OUTPUTS[output](answe
 
 // The slots: the steps of the two flows that an AI runs, each with its input and output, and the plugin's step skill
 // it uses unless the settings (steps) pick another. off: the slot is empty until the user picks a skill for it.
-// server: docket-gits runs the step itself, without a model (setup: the repository's setup command, as set), so only
-// docket-gits' own step skills of its shapes fit it
+// server: what the step runs, the server runs (setup: one shell command in the setup sandbox, setupstep.js); its
+// default skill needs no model
 const SLOTS = {
   setup: { flow: 'setup', input: 'worktree', output: 'setup-result', skill: 'step-setup', server: true },
   review: { flow: 'review', input: 'pull-request', output: 'findings', skill: 'step-review' },
@@ -257,7 +257,6 @@ function slotProblem(cfg, slot, ref) {
   if (!want || !ref) return null;
   const problem = (code, what) => ({ code, params: { step: slot, skill: ref, what } });
   let decl;
-  if (want.server && !ref.startsWith(PREFIX)) return problem('stepMismatch', 'docket-gits runs this step itself, without a model, so only its own setup skill fits it');
   if (ref.startsWith(KEPT)) {
     const k = keptSkill(cfg, ref);
     if (!k) return problem('stepNotFound', `docket-gits keeps no moved text named ${ref.slice(KEPT.length)}`);
