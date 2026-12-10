@@ -4,6 +4,7 @@
 
 const { execFile, execFileSync } = require('node:child_process');
 const { readTail } = require('./logs');
+const { killTree } = require('./liveruns');
 
 function isAlive(pid) {
   try {
@@ -83,14 +84,9 @@ async function reapWorktree(dir) {
   }
 }
 
+// The run and what it started (its process group; on Windows, its process tree)
 function killRun(pid) {
-  try {
-    process.kill(-pid, 'SIGTERM');
-  } catch {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {}
-  }
+  killTree(pid);
 }
 
 function waitForExit(pid) {

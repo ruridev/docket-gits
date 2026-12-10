@@ -40,6 +40,7 @@ const opencodeUser = require('./opencode-user');
 const localgate = require('./localgate');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
+const { createLiveRuns } = require('./liveruns');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 const { startRelays } = require('./relay');
 const { checkMounts } = require('./mounts');
@@ -56,6 +57,8 @@ const logDir = () => wsFile('logs');
 const projectCacheFile = () => wsFile('sprint-cache.json');
 // What fix runs handed back (patches, replies...), waiting for the user to publish them
 const resultsDir = () => wsFile('results');
+// The runs no card keeps (requirement flow steps, checks, readings): the next server stops what is left of them
+const liveRuns = createLiveRuns(path.join(DATA_DIR, 'live-runs.json'));
 const auth = createAuth({ file: path.join(DATA_DIR, 'auth.json'), cookie: 'docket_gits_session', header: 'x-docket' });
 
 // Bump when the "before you use" notice changes significantly (asks everyone to accept again)
@@ -1734,8 +1737,12 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
     dataDir: DATA_DIR, logBase: base,
     ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
-    onSpawn: (pid) => key && updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, [agent]: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) }),
+    onSpawn: (pid) => {
+      if (!key) return liveRuns.add((spawned = pid), logName);
+      updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, [agent]: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) });
+    },
   };
+  let spawned = 0;
   // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from the user's OpenCode skill
   // folders and Claude Code's. OpenCode runs the user's own setup (opencode-user.js): the override of older settings,
   // if kept, and a step's own model are all docket-gits gives it of the model
@@ -1745,6 +1752,7 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
     : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: ai?.model || config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
       skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
   return started.then((res) => {
+    if (spawned) liveRuns.remove(spawned);
     try {
       const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
       fs.writeFileSync(`${base}.log`, `exit=${res.ok ? 0 : 1}\n--- stdout\n${read(`${base}.out`)}\n--- stderr\n${read(`${base}.err`)}`, { mode: 0o600 });
@@ -1775,6 +1783,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       child = spawn('claude', args, { cwd: ws.cwd, env: { ...env, ...(channel && { ...channel.env, PATH: actPath(channel, env.PATH) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
       fs.closeSync(out);
       fs.closeSync(err);
+      if (!key && child.pid) liveRuns.add(child.pid, logName);
       child.on('error', (e) => resolve({ ok: false, error: e.message }));
       const seen = {};
       const reaper = setInterval(() => reapLeftovers(child.pid, `${base}.out`, seen), 10 * 1000);
@@ -1786,6 +1795,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
         killRun(child.pid);
       }, minutes * 60 * 1000);
       child.on('close', async (code) => {
+        if (!key) liveRuns.remove(child.pid);
         clearInterval(reaper);
         clearTimeout(limit);
         // Finish before resolving: the next run in this worktree must not start while leftovers are being stopped
@@ -3387,6 +3397,9 @@ function main() {
   // Settings, state and logs are private to this user
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   fs.chmodSync(DATA_DIR, 0o700);
+  // Before any run starts: the runs an earlier server left would go on beside the ones started again here
+  const left = liveRuns.reap();
+  if (left.length) console.log(`docket-gits: stopped ${left.length} run(s) an earlier server left running`);
   const migrated = workspaces.migrate(DATA_DIR);
   app = readJson(workspaces.appFile(DATA_DIR), {});
   for (const item of workspaces.list(DATA_DIR)) openWorkspace(item);
