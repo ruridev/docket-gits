@@ -25,9 +25,12 @@ ENV DISABLE_AUTOUPDATER=1
 
 WORKDIR /app
 COPY --chown=node:node . .
-# The folders compose mounts, made here so they belong to the user the server runs as
+# The folders compose mounts, and the ones above them, made here so they belong to the user the server runs as:
+# a folder Docker makes for a mount belongs to root, and then the agents can't write next to it (OpenCode's
+# ~/.local/state and ~/.cache, beside the mounted ~/.local/share/opencode and ~/.config/opencode)
 RUN mkdir -p /var/lib/docket-gits /work /home/node/.claude/projects /home/node/.claude/skills /home/node/.claude/plugins \
-  && chown -R node:node /var/lib/docket-gits /work /home/node/.claude
+    /home/node/.config/opencode /home/node/.local/share/opencode /home/node/.local/state /home/node/.cache \
+  && chown -R node:node /var/lib/docket-gits /work /home/node/.claude /home/node/.config /home/node/.local /home/node/.cache
 USER node
 
 # Settings, state and logs (DOCKET_DATA) and the clones and worktrees (DOCKET_HOME) live in one volume
