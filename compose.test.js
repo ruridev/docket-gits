@@ -21,3 +21,12 @@ test('compose.yaml: the Hermes home is DOCKET_GITS_HERMES_HOME, else Hermes\' ow
   // Windows users are told how to name theirs
   assert.match(setup, /DOCKET_GITS_HERMES_HOME=\$env:LOCALAPPDATA\\hermes"/);
 });
+
+test('compose.yaml and setup: any Docker engine with Compose v2; the host\'s name in the container is checked, not assumed', () => {
+  assert.doesNotMatch(setup, /You need \[Docker Desktop\]/);
+  assert.match(setup, /Docker engine with Compose v2/);
+  assert.match(setup, /getent hosts host\.docker\.internal/);
+  assert.match(compose, /getent hosts host\.docker\.internal/);
+  // An engine with another name for the host can say so
+  assert.match(compose, /DOCKET_RELAY_HOST: \$\{DOCKET_RELAY_HOST:-host\.docker\.internal\}/);
+});

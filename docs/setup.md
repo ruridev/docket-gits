@@ -17,7 +17,7 @@ AI runs, setup commands, the browser for Playwright, OpenCode and Hermes run onl
 
 Without Docker, a workspace on Windows can still be switched to **easy mode** (**Settings → This workspace → Run mode**): every step then runs on Windows without the sandbox, as you, at your own risk. Use it only for your own requirements and repositories; what it opens is in [Run mode](usage.md#run-mode) and [SECURITY.md](SECURITY.md#run-modes-safe-and-easy). In the default safe mode those steps don't run, and their cards link here.
 
-You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [Rancher Desktop](https://rancherdesktop.io/) (with the `moby` engine), Claude Code on Windows (only to make a sign-in token), and a clone of this repository. In PowerShell, in the clone:
+You need a Docker engine with Compose v2 (`docker compose version` prints v2 or later; for example [Docker Desktop](https://www.docker.com/products/docker-desktop/), [Rancher Desktop](https://rancherdesktop.io/) with its `moby` engine, or Docker Engine in WSL), Claude Code on Windows (only to make a sign-in token), and a clone of this repository. In PowerShell, in the clone:
 
 1. Pick the image. There is one per AI agent, built from the same `Dockerfile`, so you download and build only what you use:
 
@@ -63,6 +63,7 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [R
    - **GitHub login**: put `GH_TOKEN` in **Token environment variable**.
    - **Working directory**: `/work`. It is the folder `work` next to `compose.yaml` (set `DOCKET_GITS_WORKDIR` in `.env` to use another folder of yours).
    - A model server on this PC (llama-server, Ollama, LM Studio, ...) for OpenCode or Hermes: add its port to `.env` as `DOCKET_RELAY=8080` (several: `8080,11434`) and start again. Inside the container the server is then at `http://127.0.0.1:8080`, the same address your OpenCode config uses on Windows. For Hermes, put that address in the settings.
+     The container reaches it at `host.docker.internal`. Docker Desktop and Rancher Desktop give the container that name for your PC; other engines (Docker Engine in WSL or on Linux, for example) may not. Check with `docker run --rm alpine getent hosts host.docker.internal`: if it prints nothing, uncomment `extra_hosts` in `compose.yaml`. An engine that uses another name for your PC can set it as `DOCKET_RELAY_HOST`.
    - OpenCode: **Settings → This workspace → AI** shows the `opencode` of the image, its version, the model your config names and the hosts runs may reach. A cloud provider needs no relay: runs reach its hosts through docket-gits' allow-list proxy.
 
 What the container sees of your PC:
