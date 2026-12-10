@@ -332,6 +332,25 @@ test('runOpenCode: a newer OpenCode (a background service, no --command) runs on
   assert.deepEqual(config.mcp, { servers: { tracker: { type: 'remote', url: 'https://mcp.example.com', disabled: true } } });
 });
 
+test('runOpenCode: a run without tools gets the text of the skills its skill uses, since it can\'t read their files', async (t) => {
+  const dir = tmp(t, 'docket-opencode-');
+  const u = fakeUser(dir, CLOUD);
+  const bin = fakeBin(dir);
+  const run = (kind) => runOpenCode({ opencode: { bin, runs: path.join(dir, 'records') }, kind, prompt: '/docket-gits-step-check the checks below\n\n[]', ws: { cwd: dir }, userEnv: u.env, userHome: u.home, fence: false, dataDir: path.join(dir, 'data'),
+    schema: { type: 'object', properties: { done: { type: 'boolean' } } } });
+  const res = await run('compose');
+  assert.equal(res.ok, true, res.error);
+  const request = res.structured.args.at(-1);
+  assert.deepEqual(res.structured.args.slice(5, 7), ['--command', 'docket-gits-step-check']);
+  // step-check uses check-requirement: its instructions and its answer block, in the request, after the step's own input
+  assert.match(request, /^the checks below\n\n\[\]/);
+  assert.match(request, /### docket-gits-check-requirement\n/);
+  assert.match(request, /Check a requirement before the work starts/);
+  assert.match(request, /<docket-requirement-check>/);
+  // A run that can read files reads them itself
+  assert.doesNotMatch((await run('read')).structured.args.at(-1), /docket-gits-check-requirement/);
+});
+
 test('runOpenCode: an OpenCode that lacks what docket-gits needs is refused with what to do', async (t) => {
   const dir = tmp(t, 'docket-opencode-');
   const u = fakeUser(dir, CLOUD);

@@ -37,7 +37,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const jail = require('./jail');
-const { copyForHermes } = require('./skills');
+const { copyForHermes, parseFrontMatter, declared } = require('./skills');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv } = require('./workspace');
 const { KINDS: TURNS, localBase, jsonIn, openRecord, skillOf } = require('./hermes');
 const user = require('./opencode-user');
@@ -185,6 +185,29 @@ function skillText(dir) {
   return `${text}\n\nBase directory for this skill: ${dir.replaceAll('\\', '/')}`;
 }
 
+// The skills a skill uses (docket-gits-uses), and the ones they use, as text for a run that can't read files (compose:
+// every tool is off): a step skill says to follow another's SKILL.md, so their instructions go in the request. A used
+// skill is looked for next to the skill, then among docket-gits' own copies for the run (named docket-gits-<name>)
+function usedSkillsText(dir, ownDir) {
+  const seen = new Set([path.basename(dir)]);
+  const parts = [];
+  const visit = (from, depth) => {
+    let uses = [];
+    try {
+      uses = declared(parseFrontMatter(fs.readFileSync(path.join(from, 'SKILL.md'), 'utf8')).meta)?.uses || [];
+    } catch {}
+    for (const name of uses) {
+      const found = [path.join(path.dirname(from), name), path.join(ownDir, `docket-gits-${name}`), path.join(ownDir, name)].find((d) => fs.existsSync(path.join(d, 'SKILL.md')));
+      if (!found || seen.has(path.basename(found))) continue;
+      seen.add(path.basename(found));
+      parts.push(`### ${path.basename(found)}\n\n${skillText(found)}`);
+      if (depth < 4) visit(found, depth + 1);
+    }
+  };
+  visit(dir, 0);
+  return parts.length ? `\n\n## The skills it uses\n\nThis run can't read files, so the instructions of the skills it says to follow are here: follow them from this text.\n\n${parts.join('\n\n')}\n` : '';
+}
+
 // The plugin files of the user's OpenCode config folder (and the packages installed there): hidden from runs, so the
 // user's plugins don't start in them, whatever the version
 function userPlugins(env = process.env, home = os.homedir()) {
@@ -252,6 +275,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   const sent = `${prompt}${schema ? `\n\nAnswer with one JSON object and nothing else, as the last thing you write. It must follow this JSON schema:\n${JSON.stringify(schema)}` : ''}\n`;
   let request = skill ? sent.replace(/^\/[\w.:-]+[ \t]*\n?/, '') : sent;
   if (skill && !caps.command) request = `${skillText(skill.dir || path.join(dirs.skills, skill.name))}\n\n${request}`;
+  if (skill && spec === KINDS.compose) request += usedSkillsText(skill.dir || path.join(dirs.skills, skill.name), dirs.skills);
   const files = [];
   if (Buffer.byteLength(request) > ARG_MAX) {
     if (!caps.file) {
