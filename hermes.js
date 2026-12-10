@@ -28,7 +28,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const jail = require('./jail');
 const { copyForHermes } = require('./skills');
-const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv } = require('./workspace');
+const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv } = require('./workspace');
 
 const EFFORTS = ['', 'none', 'low', 'medium', 'high'];
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -261,7 +261,7 @@ function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, sche
   // Commits use the run's name and email and no hooks, as for Claude runs (agentEnv)
   const gitEnv = Object.fromEntries(Object.entries(agentEnv(process.env)).filter(([k]) => /^GIT_/.test(k)));
   // act: the run's docket-act (its socket, key and the folder of its command, first on PATH)
-  const env = { ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1', ...gitEnv };
+  const env = { ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: dirs.tmp, TMP: dirs.tmp }), ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, HERMES_HOME: dirs.hermes, TMPDIR: dirs.tmp, LANG: 'C.UTF-8', PYTHONDONTWRITEBYTECODE: '1', ...gitEnv };
   return new Promise((resolve) => {
     const out = [];
     const err = [];

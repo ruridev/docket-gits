@@ -26,6 +26,15 @@ test('agentEnv: keeps what claude and toolchains need, drops secrets, leaves gh 
   assert.equal(env.GIT_CONFIG_KEY_0, 'core.hooksPath');
 });
 
+test('agentEnv: on Windows keeps what programs need to start and PowerShell to find commands, in any case', () => {
+  const user = { PATH: 'C:\\bin', Path: 'C:\\bin', PATHEXT: '.COM;.EXE', SystemRoot: 'C:\\Windows', COMSPEC: 'C:\\Windows\\cmd.exe', GITHUB_TOKEN: 'w' };
+  const win = agentEnv(user, { home: '/d', platform: 'win32' });
+  for (const k of ['PATHEXT', 'SystemRoot', 'COMSPEC']) assert.equal(win[k], user[k], k);
+  assert.ok(!('GITHUB_TOKEN' in win));
+  const mac = agentEnv(user, { home: '/d', platform: 'darwin' });
+  for (const k of ['PATHEXT', 'SystemRoot', 'COMSPEC']) assert.ok(!(k in mac), k);
+});
+
 test('agentEnv: pnpm keeps the versions it fetches for packageManager in the cache, not in the user\'s pnpm home', () => {
   const env = agentEnv({ PATH: '/bin', PNPM_HOME: '/Users/u/Library/pnpm' }, { home: '/d' });
   assert.equal(env.PNPM_HOME, '/d/cache/pnpm-home');

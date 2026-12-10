@@ -21,6 +21,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const jail = require('./jail');
+const { windowsEnv } = require('./workspace');
 
 // Older Playwright brings an older Chromium. ponytail: fixed floor, raise it as old versions age out
 const MIN = [1, 45];
@@ -123,7 +124,7 @@ function launchJailed({ pkg, proxyPort, home, denyRead, script = path.join(__dir
   // Only what Chromium needs: none of the server's env (tokens) reaches it
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || 'en_US.UTF-8', TMPDIR: tmp,
     // What programs on Windows can't start without
-    ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot, USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, TEMP: tmp, TMP: tmp }) };
+    ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: tmp, TMP: tmp }) };
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';

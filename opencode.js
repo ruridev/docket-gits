@@ -37,7 +37,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const jail = require('./jail');
 const { copyForHermes, parseFrontMatter, declared } = require('./skills');
-const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv } = require('./workspace');
+const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv } = require('./workspace');
 const { KINDS: TURNS, localBase, jsonIn, openRecord, skillOf } = require('./hermes');
 const user = require('./opencode-user');
 const { startHostProxy } = require('./hostproxy');
@@ -304,6 +304,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   const keys = Object.fromEntries(net.env.filter((n) => userEnv[n]).map((n) => [n, userEnv[n]]));
   const pointers = Object.fromEntries(['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR'].filter((n) => userEnv[n]?.trim()).map((n) => [n, path.resolve(userEnv[n].trim())]));
   const env = {
+    ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: dirs.tmp, TMP: dirs.tmp }),
     ...keys, ...pointers, ...(act && act.env), PATH: [act?.bin, process.env.PATH].filter(Boolean).join(path.delimiter), HOME: dirs.home, TMPDIR: dirs.tmp, LANG: 'C.UTF-8',
     XDG_CONFIG_HOME: (fence && linkConfig(home, userEnv, userHome)) || user.configBase(userEnv, userHome), XDG_DATA_HOME: dirs.data, XDG_CACHE_HOME: dirs.cache, XDG_STATE_HOME: dirs.state,
     OPENCODE_DB: path.join(dirs.data, 'opencode', 'opencode.db'),

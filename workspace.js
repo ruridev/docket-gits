@@ -88,12 +88,21 @@ function runEnv(text) {
   return Object.fromEntries(String(text || '').split('\n').map((line) => line.match(/^\s*([A-Za-z_]\w*)\s*=(.*)$/)).filter(Boolean).map(([, k, v]) => [k, v.trim()]));
 }
 
+// What programs on Windows can't run without, none of it secret: without PATHEXT PowerShell finds no command by its
+// name and opens an .exe it is given as a document (no output, no exit code); without SystemRoot many can't start.
+// Names on Windows are any case, so they are matched so
+const WINDOWS_KEEP = /^(PATHEXT|SystemRoot|SystemDrive|windir|ComSpec|USERPROFILE|USERNAME|APPDATA|LOCALAPPDATA|ProgramData|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|CommonProgramW6432|PSModulePath|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|OS|TEMP|TMP)$/i;
+function windowsEnv(env = process.env, platform = process.platform) {
+  return platform === 'win32' ? Object.fromEntries(Object.entries(env).filter(([k]) => WINDOWS_KEEP.test(k))) : {};
+}
+
 // extra: runEnv(); it can't replace the values below, which keep the run away from the user's token, hooks and caches
-function agentEnv(env, { home = homeNow(), extra = {} } = {}) {
+function agentEnv(env, { home = homeNow(), extra = {}, platform = process.platform } = {}) {
   const clouds = Object.entries(CLOUD_KEEP).filter(([flag]) => env[flag]).map(([, keep]) => keep);
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => ENV_KEEP.test(k) || clouds.some((keep) => keep.test(k))));
   const cache = path.join(home, 'cache');
   return {
+    ...windowsEnv(env, platform),
     ...out,
     // claude's Bash tool stops a command after 2 minutes by default, too short for a test suite that boots an app;
     // runEnv can change these
@@ -593,4 +602,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { setupEnvOf, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
