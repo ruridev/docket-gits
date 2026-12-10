@@ -880,7 +880,7 @@ test('GET /fonts/pixel.ttf: serves the theme font, 404 for any other file', asyn
   }
 });
 
-test("CSP: only the app's own pages may frame it, unless DOCKET_FRAME_ANCESTORS names others", async () => {
+test("CSP: only the app's own pages may frame it, whatever the environment says; the page talks to no parent window", async () => {
   const frameOf = async (extra) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
     const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
@@ -893,7 +893,9 @@ test("CSP: only the app's own pages may frame it, unless DOCKET_FRAME_ANCESTORS 
     }
   };
   assert.equal(await frameOf({}), "'self'");
-  assert.equal(await frameOf({ DOCKET_FRAME_ANCESTORS: "'self' http://127.0.0.1:8000" }), "'self' http://127.0.0.1:8000");
+  assert.equal(await frameOf({ DOCKET_FRAME_ANCESTORS: "'self' http://127.0.0.1:8000" }), "'self'");
+  // Links open as links: no messages to or from a page that frames this one
+  for (const f of ['main.js', 'app.js', 'flowpage.js', 'plan.js']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, f), 'utf8'), /postMessage|addEventListener\('message'|docket:(portal|open)/, f);
 });
 
 test('POST /api/auth/setup: answers 413 to a body over 1 MB, before any session check', async () => {

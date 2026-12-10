@@ -54,9 +54,6 @@ const projectCacheFile = () => wsFile('sprint-cache.json');
 // What fix runs handed back (patches, replies...), waiting for the user to publish them
 const resultsDir = () => wsFile('results');
 const auth = createAuth({ file: path.join(DATA_DIR, 'auth.json'), cookie: 'docket_gits_session', header: 'x-docket' });
-// Only this app's own pages may frame it, unless DOCKET_FRAME_ANCESTORS names others (for example a local page of
-// yours that embeds it). X-Frame-Options can't allow-list, so use CSP only
-const FRAME_ANCESTORS = process.env.DOCKET_FRAME_ANCESTORS?.trim() || "'self'";
 
 // Bump when the "before you use" notice changes significantly (asks everyone to accept again)
 const CONSENT_VERSION = 2;
@@ -2814,8 +2811,8 @@ const JS = 'text/javascript; charset=utf-8';
 const PAGE_FILES = { '/lanes.js': JS, '/flowsteps.js': JS, '/login.css': CSS, '/login.js': JS, '/style.css': CSS, '/theme.js': JS, '/i18n.js': JS, '/app.js': JS, '/flowpage.js': JS, '/plan.js': JS, '/main.js': JS };
 
 // Scripts only from this server, none inline. Images may come from anywhere (avatars, images in PR text); images
-// cannot run code
-const CSP = `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors ${FRAME_ANCESTORS}`;
+// cannot run code. Only this app's own pages may frame it (X-Frame-Options can't say 'self' for every path, so CSP only)
+const CSP = `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'`;
 
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
