@@ -37,6 +37,7 @@ const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = 
 const hermes = require('./hermes');
 const opencode = require('./opencode');
 const opencodeUser = require('./opencode-user');
+const hermesUser = require('./hermes-user');
 const localgate = require('./localgate');
 const { createRunMemory } = require('./runmemory');
 const { lanesOf, cleanLanes } = require('./lanes');
@@ -1577,13 +1578,15 @@ function sanitizeConfig(body) {
   else if ('hermesHome' in out) out.hermesHome = denyPath(out.hermesHome) || '';
   if ('hermesRuns' in out && out.hermesRuns.trim() && !denyPath(out.hermesRuns)) delete out.hermesRuns;
   else if ('hermesRuns' in out) out.hermesRuns = denyPath(out.hermesRuns) || '';
+  // What happened to Hermes' older model server and model settings (hermes-user.js migrateOld): written by the server
+  delete out.hermesMoved;
   if ('opencodeBaseUrl' in out && out.opencodeBaseUrl.trim() && !hermes.localBase(out.opencodeBaseUrl)) delete out.opencodeBaseUrl;
   if ('opencodeBin' in out && (/[\r\n]/.test(out.opencodeBin) || out.opencodeBin.length > 300)) delete out.opencodeBin;
   if ('opencodeModel' in out && (/[\r\n]/.test(out.opencodeModel) || out.opencodeModel.length > 200)) delete out.opencodeModel;
   // What happened to the older model server and model settings (opencode-user.js migrateOld): written by the server
   delete out.opencodeMoved;
-  // Hosts the user lets OpenCode runs reach (opencode-user.js plan): host or host:port, nothing else
-  if ('opencodeHosts' in out) out.opencodeHosts = [...new Set(out.opencodeHosts.filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i.test(h.trim())).map((h) => h.trim().toLowerCase()))].slice(0, 50);
+  // Hosts the user lets OpenCode and Hermes runs reach (opencode-user.js, hermes-user.js plan): host or host:port, nothing else
+  for (const k of ['opencodeHosts', 'hermesHosts']) if (k in out) out[k] = [...new Set(out[k].filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i.test(h.trim())).map((h) => h.trim().toLowerCase()))].slice(0, 50);
   if ('opencodeRuns' in out && out.opencodeRuns.trim() && !denyPath(out.opencodeRuns)) delete out.opencodeRuns;
   else if ('opencodeRuns' in out) out.opencodeRuns = denyPath(out.opencodeRuns) || '';
   if ('lanes' in out) {
@@ -1638,12 +1641,15 @@ let running = 0;
 // its local steps wait inside the run instead
 const enqueue = (job) => queue.push({ local: false, ...job, ws: W() });
 const localJob = (agent = config.agent) => usesLocalModel(agent);
-// Whether runs of agent use a model on this PC: always for Hermes; for OpenCode when every endpoint of the model the
-// user's OpenCode uses is on this PC (a cloud provider's runs don't take a place of the PC's local-model limit)
+// Whether runs of agent use a model on this PC: for OpenCode and Hermes when every endpoint of the model the user's
+// OpenCode or Hermes uses is on this PC (a cloud provider's runs don't take a place of the PC's local-model limit)
 function usesLocalModel(agent, stepModel = '') {
-  if (agent !== 'opencode') return localgate.usesLocalModel(agent);
-  const u = opencodeUser.read({ opencodeBin: config.opencodeBin });
-  const p = opencodeUser.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings: config, stepModel });
+  if (!localgate.usesLocalModel(agent)) return false;
+  let p;
+  if (agent === 'opencode') {
+    const u = opencodeUser.read({ opencodeBin: config.opencodeBin });
+    p = opencodeUser.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings: config, stepModel });
+  } else p = hermesUser.planOf(hermesUser.read(config), { settings: config, stepModel });
   return !p.problem && p.remote.length === 0 && p.local.length > 0;
 }
 // The PC-wide limit of local-model runs and the free memory one needs (workspaces.APP_KEYS)
@@ -1824,12 +1830,12 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
   let spawned = 0;
   let measured = 0;
   // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from the user's OpenCode skill
-  // folders and Claude Code's. OpenCode runs the user's own setup (opencode-user.js): the override of older settings,
-  // if kept, and a step's own model are all docket-gits gives it of the model
+  // folders and Claude Code's. Both run the user's own setup (opencode-user.js, hermes-user.js): the override of older
+  // settings, if kept, and a step's own model are all docket-gits gives them of the model
   const started = agent === 'opencode'
     ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns, hosts: config.opencodeHosts }, stepModel: ai?.model || '',
       skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] })
-    : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: ai?.model || config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
+    : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns, hosts: config.hermesHosts }, stepModel: ai?.model || '',
       skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
   return started.then(async (res) => {
     if (spawned) liveRuns.remove(spawned);
@@ -3272,13 +3278,12 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { running, lines: logLines(text) });
   }
   if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
-  // The models of a model server for Hermes (only one on this PC; docket-gits only reads the list)
-  if (req.method === 'GET' && url.pathname === '/api/hermes/models') {
-    try {
-      return send(res, 200, { models: await hermes.listModels(url.searchParams.get('url') || config.hermesBaseUrl) });
-    } catch (e) {
-      return send(res, 502, { error: e.message });
-    }
+  // The user's own Hermes as a run would use it (hermes-user.js describe): its config, model and where runs would
+  // connect. Read only; never a key. bin, home and hosts: the values being edited (unsaved) in the settings
+  if (req.method === 'GET' && url.pathname === '/api/hermes') {
+    const q = (k, v) => (url.searchParams.has(k) ? url.searchParams.get(k) : v);
+    const hosts = url.searchParams.has('hosts') ? url.searchParams.get('hosts').split('\n').map((h) => h.trim()).filter(Boolean) : config.hermesHosts;
+    return send(res, 200, hermesUser.describe({ ...config, hermesBin: q('bin', config.hermesBin), hermesHome: q('home', config.hermesHome), hermesHosts: hosts }));
   }
   // The user's own OpenCode as a run would use it (opencode-user.js describe): where it is, its version, its model and
   // where runs would connect. Read only; never a key. bin: the path being edited (unsaved) in the settings
@@ -3618,6 +3623,15 @@ function openWorkspace({ id, name }) {
   if (moved.changed) {
     writeJson(path.join(dir, 'config.json'), saved);
     if (moved.failed.length) console.error(`settings: could not move ${moved.failed.join(', ')} onto the steps; kept as they were`);
+  }
+  // The model server and model Hermes had in older settings: dropped when they are what the user's own Hermes uses
+  // already, else kept as an override (hermes-user.js migrateOld). Once, saved right away; the settings say which
+  if (saved.hermesMoved === undefined && (saved.hermesBaseUrl || saved.hermesModel)) {
+    const m = hermesUser.migrateOld(saved, hermesUser.read(saved));
+    Object.assign(saved, m.saved);
+    if (!m.saved.hermesBaseUrl) for (const k of ['hermesBaseUrl', 'hermesModel']) delete saved[k];
+    writeJson(path.join(dir, 'config.json'), saved);
+    console.log(`settings: Hermes' earlier model server and model were ${m.moved === 'kept' ? 'kept as an override' : 'dropped: your Hermes uses them already'}`);
   }
   // The model server and model OpenCode had in older settings: dropped when they are what the user's own OpenCode
   // uses already, else kept as an override (opencode-user.js migrateOld). Once, saved right away; the settings say which

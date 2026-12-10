@@ -127,19 +127,24 @@ const DEFAULT_CONFIG = {
   splitBranch: '',
   // The AI of this workspace's runs: claude (Claude Code), hermes (Hermes Agent; hermes.js) or opencode (OpenCode;
   // opencode.js), the last two being the ways to a local model.
-  // Hermes: its command, the model server on this PC it calls, the model, and --reasoning (empty: Hermes' default)
+  // Hermes: the user's own, run with their own config.yaml and provider keys (hermes-user.js). Its command and
+  // --reasoning (empty: the user's config's). hermesBaseUrl and hermesModel: a model server on this PC and its model,
+  // only as the override kept from older settings (no field sets them; the settings can remove them)
   agent: 'claude',
   hermesBin: 'hermes',
   hermesBaseUrl: '',
   hermesModel: '',
   hermesEffort: '',
-  // The user's own Hermes home, whose skills folder Hermes runs take their skills from (read only, copied into the
-  // run). Empty: where Hermes itself looks: HERMES_HOME, else %LOCALAPPDATA%\hermes on Windows, ~/.hermes elsewhere
-  // (hermesHome in hermes.js)
+  // The user's own Hermes home, whose config, credentials and plugins Hermes runs use and whose skills folder they take
+  // their skills from (read only). Empty: where Hermes itself looks: HERMES_HOME, else %LOCALAPPDATA%\hermes on
+  // Windows, ~/.hermes elsewhere (hermesHome in hermes-user.js)
   hermesHome: '',
   // Where the record of each Hermes run (its stream-json events, one jsonl file per run) is kept, never deleted by
   // docket-gits. Empty: runs/docket-gits in the Hermes home above
   hermesRuns: '',
+  // Hosts Hermes runs may reach besides those docket-gits can tell from the user's config (host or host:port, 443 by
+  // default): for a provider whose hosts it can't tell, which in the sandbox is refused without them
+  hermesHosts: [],
   // OpenCode (agent: opencode; opencode.js): the user's own, run with their own config (opencode-user.js). Its command
   // (a name on PATH or a path), and where the record of each run (its --format json events, one jsonl file per run) is
   // kept, never deleted by docket-gits. Empty: runs/docket-gits in OpenCode's data folder (~/.local/share/opencode).

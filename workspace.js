@@ -41,7 +41,8 @@ const SECRET_PATHS = ['~/.ssh', '~/.config/gh', '~/Library/Keychains', '/Library
 
 // The keys of the other agents a workspace can run: OpenCode's auth.json (in its data folder, opencode-user.js) and the
 // .env and auth.json of every Hermes home Hermes could use (hermes.js userHermes), the one the settings name
-// (hermesHome) included. An OpenCode run still reads its own auth.json (opencode.js lets it through)
+// (hermesHome) included. An OpenCode run still reads its own auth.json (opencode.js lets it through), and a Hermes run
+// the auth.json of the Hermes home it uses (hermes.js deniedForRun); .env no run reads
 function agentKeyFiles(env = process.env, cfg = current()?.config) {
   const homes = ['~/.hermes', '~/AppData/Local/hermes', env.HERMES_HOME?.trim() && path.resolve(env.HERMES_HOME.trim()),
     env.LOCALAPPDATA?.trim() && path.join(env.LOCALAPPDATA.trim(), 'hermes'), denyPath(cfg?.hermesHome)].filter(Boolean);

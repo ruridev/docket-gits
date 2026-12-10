@@ -880,7 +880,7 @@ test('upgrade: the npmrc earlier settings used (~/.npmrc when empty) becomes reg
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'opencode-user.js', 'hostproxy.js', 'localgate.js', 'runmemory.js', 'skills.js', 'layers.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js', 'flowsteps.js', 'merging.js', 'commitrules.js', 'basesuggest.js', 'registries.js', 'setupstep.js', 'liveruns.js', 'testfail.js', 'repeats.js', 'runfollow.js', 'detach.js', 'donechecks.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'hermes-user.js', 'opencode.js', 'opencode-user.js', 'hostproxy.js', 'localgate.js', 'runmemory.js', 'skills.js', 'layers.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js', 'flowsteps.js', 'merging.js', 'commitrules.js', 'basesuggest.js', 'registries.js', 'setupstep.js', 'liveruns.js', 'testfail.js', 'repeats.js', 'runfollow.js', 'detach.js', 'donechecks.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -2289,6 +2289,11 @@ setTimeout(() => process.exit(1), 60000);
     const headers = await signUp(port, data);
     const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
       .then(async (r) => ({ status: r.status, body: await r.json() }));
+    // Older settings' model server and model differ from the user's Hermes (it has no config here): kept as an override,
+    // which the settings show; a run then uses that model server on this PC, so it is a local-model run
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8')).hermesMoved, 'kept');
+    const hm = (await call('/api/hermes')).body;
+    assert.deepEqual([hm.override, hm.model, hm.local, hm.remote, hm.file, hm.problem], [true, 'local-model', [8080], [], null, null]);
     const other = (await call('/api/workspaces', { method: 'POST', body: { name: 'Personal', copyFrom: 'default' } })).body.workspace.id;
     const newReq = async (ws) => (await call('/api/requirements', { ws, method: 'POST', body: { kind: 'paste', repo: 'acme/api', base: 'main', text: '# Export\nUsers export orders as CSV.' } })).body.id;
     const waits = async (ws) => (await call('/api/board', { ws })).body.waits;

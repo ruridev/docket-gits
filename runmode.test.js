@@ -75,9 +75,12 @@ test('runs: the setup command is skipped only when asked to run fenced where the
 });
 
 test('runs: Hermes without the sandbox goes on to its own checks', async () => {
-  // Here: no model server set, so nothing is started
-  const unfenced = await runHermes({ hermes: {}, prompt: 'x', ws: { cwd: tmp() }, fence: false });
-  assert.match(unfenced.error, /model server/);
+  // Here: a Hermes home whose config lets Hermes pick its provider, which the sandbox would refuse; without it the run
+  // goes on, to a hermes that isn't there
+  const home = tmp();
+  fs.writeFileSync(path.join(home, 'config.yaml'), 'model:\n  default: m\n');
+  const unfenced = await runHermes({ hermes: { bin: path.join(home, 'missing-hermes'), home }, prompt: 'x', ws: { cwd: tmp() }, fence: false });
+  assert.match(unfenced.error, /was not found/);
 });
 
 test("runs: docket-act's defense rules are the same with or without the sandbox", async () => {

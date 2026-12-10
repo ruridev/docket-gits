@@ -24,7 +24,7 @@ Needs Node.js 22+, macOS, Linux or Windows (without an OS sandbox there: see [Wi
 
 - **You already use OpenCode**: pick OpenCode in the settings, and there is nothing else to set up. docket-gits finds your `opencode` and runs it with your own config, provider, model and keys; it gives it only the skills and the work folder. Settings show which `opencode`, its version, the model it will use and the hosts its runs may reach.
 - **Claude Code**: logged in, as you use it.
-- **Hermes Agent**: with a model server on your PC.
+- **Hermes Agent**: the one you already use, run with your own config, provider, model and keys.
 
 ```bash
 git clone https://github.com/ruridev/docket-gits.git
