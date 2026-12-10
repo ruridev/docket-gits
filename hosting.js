@@ -125,4 +125,7 @@ function gitOnly({ git, login = () => '' }) {
   };
 }
 
-module.exports = { READS, tokenSource, github, gitOnly };
+// The environment variable gh itself would sign in with on github.com (GH_TOKEN before GITHUB_TOKEN), or ''
+const envTokenName = (env = process.env) => ['GH_TOKEN', 'GITHUB_TOKEN'].find((k) => (env[k] || '').trim()) || '';
+
+module.exports = { READS, tokenSource, envTokenName, github, gitOnly };

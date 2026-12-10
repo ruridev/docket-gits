@@ -817,6 +817,33 @@ test('filterByAuthors: does not throw when config has non-string values', () => 
   assert.deepEqual(filterByAuthors([{ author: { login: 'a' } }, { author: { login: '1' } }], [1, null]), [{ author: { login: '1' } }]);
 });
 
+test("upgrade from before workspaces: a GitHub token in the environment stays the workspace's sign-in, not a gh account", async () => {
+  const start = async (env) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
+    const data = path.join(dir, 'data');
+    // Settings as a docket-gits from before workspaces left them, at the top of its data folder
+    fs.mkdirSync(data, { recursive: true });
+    fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ workdir: path.join(dir, 'src'), authors: ['bob'] }));
+    const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+    const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, PORT: String(port), PATH: '', ...env } });
+    try {
+      await new Promise((resolve) => child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve()));
+      return JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8'));
+    } finally {
+      child.kill();
+    }
+  };
+  const viaGh = await start({ GH_TOKEN: 'fake-token-a', GITHUB_TOKEN: 'fake-token-b' });
+  assert.equal(viaGh.ghTokenEnv, 'GH_TOKEN');
+  assert.equal(viaGh.ghUser, undefined);
+  assert.equal((await start({ GITHUB_TOKEN: 'fake-token-b' })).ghTokenEnv, 'GITHUB_TOKEN');
+  // Without one, gh's account is asked for (no gh on PATH here: nothing is pinned)
+  const none = await start({ GH_TOKEN: '  ' });
+  assert.equal(none.ghTokenEnv, undefined);
+  assert.equal(none.ghUser, undefined);
+  assert.deepEqual(none.authors, ['bob']);
+});
+
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
   for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'opencode-user.js', 'hostproxy.js', 'localgate.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js', 'flowsteps.js', 'merging.js', 'commitrules.js', 'basesuggest.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));

@@ -18,7 +18,7 @@ const flow = require('./flow');
 const flowsteps = require('./flowsteps');
 const flowsettings = require('./flowsettings');
 const { sampleViews } = require('./flowtexts');
-const { tokenSource, github, gitOnly } = require('./hosting');
+const { tokenSource, envTokenName, github, gitOnly } = require('./hosting');
 const merging = require('./merging');
 const commitrules = require('./commitrules');
 const basesuggest = require('./basesuggest');
@@ -3329,10 +3329,13 @@ function startWorkspace() {
   }
 }
 
-// A docket-gits from before workspaces keeps working with the gh account it used: the default workspace is pinned
-// to it, so switching gh's active account later can't move that workspace to another login
+// A docket-gits from before workspaces keeps working with the GitHub sign-in it used: the token gh read from the
+// server's environment (GH_TOKEN, GITHUB_TOKEN) stays the workspace's token variable; else the default workspace is
+// pinned to gh's account, so switching gh's active account later can't move that workspace to another login
 function pinGitHubUser(w) {
   if (w.saved.ghUser || w.saved.ghTokenEnv) return;
+  const env = envTokenName();
+  if (env) return inWorkspace(w, () => setConfig({ ghTokenEnv: env }));
   execFile('gh', ['api', 'user', '--jq', '.login'], {}, (err, stdout) => {
     const login = !err && stdout.trim();
     if (login && /^[\w-]+$/.test(login)) inWorkspace(w, () => setConfig({ ghUser: login }));

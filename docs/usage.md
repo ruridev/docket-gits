@@ -240,7 +240,7 @@ A workspace is a world of its own on one PC, for example one for work and one fo
 - **Shared by all**: the sign-in, the theme, the display language, the screen refresh interval, how many AI runs the PC runs at once, and the local-model limit and memory check.
 - **Keep running**: switching only changes what the page shows. Runs, polling and auto mode of the other workspaces go on (polling and auto mode only while some page shows that workspace).
 - **New workspaces** start empty or with a copy of another workspace's settings (not its board or data). After that the two are independent, except that you can [import requirement checks](#requirements) from one into another.
-- **The first start** after updating moves your settings and data into a workspace named **Default**, and pins it to the `gh` account you are signed in with. Nothing is lost; its clones and worktrees stay where they were.
+- **The first start** after updating moves your settings and data into a workspace named **Default**, and keeps the GitHub sign-in it used: when the server has `GH_TOKEN` (or `GITHUB_TOKEN`) in its environment, that variable becomes the workspace's **Token environment variable**; otherwise the workspace is pinned to the `gh` account you are signed in with. Nothing is lost; its clones and worktrees stay where they were.
 
 ### GitHub login per workspace
 
