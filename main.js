@@ -15,16 +15,20 @@ async function runMine(key, mode, decisions) {
   load();
 }
 
-// Refetch only while open. Auto-follow the end only when already viewing the end
-async function openLog(key) {
+// A card's run log
+const openLog = (key) => openLogAt(`/api/log?key=${encodeURIComponent(key)}`);
+
+// A log ({ running, lines } at url), read again every few seconds while the run goes on and the dialog is open.
+// Auto-follow the end only when already viewing the end
+async function openLogAt(url) {
   const dlg = $('#log-dlg');
   const pre = dlg.querySelector('pre');
   pre.textContent = tr('loading');
   dlg.showModal();
-  const token = (openLog.token = {});
-  while (dlg.open && openLog.token === token) {
+  const token = (openLogAt.token = {});
+  while (dlg.open && openLogAt.token === token) {
     try {
-      const { running, lines } = await api(`/api/log?key=${encodeURIComponent(key)}`);
+      const { running, lines } = await api(url);
       const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
       pre.textContent = lines.length ? lines.join('\n') : running ? tr('noOutputYet') : tr('runEnded');
       if (atBottom) pre.scrollTop = pre.scrollHeight;

@@ -230,11 +230,13 @@ function reqTabBody(r, tab, part) {
   const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${esc(rd.code || '—')}</td>
     <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>` : '—'}</td>
     <td>${rd.findings ? rd.findings.length : '—'}</td></tr>`).join('');
-  return `<div class="form-row"><label>${tr('rf.now')}</label><div class="chips">${reqChips(r, part)}<span class="chip">${esc(reqStep(j.step, j))}</span></div></div>
+  // The run going on now (live) and those that ended open in the log dialog, read again while it runs
+  const logButton = (log, label) => `<button data-flow-log="${esc(log)}" data-flow-req="${esc(r.id)}">${label}</button>`;
+  return `<div class="form-row"><label>${tr('rf.now')}</label><div class="chips">${reqChips(r, part)}<span class="chip">${esc(reqStep(j.step, j))}</span>${j.live ? logButton(j.live.log, tr('log')) : ''}</div></div>
     ${j.pr ? `<div class="form-row"><label>${tr('rf.pr')}</label><span>${reqPrHtml(part.repo, j.pr)}</span></div>` : ''}
     ${j.gate ? `<div class="form-row"><label>${tr('rf.gate')}</label><span>${j.gate.off ? tr('rf.gateOff') : j.gate.risky.length ? `${j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(' ')}${j.gate.approved ? ` <span class="chip ok">${tr('rf.approved')}</span>` : ''}` : tr('rf.gateClear')}</span></div>` : ''}
     ${rows ? `<table class="repos req-rounds"><thead><tr><th>${tr('rf.round')}</th><th>${tr('rf.code')}</th><th>${tr('rf.tests')}</th><th>${tr('rf.findings')}</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
-    ${j.logs?.length ? `<details><summary class="muted">${tr('rf.logs', { n: j.logs.length })}</summary><ul>${j.logs.map((l) => `<li><code>${esc(l)}</code></li>`).join('')}</ul></details>` : ''}`;
+    ${j.logs?.length ? `<details><summary class="muted">${tr('rf.logs', { n: j.logs.length })}</summary><ul>${j.logs.map((l) => `<li>${logButton(l, `<code>${esc(l)}</code>`)}</li>`).join('')}</ul></details>` : ''}`;
 }
 
 function renderReqDialog() {
@@ -337,9 +339,10 @@ const readFileText = (file) => new Promise((resolve, reject) => {
 // The hash the start gate pins: of exactly the text on screen (SHA-256 hex, as the server computes it)
 const sha256Hex = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-req-open], [data-req-new], [data-req-attn], [data-req-tab], [data-req-part-tab], #req-dlg [data-close], #req-new-dlg [data-close], [data-req-add], [data-req-start], [data-req-save], [data-req-check], [data-req-held], [data-req-restart], [data-req-del], [data-req-read]');
+  const t = ev.target.closest('[data-req-open], [data-flow-log], [data-req-new], [data-req-attn], [data-req-tab], [data-req-part-tab], #req-dlg [data-close], #req-new-dlg [data-close], [data-req-add], [data-req-start], [data-req-save], [data-req-check], [data-req-held], [data-req-restart], [data-req-del], [data-req-read]');
   if (!t) return;
   if (t.dataset.reqOpen) return openReqDialog(t.dataset.reqOpen);
+  if (t.dataset.flowLog) return openLogAt(`/api/flow/log?id=${encodeURIComponent(t.dataset.flowReq)}&log=${encodeURIComponent(t.dataset.flowLog)}`);
   if (t.matches('[data-req-new]')) return openReqNew();
   if (t.matches('[data-req-attn]')) {
     reqAttnOnly = !reqAttnOnly;

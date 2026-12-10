@@ -144,6 +144,23 @@ test('runFlow: plan, code, push, review loop, tests, gate, merge and report, mer
   assert.equal(mergeOpen(req, { repo: 'alice/shop', number: 12, mine: true, flow: req.id, headSha: SHA('1') }), false);
 });
 
+test('runFlow: the log of the run going on is the job\'s live one, and joins its logs once the run ended', async () => {
+  const req = pinnedReq();
+  const w = world(req);
+  const seen = [];
+  const run = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => {
+    opts.onLog(`${role}-now`);
+    seen.push([role, req.job.live?.log]);
+    const res = await run(role, prompt, opts);
+    return res;
+  };
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(seen.map(([role, live]) => live === `${role}-now`), seen.map(() => true));
+  assert.equal(job.live, null);
+});
+
 test('runFlow: failing tests and findings that ask for a change go back to code with what to fix', async () => {
   const req = pinnedReq();
   const w = world(req, { tests: [false, true, true], findings: [[], [{ severity: 'must', title: 'No test for empty name', body: 'x', fix: 'add one' }], [{ severity: 'nit', title: 'style' }]] });

@@ -2338,11 +2338,12 @@ function flowDeps(whole, index = 0) {
     prWorktree,
     // mode show: it reads and may run the tests and the browser, and its docket-act only reads (no commit goes out)
     // step: a step the user added (flowsteps.js), run with its own skill as the step of its slot (role)
-    run: async (role, prompt, { ws, pr, mode, tag, step }) => {
+    run: async (role, prompt, { ws, pr, mode, tag, step, onLog }) => {
       const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, step?.id || role);
       // Its skill is checked again just before it runs: it may have changed or gone since it was picked
       const blocked = step ? addedStepProblem(config, step) : layers.stepProblem(config, role, req.repo);
       if (blocked) return { ok: false, error: layers.problemText(blocked) };
+      onLog?.(name);
       // A question-and-answer step reads no code and so has no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
@@ -2950,6 +2951,19 @@ async function handleWorkspace(req, res, url) {
     } catch {}
     return send(res, 200, { running: !!run, lines: logLines(text) });
   }
+  // A log of a requirement's flow: only one of its own runs (one going on now, live, or one that ended)
+  if (req.method === 'GET' && url.pathname === '/api/flow/log') {
+    const r = requirementOf(String(url.searchParams.get('id') || ''));
+    const name = String(url.searchParams.get('log') || '');
+    const jobs = r ? flow.partsOf(r).map((p) => p.job).filter(Boolean) : [];
+    const running = jobs.some((j) => j.live?.log === name);
+    if (!name || !(running || jobs.some((j) => (j.logs || []).includes(name)))) return send(res, 404, { error: E('requirementGone') });
+    let text = '';
+    try {
+      text = readTail(path.join(logDir(), `${name}.${running ? 'out' : 'log'}`));
+    } catch {}
+    return send(res, 200, { running, lines: logLines(text) });
+  }
   if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
   // The models of a model server for Hermes (only one on this PC; docket-gits only reads the list)
   if (req.method === 'GET' && url.pathname === '/api/hermes/models') {
@@ -3373,7 +3387,7 @@ function startWorkspace() {
   // Jobs of the requirements flow go on from the step they were at; an MCP reading step that was running is read again
   for (const r of w.requirements) {
     const parts = r.job ? flow.partsOf(r) : [];
-    for (const p of parts) if (p.job?.state === 'running') p.job.state = 'queued';
+    for (const p of parts) if (p.job?.state === 'running') Object.assign(p.job, { state: 'queued', live: null });
     if (parts.some((p) => ['queued', 'ready'].includes(p.job?.state))) enqueueFlow(r.id);
     if (r.reading?.status === 'running') readByMcp(r.id);
     if (r.check?.status === 'running' && !r.pinned) checkRequirement(r.id);

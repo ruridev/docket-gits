@@ -313,9 +313,10 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
   set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt, s.commit.branch) });
   // A step the user added runs with its own skill (step); docket-gits' own use the skill their slot picks
   let step = null;
+  // live: the log of the run going on now, for the user to follow (cleared once it ended, when it joins logs)
   const run = async (role, prompt, opts) => {
-    const res = await deps.run(role, prompt, { flow: req.id, ...(step && { step }), ...opts });
-    if (res.logName) set({ logs: [...job.logs, res.logName] });
+    const res = await deps.run(role, prompt, { flow: req.id, ...(step && { step }), ...opts, onLog: (log) => set({ live: { log, at: now() } }) });
+    set({ live: null, ...(res.logName && { logs: [...job.logs, res.logName] }) });
     return res;
   };
   const round = () => job.rounds[job.rounds.length - 1];
