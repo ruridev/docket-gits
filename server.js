@@ -2321,7 +2321,7 @@ const flowStepsText = (p) => (p.code.startsWith('flowStep') ? flowsteps.problemT
 // run. Run in a worktree of their own at that commit, set up as the flow's are, and removed after
 const baseTests = new Map();
 async function testsAt(r, clone, sha, command) {
-  const dir = path.join(homeNow(), 'tmp', 'base-tests', `${r.repo.replace(/\//g, '-')}-${sha.slice(0, 12)}`);
+  const dir = path.join(W().home, 'tmp', 'base-tests', `${r.repo.replace(/\//g, '-')}-${sha.slice(0, 12)}`);
   fs.rmSync(dir, { recursive: true, force: true });
   await git(['-C', clone, 'worktree', 'prune']);
   await git(['-C', clone, 'worktree', 'add', '--detach', '--force', dir, sha]);
