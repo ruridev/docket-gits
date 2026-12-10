@@ -37,6 +37,14 @@ You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) or [R
    GH_TOKEN=<what `gh auth token` prints>
    ```
 
+   With the `hermes` image, also name your Hermes home: Hermes keeps it in `%LOCALAPPDATA%\hermes` on Windows (unless you set `HERMES_HOME`), and `.env` can't expand `%LOCALAPPDATA%`, so write the path out. In PowerShell:
+
+   ```powershell
+   "DOCKET_GITS_HERMES_HOME=$env:LOCALAPPDATA\hermes" | Add-Content .env
+   ```
+
+   Without it, `compose.yaml` uses `~/.hermes`, Hermes' own home on macOS and Linux.
+
    The container can't read Claude Code's or gh's sign-in on Windows, so it gets them as these two variables; they are never written into the image. `claude setup-token` makes a token for this use (valid for a year). With the `opencode` image you need no Claude token: the container uses your OpenCode's config and sign-ins from Windows, read-only (below). If your provider's key is in an environment variable rather than in `opencode auth login`, add that variable to `.env` and to `environment:` in `compose.yaml`.
 
 3. Start it:
@@ -66,12 +74,12 @@ What the container sees of your PC:
 | `%USERPROFILE%\.config\opencode` | `~/.config/opencode` | read-only. Your OpenCode config, skills, agents and commands. `DOCKET_GITS_OPENCODE_CONFIG` picks another folder |
 | `%USERPROFILE%\.local\share\opencode` | `~/.local/share/opencode` | read-only. Its `auth.json` (your OpenCode sign-ins) is what runs use; your sessions in it are hidden from runs. `DOCKET_GITS_OPENCODE_DATA` picks another folder |
 | `%USERPROFILE%\.local\share\opencode\runs\docket-gits` | the same under `~` | OpenCode's records of runs (writable) |
-| `%LOCALAPPDATA%\hermes\skills` | `~/.hermes/skills` | read-only. Nothing else of your Hermes home (no `.env`, no keys). `DOCKET_GITS_HERMES_HOME` picks another Hermes home |
-| `%LOCALAPPDATA%\hermes\runs\docket-gits` | `~/.hermes/runs/docket-gits` | Hermes' records of runs |
+| `skills` in your Hermes home (`DOCKET_GITS_HERMES_HOME`, else `~/.hermes`) | `~/.hermes/skills` | read-only. Nothing else of your Hermes home (no `.env`, no keys) |
+| `runs/docket-gits` in your Hermes home | `~/.hermes/runs/docket-gits` | Hermes' records of runs |
 | `work` next to `compose.yaml` | `/work` | the working directory |
 | the volume `docket-gits` | `/var/lib/docket-gits` | settings, state, logs, clones and worktrees |
 
-Folders that don't exist yet are made empty when the container starts. Your skills folders are mounted read-only, so **Copy to customise** fails in Docker: make the copy on Windows, in `%USERPROFILE%\.claude\skills` (or `%LOCALAPPDATA%\hermes\skills` for Hermes), and the container sees it. OpenCode in the container is a Linux build of its own, so a plugin of your config that it would install from npm can't be installed there (runs have no registry); a plugin file in your config folder is used as it is. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
+Folders that don't exist yet are made empty when the container starts. Your skills folders are mounted read-only, so **Copy to customise** fails in Docker: make the copy on Windows, in `%USERPROFILE%\.claude\skills` (or `skills` in your Hermes home for Hermes), and the container sees it. OpenCode in the container is a Linux build of its own, so a plugin of your config that it would install from npm can't be installed there (runs have no registry); a plugin file in your config folder is used as it is. Plugins you installed on Windows are listed, but runs take docket-gits' own skills from the image. The browser for Playwright is not in the images yet.
 
 The port is published on your PC's `127.0.0.1` only (`DOCKET_GITS_PORT` changes it). What the container is allowed beyond Docker's defaults, and why, is in [SECURITY.md](SECURITY.md#docker). To stop it: `docker compose down` (your data stays in the volume; `docker compose down -v` deletes it).
 

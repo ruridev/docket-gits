@@ -6,9 +6,10 @@
 #   DOCKET_RELAY             ports of model servers on the host that runs call, comma-separated (for example 8080)
 #   DOCKET_GITS_PORT         the port on the host (default 4649)
 #   DOCKET_GITS_WORKDIR      the host folder used as the working directory /work (default ./work)
-#   DOCKET_GITS_HERMES_HOME  your Hermes home on the host (default %LOCALAPPDATA%\hermes)
-#   DOCKET_GITS_OPENCODE_CONFIG  your OpenCode config folder on the host (default %USERPROFILE%\.config\opencode)
-#   DOCKET_GITS_OPENCODE_DATA    your OpenCode data folder on the host, with its auth.json (default %USERPROFILE%\.local\share\opencode)
+#   DOCKET_GITS_HERMES_HOME  your Hermes home on the host (default ~/.hermes, Hermes' own on macOS and Linux; on
+#                            Windows set it to your %LOCALAPPDATA%\hermes, see docs/setup.md)
+#   DOCKET_GITS_OPENCODE_CONFIG  your OpenCode config folder on the host (default ~/.config/opencode)
+#   DOCKET_GITS_OPENCODE_DATA    your OpenCode data folder on the host, with its auth.json (default ~/.local/share/opencode)
 #   OPENCODE_VERSION         the OpenCode the opencode image installs (default: the latest when built)
 services:
   docket-gits:
@@ -42,8 +43,8 @@ services:
       - ${DOCKET_GITS_OPENCODE_DATA:-${HOME:-${USERPROFILE}}/.local/share/opencode}:/home/node/.local/share/opencode:ro
       - ${DOCKET_GITS_OPENCODE_DATA:-${HOME:-${USERPROFILE}}/.local/share/opencode}/runs/docket-gits:/home/node/.local/share/opencode/runs/docket-gits
       # Hermes (image hermes): your skills, read-only, and the run records. Nothing else of your Hermes home
-      - ${DOCKET_GITS_HERMES_HOME:-${LOCALAPPDATA:-${HOME}/AppData/Local}/hermes}/skills:/home/node/.hermes/skills:ro
-      - ${DOCKET_GITS_HERMES_HOME:-${LOCALAPPDATA:-${HOME}/AppData/Local}/hermes}/runs/docket-gits:/home/node/.hermes/runs/docket-gits
+      - ${DOCKET_GITS_HERMES_HOME:-${HOME:-${USERPROFILE}}/.hermes}/skills:/home/node/.hermes/skills:ro
+      - ${DOCKET_GITS_HERMES_HOME:-${HOME:-${USERPROFILE}}/.hermes}/runs/docket-gits:/home/node/.hermes/runs/docket-gits
     # bubblewrap makes its own namespaces inside the container, which Docker's default seccomp profile doesn't allow
     # (docs/SECURITY.md#docker). Docker on a Linux host with AppArmor also needs apparmor=unconfined
     security_opt:
