@@ -35,6 +35,24 @@ const req = (id, patch = {}) => {
 };
 const pinned = { text: 'Pinned text', hash: 'a'.repeat(64), at: 1 };
 
+test('a check or a reading that runs shows how long it has run, on the card and in its dialog', () => {
+  const draft = '# Export\nUsers export orders.';
+  const list = [
+    req('c', { check: { status: 'running', hash: requirements.hashOf(draft), questions: [], passed: [], at: Date.now() - 192_000 } }),
+    req('r', { draft: '', reading: { status: 'running', at: Date.now() - 42_000 } }),
+    // Saved by an earlier version, without the start: no time shown
+    req('o', { check: { status: 'running', hash: requirements.hashOf(draft), questions: [], passed: [] } }),
+  ];
+  const p = page({ requirements: list, config: { repos: {} } });
+  assert.match(p.ctx.reqChips(list[0]), /Checking \(3 min 12 s\)/);
+  assert.match(p.ctx.reqChips(list[1]), /\(42 s\)/);
+  assert.match(p.ctx.reqChips(list[2]), /Checking</);
+  p.run("reqOpen = { id: 'c', tab: null, shown: '' }; renderReqDialog()");
+  const dlg = p.el('req-dlg').innerHTML;
+  assert.match(dlg, /Checking \(3 min 12 s\)/);
+  assert.match(dlg, /all at once/);
+});
+
 test('requirements board: each card in its lane, the ones waiting for the user marked, and titles escaped', () => {
   const qs = [{ id: 'done', name: 'Done when', how: 'section', required: true, title: 'Done when' }];
   const list = [

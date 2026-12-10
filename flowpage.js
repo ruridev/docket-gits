@@ -24,6 +24,14 @@ const reqSkips = {}; // Questions the user skips, by requirement id: Set of ques
 // sandbox is missing, or text
 const reqErrHtml = (error) => (error && typeof error === 'object' ? errHtml(error) : esc(error || ''));
 
+// How long a check or a reading has run, from its start (at): " (3 min 12 s)", or '' for one saved without it. The
+// board is drawn again on every refresh, so it counts up
+function runFor(at) {
+  if (!at) return '';
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+  return tr('elapsed', { t: s < 60 ? tr('elapsed.s', { s }) : tr('elapsed.ms', { m: Math.floor(s / 60), s: s % 60 }) });
+}
+
 // Every repository of a requirement with its job, its own first ({ repo, base, job, index })
 const reqParts = (r) => [r, ...(r.more || [])].map((p, index) => ({ repo: p.repo, base: p.base, job: p.job, index }));
 // The part the card stands for: the first that waits, fails or runs, else the first not done, else the last
@@ -74,10 +82,10 @@ function reqChips(r, part = null) {
   const wait = board.waits?.[`req:${r.id}`];
   const waitChip = wait ? chip('hold', esc(waitText(wait))) : '';
   if (!j) {
-    if (r.reading?.status === 'running') return chip('', `<span class="spin"></span> ${tr('req.reading')}`);
+    if (r.reading?.status === 'running') return chip('', `<span class="spin"></span> ${tr('req.reading')}${runFor(r.reading.at)}`);
     if (r.reading?.status === 'failed') return chip('err', tr('rf.readFailedShort'));
     const c = r.check;
-    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}`) + waitChip;
+    if (c?.status === 'running') return chip('', `<span class="spin"></span> ${tr('rf.checking')}${runFor(c.at)}`) + waitChip;
     if (c?.status === 'failed') return chip('err', tr('rf.checkFailed'));
     if (c?.status === 'done' && c.hash === r.draftHash) return c.questions.length ? chip('hold', tr('rf.questions', { n: c.questions.length })) : chip('ok', tr('rf.ready'));
     return chip('draft', tr('rf.draft'));
@@ -156,7 +164,7 @@ function reqIntakeBody(r) {
   let side;
   if (reading || !r.draft.trim()) side = `<p class="muted">${tr('rf.noText')}</p>`;
   else if (edited || !c) side = `<p class="muted">${tr('rf.saveToCheck')}</p>`;
-  else if (c.status === 'running') side = `<p class="muted"><span class="spin"></span> ${tr('rf.checking')}</p>`;
+  else if (c.status === 'running') side = `<p class="muted"><span class="spin"></span> ${tr('rf.checking')}${runFor(c.at)}</p><p class="muted">${tr('run.atOnce')}</p>`;
   else if (c.status === 'failed') side = `<div class="banner" style="margin:0 0 8px">${tr('rf.checkFailedMsg', { msg: reqErrHtml(c.error) })}</div>`;
   else {
     const qs = current ? c.questions : [];

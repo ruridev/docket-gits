@@ -2541,7 +2541,7 @@ function readByMcp(id) {
     putRequirement({ ...req, reading: { status: 'failed', error: mcp ? 'the MCP step runs with Claude Code only' : 'no requirement-source MCP is set in the settings' } });
     return;
   }
-  putRequirement({ ...req, reading: { status: 'running', error: null } });
+  putRequirement({ ...req, reading: { status: 'running', error: null, at: Date.now() } });
   enqueue({ key: `req:${id}`, run: async () => {
     const name = logName(`req-${id}`, 'mcp');
     const { cwd } = emptyDir();
