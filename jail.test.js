@@ -82,6 +82,31 @@ test('bwrapArgs: writable paths, read-only exceptions in them, then unreadable p
   assert.ok(!s.includes('nope') && !s.includes('gone'));
 });
 
+test('bwrapArgs: an unreadable path inside an unreadable folder is left out: the folder hides it, and nothing can be made in it', { skip: process.platform === 'win32' && 'POSIX paths' }, (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-jail-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runs = path.join(dir, 'runs');
+  const records = path.join(runs, 'app');
+  fs.mkdirSync(records, { recursive: true });
+  // The folder after the path in it, and before it: either way only the folder is hidden
+  for (const denyRead of [[runs, records], [records, runs]]) {
+    const s = jail.bwrapArgs({ denyRead }).join(' ');
+    assert.ok(s.includes(`--tmpfs ${runs} --remount-ro ${runs}`), s);
+    assert.ok(!s.includes(records), s);
+  }
+});
+
+test('the Linux sandbox starts when an unreadable folder holds another unreadable path', linuxOnly, (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-jail-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runs = path.join(dir, 'runs');
+  fs.mkdirSync(path.join(runs, 'app'), { recursive: true });
+  const [cmd, args] = jail.wrap('/bin/sh', ['-c', `ls -A ${runs} | wc -l`], { denyRead: [runs, path.join(runs, 'app')], allowWrite: [] });
+  const r = require('node:child_process').spawnSync(cmd, args, { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '0');
+});
+
 test('the Linux sandbox: no reading denied paths, writing only where allowed, the network only through the listed ports', linuxOnly, async (t) => {
   const http = require('node:http');
   const net = require('node:net');

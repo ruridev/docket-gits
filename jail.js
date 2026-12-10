@@ -109,7 +109,12 @@ function bwrapArgs({ denyRead = [], allowWrite = [], denyWrite = [], home = os.h
     out.push('--bind', p, p);
   }
   for (const p of reals(denyWrite).filter(exists)) out.push('--ro-bind', p, p);
-  for (const p of reals(denyRead).filter(exists)) {
+  // A path inside an unreadable folder is hidden with it, and can't be mounted over: the folder is a read-only tmpfs
+  // by then, where bwrap can't make the mount point
+  const denied = reals(denyRead).filter(exists);
+  const dirs = denied.filter((p) => fs.statSync(p).isDirectory());
+  const inside = (p) => dirs.some((d) => d !== p && p.startsWith(d.endsWith(path.sep) ? d : d + path.sep));
+  for (const p of denied.filter((x) => !inside(x))) {
     if (fs.statSync(p).isDirectory()) out.push('--tmpfs', p, '--remount-ro', p);
     else out.push('--ro-bind', '/dev/null', p);
   }
