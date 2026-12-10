@@ -43,6 +43,7 @@ const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { createLiveRuns, killTree } = require('./liveruns');
 const { waitGone } = require('./runfollow');
+const { startRun, readExit, extraFiles } = require('./detach');
 const { againstBase } = require('./testfail');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 
@@ -1702,6 +1703,7 @@ function readRun(dir, logName, code) {
     fs.writeFileSync(`${base}.log`, `exit=${code}\n--- stdout\n${stdout}\n--- stderr\n${stderr}`, { mode: 0o600 });
     fs.rmSync(`${base}.out`, { force: true });
     fs.rmSync(`${base}.err`, { force: true });
+    for (const f of extraFiles(base)) fs.rmSync(f, { force: true });
   } catch (e) {
     return { ok: false, error: E('claudeReadFailed', { message: e.message }) };
   }
@@ -1843,7 +1845,7 @@ function localAnswer(base, res) {
   try {
     const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
     fs.writeFileSync(`${base}.log`, `exit=${res.ok ? 0 : 1}\n--- stdout\n${read(`${base}.out`)}\n--- stderr\n${read(`${base}.err`)}`, { mode: 0o600 });
-    for (const f of [`${base}.out`, `${base}.err`]) fs.rmSync(f, { force: true });
+    for (const f of [`${base}.out`, `${base}.err`, ...extraFiles(base)]) fs.rmSync(f, { force: true });
   } catch { /* the log is for reading; the result is what counts */ }
   return { ...res, result: res.result || '', sessionId: null, usage: null, error: res.ok ? null : res.error };
 }
@@ -1882,8 +1884,8 @@ async function attachRun(s, opts) {
       const how = await waitGone(s.pid, { deadline: run.deadline });
       if (how === 'late') killTree(s.pid);
       await reapWorktree(s.ws?.gitDir && s.ws.cwd);
-      // Its exit code is not known here: an answer counts by its result event (readRun)
-      res = readRun(path.dirname(s.logBase), path.basename(s.logBase), how === 'late' ? 1 : 0);
+      // Its exit code as its launcher wrote it (detach.js); without one, an answer counts by its result event (readRun)
+      res = readRun(path.dirname(s.logBase), path.basename(s.logBase), how === 'late' ? 1 : readExit(s.logBase)?.code ?? 0);
       if (how === 'late') res = { ...res, ok: false, error: 'The run was stopped after the time limit in the settings.' };
     }
     return channel ? { ...res, wrote: [...channel.wrote], queued: channel.queued.map((i) => ({ id: i.id, action: i.action })) } : res;
@@ -1922,18 +1924,23 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       if (resume) args.push('--resume', resume);
       fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
       const base = path.join(logDir(), logName);
-      const out = fs.openSync(`${base}.out`, 'w', 0o600);
-      const err = fs.openSync(`${base}.err`, 'w', 0o600);
+      for (const ext of ['out', 'err']) fs.closeSync(fs.openSync(`${base}.${ext}`, 'w', 0o600));
       const env = agentEnv(process.env, { extra: runEnv(config.runEnv) });
-      child = spawn('claude', args, { cwd: ws.cwd, env: { ...env, ...(channel && { ...channel.env, PATH: actPath(channel, env.PATH) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
-      fs.closeSync(out);
-      fs.closeSync(err);
-      if (child.pid) runMemory.watch(child.pid);
+      // Started apart from the server (detach.js): it goes on if the server stops, and a later one takes it up
+      startRun('claude', args, { cwd: ws.cwd, env: { ...env, ...(channel && { ...channel.env, PATH: actPath(channel, env.PATH) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, logBase: base })
+        .then(({ pid, ended }) => started(pid, ended, base, mode))
+        .catch((e) => resolve({ ok: false, error: e.message }));
+    } catch (e) {
+      if (!child) resolve({ ok: false, error: e.message });
+    }
+    function started(pid, ended, base, mode) {
+      if (!pid) return ended.then((e) => resolve({ ok: false, error: e.error === 'ENOENT' ? 'spawn claude ENOENT' : e.error || 'claude did not start' }));
+      child = { pid };
+      runMemory.watch(child.pid);
       // The time limit of the settings (runMaxMinutes, 0: none): past it the run is stopped like a cancel
       const minutes = Math.floor(Number(config.runMaxMinutes));
       // Its output goes to files, so a later server can take it up; not one that uses this server's browser gateway
       if (!key && child.pid) liveRuns.add(child.pid, logName, takeUpOf({ resumable: !browser, agent: 'claude', logBase: base, ws, take, mode, channel, actRead, ...(minutes > 0 && { deadline: Date.now() + minutes * 60 * 1000 }) }));
-      child.on('error', (e) => resolve({ ok: false, error: e.message }));
       const seen = {};
       const reaper = setInterval(() => reapLeftovers(child.pid, `${base}.out`, seen), 10 * 1000);
       let overtime = false;
@@ -1941,7 +1948,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
         overtime = true;
         killRun(child.pid);
       }, minutes * 60 * 1000);
-      child.on('close', async (code) => {
+      ended.then(async ({ code }) => {
         if (!key) liveRuns.remove(child.pid);
         runMemory.done(child.pid);
         clearInterval(reaper);
@@ -1953,9 +1960,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
         resolve({ ...result, sessionId: result.sessionId || resume });
       });
       // lastLog: kept so the log stays viewable after the run (tag re-output is extra, so keep the main run's log)
-      if (child.pid && key) updateEntry(key, { run: { pid: child.pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha }, ...(!logName.endsWith('-retag') && { lastLog: logName }) });
-    } catch (e) {
-      if (!child) resolve({ ok: false, error: e.message });
+      if (key) updateEntry(key, { run: { pid: child.pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha }, ...(!logName.endsWith('-retag') && { lastLog: logName }) });
     }
   });
 }

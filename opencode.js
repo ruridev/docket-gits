@@ -45,6 +45,8 @@ const { KINDS: TURNS, localBase, portOf, jsonIn, openRecord, skillOf } = require
 const user = require('./opencode-user');
 const { startHostProxy } = require('./hostproxy');
 const { follow, takeUp, readText } = require('./runfollow');
+const { startRun } = require('./detach');
+const { killTree } = require('./liveruns');
 
 // What a kind of run may do: compose writes text only; read may run commands but not edit files (the sandbox keeps
 // the worktree read-only unless it runs tests); apply may change the worktree. The web stays off: the sandbox has no
@@ -148,7 +150,7 @@ function outcome(stdout, stderr, code, schema) {
 // Takes up a run an earlier server started (runfollow.js takeUp), answering as runOpenCode would. run: what its
 // onSpawn told, with its pid and logBase. kill(pid): how to stop it at its deadline
 async function attachOpenCode(run, { schema = null, kill, wait } = {}) {
-  const res = await takeUp(run, { kill, wait, outcome: (stdout, stderr) => outcome(stdout, stderr, null, schema) });
+  const res = await takeUp(run, { kill, wait, outcome: (stdout, stderr, code) => outcome(stdout, stderr, code, schema) });
   return res.late ? { ok: false, error: 'OpenCode gave no answer in time (taken up after docket-gits restarted)' } : res;
 }
 
@@ -405,10 +407,28 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         ports: jail.mergePorts(net.local, proxy ? [proxy.port] : [], network.localhost ? jail.localPorts() : [], network.browser ? [portOf(network.browser)] : []),
         sockets: act ? [act.socket] : [],
       });
+      // What a later server needs to take the run up: none through a proxy or browser of this one (they would be gone)
+      const takeUp = { resumable: toFiles && !proxy && !network.browser, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs };
+      // With log files the run writes its output there itself and is started apart from the server (detach.js), so it
+      // goes on if the server stops and a later one takes it up (runfollow.js)
+      if (toFiles) {
+        const { pid, ended } = await startRun(cmd, cmdArgs, { cwd, env, logBase });
+        timer = setTimeout(() => {
+          if (pid) killTree(pid);
+          finish({ ok: false, error: `OpenCode gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
+        }, timeoutMs);
+        if (pid) onSpawn(pid, takeUp);
+        tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
+        ended.then((e) => {
+          tail?.stop();
+          if (e.code === null && e.error) return finish({ ok: false, error: e.error === 'ENOENT' ? `OpenCode was not found (${bin})` : e.error });
+          finish(outcome(Buffer.concat(out).toString('utf8'), readText(`${logBase}.err`), e.code, schema));
+        });
+        return;
+      }
       let child;
       try {
-        // With log files the run writes its output there itself, so it goes on if the server stops (runfollow.js)
-        child = spawn(cmd, cmdArgs, { cwd, env, stdio: ['ignore', toFiles ? outFile : 'pipe', toFiles ? errFile : 'pipe'], detached: true, windowsHide: true });
+        child = spawn(cmd, cmdArgs, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
       } catch (e) {
         return finish({ ok: false, error: `OpenCode could not start: ${e.message}` });
       }
@@ -416,18 +436,11 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         finish({ ok: false, error: `OpenCode gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
       }, timeoutMs);
-      // What a later server needs to take the run up: none through a proxy or browser of this one (they would be gone)
-      if (child.pid) onSpawn(child.pid, { resumable: toFiles && !proxy && !network.browser, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
-      if (toFiles) tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
-      else {
-        child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
-        child.stderr.on('data', (c) => err.push(c));
-      }
+      if (child.pid) onSpawn(child.pid, takeUp);
+      child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
+      child.stderr.on('data', (c) => err.push(c));
       child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `OpenCode was not found (${bin})` : e.message }));
-      child.on('close', (code) => {
-        tail?.stop();
-        finish(outcome(Buffer.concat(out).toString('utf8'), toFiles ? readText(`${logBase}.err`) : Buffer.concat(err).toString('utf8'), code, schema));
-      });
+      child.on('close', (code) => finish(outcome(Buffer.concat(out).toString('utf8'), Buffer.concat(err).toString('utf8'), code, schema)));
     };
     launch().catch((e) => finish({ ok: false, error: `OpenCode could not start: ${e.message}` }));
   });

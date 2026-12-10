@@ -5,6 +5,7 @@
 // and waits for the run's process to end, whether it started it or not.
 
 const fs = require('node:fs');
+const { readExit } = require('./detach');
 
 // Calls onChunk with what is added to file from offset on, every everyMs, and once more when stopped. Returns
 // { stop() }: the last read, after which nothing is called
@@ -68,10 +69,11 @@ function recordBytes(record) {
 
 /**
  * Takes up a run an earlier server started: follows the rest of its output into its record, waits for it to end
- * (stopping it at its deadline), removes its run folder, and answers with outcome(stdout, stderr), or { late: true }.
+ * (stopping it at its deadline), removes its run folder, and answers with outcome(stdout, stderr, code), or { late: true }.
+ * code: what the run's launcher wrote of its end (detach.js), else null: no one saw it end.
  * run: { pid, logBase, record, runDir, deadline }, as the runner's onSpawn gave them. kill(pid): how to stop it.
  */
-async function takeUp({ pid, logBase, record = null, runDir = null, deadline = 0 }, { outcome, kill, wait = waitGone }) {
+async function takeUp({ pid, logBase, record = null, runDir = null, deadline = 0 }, { outcome, kill, wait = waitGone, exitWaitMs = 500 }) {
   const out = `${logBase}.out`;
   let rec = null;
   try {
@@ -86,7 +88,11 @@ async function takeUp({ pid, logBase, record = null, runDir = null, deadline = 0
   tail.stop();
   if (rec !== null) fs.closeSync(rec);
   if (runDir) fs.rmSync(runDir, { recursive: true, force: true });
-  return how === 'late' ? { late: true } : outcome(readText(out), readText(`${logBase}.err`));
+  if (how === 'late') return { late: true };
+  // The launcher writes the end right after the run's process is gone
+  let end = null;
+  for (let i = 0; i < 10 && !(end = readExit(logBase)); i++) await new Promise((r) => setTimeout(r, exitWaitMs));
+  return outcome(readText(out), readText(`${logBase}.err`), end ? end.code : null);
 }
 
 module.exports = { follow, alive, waitGone, takeUp, readText, recordBytes };

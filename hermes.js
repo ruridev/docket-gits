@@ -31,6 +31,8 @@ const { spawn } = require('node:child_process');
 const jail = require('./jail');
 const { copyForHermes } = require('./skills');
 const { follow, takeUp, readText } = require('./runfollow');
+const { startRun } = require('./detach');
+const { killTree } = require('./liveruns');
 const { startHostProxy } = require('./hostproxy');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv } = require('./workspace');
 
@@ -104,7 +106,7 @@ function outcome(stdout, stderr, code, schema) {
 
 // Takes up a run an earlier server started (runfollow.js takeUp), answering as runHermes would
 async function attachHermes(run, { schema = null, kill, wait } = {}) {
-  const res = await takeUp(run, { kill, wait, outcome: (stdout, stderr) => outcome(stdout, stderr, null, schema) });
+  const res = await takeUp(run, { kill, wait, outcome: (stdout, stderr, code) => outcome(stdout, stderr, code, schema) });
   return res.late ? { ok: false, error: 'Hermes gave no answer in time (taken up after docket-gits restarted)' } : res;
 }
 
@@ -328,10 +330,28 @@ function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, sche
         Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
       }
       const [cmd, cmdArgs] = fence ? fenced(proxy) : [cmd0, args0];
+      // What a later server needs to take the run up: none through a proxy or browser of this one (they would be gone)
+      const takeUp = { resumable: toFiles && !proxy && !network.browser, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs };
+      // With log files the run writes its output there itself and is started apart from the server (detach.js), so it
+      // goes on if the server stops and a later one takes it up (runfollow.js)
+      if (toFiles) {
+        const { pid, ended } = await startRun(cmd, cmdArgs, { cwd: ws?.cwd || dirs.work, env, logBase });
+        timer = setTimeout(() => {
+          if (pid) killTree(pid);
+          finish({ ok: false, error: `Hermes gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
+        }, timeoutMs);
+        if (pid) onSpawn(pid, takeUp);
+        tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
+        ended.then((e) => {
+          tail?.stop();
+          if (e.code === null && e.error) return finish({ ok: false, error: e.error === 'ENOENT' ? `Hermes was not found (${bin})` : e.error });
+          finish(outcome(Buffer.concat(out).toString('utf8'), readText(`${logBase}.err`), e.code, schema));
+        });
+        return;
+      }
       let child;
       try {
-        // With log files the run writes its output there itself, so it goes on if the server stops (runfollow.js)
-        child = spawn(cmd, cmdArgs, { cwd: ws?.cwd || dirs.work, env, stdio: ['ignore', toFiles ? outFile : 'pipe', toFiles ? errFile : 'pipe'], detached: true, windowsHide: true });
+        child = spawn(cmd, cmdArgs, { cwd: ws?.cwd || dirs.work, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
       } catch (e) {
         return finish({ ok: false, error: `Hermes could not start: ${e.message}` });
       }
@@ -339,18 +359,11 @@ function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, sche
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         finish({ ok: false, error: `Hermes gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
       }, timeoutMs);
-      // What a later server needs to take the run up: none through a proxy or browser of this one (they would be gone)
-      if (child.pid) onSpawn(child.pid, { resumable: toFiles && !proxy && !network.browser, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
-      if (toFiles) tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
-      else {
-        child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
-        child.stderr.on('data', (c) => err.push(c));
-      }
+      if (child.pid) onSpawn(child.pid, takeUp);
+      child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
+      child.stderr.on('data', (c) => err.push(c));
       child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `Hermes was not found (${bin})` : e.message }));
-      child.on('close', (code) => {
-        tail?.stop();
-        finish(outcome(Buffer.concat(out).toString('utf8'), toFiles ? readText(`${logBase}.err`) : Buffer.concat(err).toString('utf8'), code, schema));
-      });
+      child.on('close', (code) => finish(outcome(Buffer.concat(out).toString('utf8'), Buffer.concat(err).toString('utf8'), code, schema)));
     };
     launch().catch((e) => finish({ ok: false, error: `Hermes could not start: ${e.message}` }));
   });

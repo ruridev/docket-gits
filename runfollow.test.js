@@ -42,8 +42,12 @@ test('takeUp: the rest of the output goes into the record, the run folder goes, 
   // The earlier server had put the first line in the record
   fs.writeFileSync(record, '{"type":"docket-run"}\none\n');
   const killed = [];
-  const res = await takeUp({ pid: 7, logBase, record, runDir }, { kill: (p) => killed.push(p), wait: async () => 'gone', outcome: (out, err) => ({ out, err }) });
-  assert.deepEqual(res, { out: 'one\ntwo\n', err: 'warn' });
+  // Its launcher wrote how it ended (detach.js)
+  fs.writeFileSync(`${logBase}.exit`, '{"code":0}');
+  const res = await takeUp({ pid: 7, logBase, record, runDir }, { kill: (p) => killed.push(p), wait: async () => 'gone', exitWaitMs: 1, outcome: (out, err, code) => ({ out, err, code }) });
+  assert.deepEqual(res, { out: 'one\ntwo\n', err: 'warn', code: 0 });
+  fs.rmSync(`${logBase}.exit`);
+  assert.equal((await takeUp({ pid: 7, logBase }, { kill: () => {}, wait: async () => 'gone', exitWaitMs: 1, outcome: (o, e, code) => code })), null);
   assert.equal(fs.readFileSync(record, 'utf8'), '{"type":"docket-run"}\none\ntwo\n');
   assert.equal(fs.existsSync(runDir), false);
   assert.deepEqual(killed, []);
