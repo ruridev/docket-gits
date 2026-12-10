@@ -215,3 +215,30 @@ test('startSetupProxy: a token removed from ~/.npmrc is no longer added', async 
   assert.equal(r.status, 200);
   assert.equal(reg.seen.at(-1).auth, null);
 });
+
+test('startSetupProxy with registry credentials: each listed registry gets its own header, unlisted hosts and paths none', async (t) => {
+  const registries = require('./registries');
+  const dir = tmpdir(t);
+  const reg = await fakeRegistry(t, dir, ['maven.example.com', 'pypi.example.com', 'other.example.com']);
+  const proxy = await startSetupProxy({ keyDir: path.join(dir, 'key'), certFile: path.join(dir, 'ca.pem'), upstream: reg.upstream });
+  t.after(() => proxy.close());
+  const pip = path.join(dir, 'pip.conf');
+  fs.writeFileSync(pip, '[global]\nindex-url = https://py:py-secret@pypi.example.com/simple\n');
+  const creds = registries.resolve([
+    { url: 'https://maven.example.com/releases/', env: 'ZZ_MAVEN', scheme: 'basic' },
+    { url: 'https://pypi.example.com/simple/', file: pip },
+  ], { env: { ZZ_MAVEN: 'mvn:mvn-secret' } });
+  await proxy.update({ auth: creds.auth });
+  const ca = fs.readFileSync(proxy.certFile);
+  const L = proxy.lease([...creds.hosts, 'other.example.com']).url;
+  const authOf = async (host, p) => {
+    const r = await viaProxy(L, host, { path: p, ca, headers: { authorization: 'Bearer from-the-command' } });
+    assert.equal(r.status, 200, `${host}${p}`);
+    return reg.seen.at(-1).auth;
+  };
+  assert.equal(await authOf('maven.example.com', '/releases/com/acme/lib/1.0/lib-1.0.pom'), `Basic ${Buffer.from('mvn:mvn-secret').toString('base64')}`);
+  assert.equal(await authOf('pypi.example.com', '/simple/acme-lib/'), `Basic ${Buffer.from('py:py-secret').toString('base64')}`);
+  // Another path on a listed host, and a host that is reachable but not listed: no header, and the command's own is dropped
+  assert.equal(await authOf('maven.example.com', '/snapshots/x.pom'), null);
+  assert.equal(await authOf('other.example.com', '/simple/acme-lib/'), null);
+});

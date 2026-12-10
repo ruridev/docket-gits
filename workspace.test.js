@@ -280,12 +280,13 @@ test('runSetup: runs in the sandbox, with no credentials and the network only th
   const proxy = require('node:http').createServer((q, s) => s.end('via proxy'));
   await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
   t.after(() => proxy.close());
-  const sandbox = { port: proxy.address().port, proxy: `http://docket:s@127.0.0.1:${proxy.address().port}`, certFile: userconfig, userconfig, denyRead: [secret] };
+  // hide: the variables the workspace's registry credentials are read from, even when the user's run env sets them
+  const sandbox = { port: proxy.address().port, proxy: `http://docket:s@127.0.0.1:${proxy.address().port}`, certFile: userconfig, userconfig, denyRead: [secret], hide: ['ZZ_REG_TOKEN'] };
   const env = { ...process.env, NPM_TOKEN: 'server-secret', ANTHROPIC_API_KEY: 'claude-key', AWS_SECRET_ACCESS_KEY: 'aws', CLAUDE_CODE_USE_BEDROCK: '1' };
-  const opts = { env, sandbox, home, extra: { DB_URL: 'postgres://localhost/test' } };
+  const opts = { env, sandbox, home, extra: { DB_URL: 'postgres://localhost/test', ZZ_REG_TOKEN: 'registry-secret' } };
 
   const ok = await runSetup(cwd, [
-    'echo "$DB_URL|$NPM_TOKEN$ANTHROPIC_API_KEY$AWS_SECRET_ACCESS_KEY|$HTTPS_PROXY|$npm_config_userconfig|$SSL_CERT_FILE|$CI" > out.txt',
+    'echo "$DB_URL|$NPM_TOKEN$ANTHROPIC_API_KEY$AWS_SECRET_ACCESS_KEY$ZZ_REG_TOKEN|$HTTPS_PROXY|$npm_config_userconfig|$SSL_CERT_FILE|$CI" > out.txt',
     `cat ${secret}/token > read.txt 2>&1 || echo denied > read.txt`,
     `(echo x > ${root}/outside.txt) 2>/dev/null || echo denied > write.txt`,
     `curl -s -m 3 http://127.0.0.1:${sandbox.port}/ > proxy.txt`,
@@ -378,6 +379,9 @@ test('deniedPaths: credentials and docket-gits\' data, plus what the workspace n
   assert.ok(!outside.some((p) => /docket(?!-gits)/.test(p.replace('/data', ''))), outside.join(' '));
   const inside = inWorkspace({ config: { runDenyRead: ['~/.config/example', 'relative'] } }, () => deniedPaths('/data'));
   assert.deepEqual(inside, [...SECRET_PATHS, '/data', '~/.config/example']);
+  // The files every open workspace's registry credentials are read from: no run or setup command reads them
+  const creds = inWorkspace({ config: {}, registryFiles: ['/keys/work.npmrc', '/keys/pip.conf'] }, () => deniedPaths('/data'));
+  assert.deepEqual(creds.slice(-2), ['/keys/work.npmrc', '/keys/pip.conf']);
   for (const p of ['~/.ssh', '~/.config/gh', '~/.aws', '~/.config/gcloud', '~/.azure']) assert.ok(SECRET_PATHS.includes(p), p);
 });
 

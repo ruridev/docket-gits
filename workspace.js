@@ -57,8 +57,8 @@ const denyPaths = (list) => [...new Set((Array.isArray(list) ? list : []).map(de
 
 // What runs, the setup command and the browser can't read: credentials, docket-gits' data, the folders the
 // workspace's settings name, the clones, worktrees and caches of the other workspaces (see workspaces.js)
-// and the npmrc files workspaces name for their setup commands (they hold registry tokens)
-const deniedPaths = (dataDir) => [...SECRET_PATHS, dataDir, ...denyPaths(current()?.config?.runDenyRead), ...(current()?.otherHomes || []), ...(current()?.npmrcs || [])].filter(Boolean);
+// and the files workspaces' registry credentials are read from (they hold registry tokens)
+const deniedPaths = (dataDir) => [...SECRET_PATHS, dataDir, ...denyPaths(current()?.config?.runDenyRead), ...(current()?.otherHomes || []), ...(current()?.registryFiles || [])].filter(Boolean);
 
 // Env vars a run keeps. Everything else (GITHUB_TOKEN, SSH_AUTH_SOCK, other tools' secrets) is dropped.
 // CLAUDECODE and the like are dropped too: claude refuses to start nested in another session. Claude's own sign-in
@@ -522,6 +522,8 @@ function runSetup(cwd, command, { env = process.env, extra = {}, timeoutMs = 10 
   const ca = sandbox.certFile;
   // CI: no terminal to answer prompts. pnpm asks before replacing a node_modules installed with another store
   // (and pnpm 10 reads its confirmModulesPurge setting from no env var or user config), then gives up
+  // The variables the workspace's registry credentials are read from never reach the command (sandbox.hide)
+  for (const k of sandbox.hide || []) delete base[k];
   const setupEnv = { ...base, CI: 'true', TMPDIR: tmp, npm_config_userconfig: sandbox.userconfig,
     NODE_EXTRA_CA_CERTS: ca, SSL_CERT_FILE: ca, CURL_CA_BUNDLE: ca, GIT_SSL_CAINFO: ca, REQUESTS_CA_BUNDLE: ca, PIP_CERT: ca,
     ...Object.fromEntries(['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'npm_config_proxy', 'npm_config_https_proxy'].map((k) => [k, proxy])),

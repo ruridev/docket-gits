@@ -102,8 +102,11 @@ const DEFAULT_CONFIG = {
   // (empty: gh's active one). The token itself is never saved
   ghTokenEnv: '',
   ghUser: '',
-  // The npmrc whose registries and tokens the setup command gets (empty: ~/.npmrc)
-  npmrc: '',
+  // The package registries setup commands sign in to, and where each token is read from (registries.js): the server
+  // adds the header in the setup proxy, so no token enters the sandbox. [{ url, env | file, scheme, id }]
+  registryAuth: [],
+  // What moved into registryAuth from the npmrc of earlier settings, shown in the settings until the user has seen it
+  registryNotice: [],
   // Who AI runs commit as in this workspace (empty: the user's git config), and lines added to the end of each commit message
   commitName: '',
   commitEmail: '',

@@ -844,6 +844,40 @@ test("upgrade from before workspaces: a GitHub token in the environment stays th
   assert.deepEqual(none.authors, ['bob']);
 });
 
+test('upgrade: the npmrc earlier settings used (~/.npmrc when empty) becomes registry credentials once; a new workspace reads no ~/.npmrc', async () => {
+  const start = async (data, home) => {
+    const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+    const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, PORT: String(port), PATH: '', HOME: home, USERPROFILE: home } });
+    try {
+      await new Promise((resolve) => child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve()));
+      return JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8'));
+    } finally {
+      child.kill();
+    }
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  const npmrc = path.join(home, '.npmrc');
+  fs.writeFileSync(npmrc, '//npm.pkg.github.com/:_authToken=fake-npm-token\n@acme:registry=https://npm.pkg.github.com\n');
+  // Settings as earlier versions left them: the npmrc field empty, so the setup command read ~/.npmrc
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ npmrc: '', authors: ['bob'] }));
+  const c = await start(data, home);
+  assert.deepEqual(c.registryAuth, [{ url: 'https://npm.pkg.github.com/', file: npmrc, scheme: 'bearer' }]);
+  assert.deepEqual(c.registryNotice, [{ url: 'https://npm.pkg.github.com/', file: npmrc }]);
+  assert.ok(!('npmrc' in c));
+  assert.doesNotMatch(JSON.stringify(c), /fake-npm-token/);
+  // Started again: nothing moves twice
+  assert.deepEqual((await start(data, home)).registryNotice.length, 1);
+  // A new install has nothing to move: its setup commands sign in nowhere until the user lists a registry
+  const fresh = path.join(dir, 'fresh');
+  await start(fresh, home).catch(() => null);
+  const saved = fs.existsSync(path.join(fresh, 'workspaces', 'default', 'config.json')) ? JSON.parse(fs.readFileSync(path.join(fresh, 'workspaces', 'default', 'config.json'), 'utf8')) : {};
+  assert.ok(!saved.registryAuth?.length && !saved.registryNotice?.length);
+});
+
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
   for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'opencode.js', 'opencode-user.js', 'hostproxy.js', 'localgate.js', 'skills.js', 'layers.js', 'relay.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js', 'flowsteps.js', 'merging.js', 'commitrules.js', 'basesuggest.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));

@@ -10,7 +10,8 @@ const { createAuth } = require('./auth');
 const { startGateway } = require('./browser');
 const jail = require('./jail');
 const runmode = require('./runmode');
-const { GITHUB_HOSTS, parseNpmrc, startSetupProxy } = require('./setup-proxy');
+const { GITHUB_HOSTS, startSetupProxy } = require('./setup-proxy');
+const registries = require('./registries');
 const { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
@@ -182,9 +183,9 @@ async function withWorkspace(pr, workdir, fn, clone = true, withSetup = true) {
 }
 
 // The setup command's sandbox (runSetup in workspace.js). The proxy starts once; before each setup it is told which
-// hosts it may reach and which of the user's ~/.npmrc tokens to add, and the command gets ~/.npmrc without them.
-// null where there is no OS sandbox
-// One proxy per workspace, holding only the tokens of that workspace's npmrc (settings; empty: the user's ~/.npmrc)
+// hosts it may reach and which headers to add: the workspace's registry credentials (registries.js), read now. The
+// command gets the npm settings of the .npmrc files they name, without credentials. null where there is no OS sandbox
+// One proxy per workspace, holding only that workspace's registry credentials
 async function setupSandbox(repo = '') {
   if (!jail.available()) return null;
   const w = W();
@@ -194,24 +195,22 @@ async function setupSandbox(repo = '') {
     throw e;
   });
   const proxy = await w.setupProxy;
-  let text = '';
-  try {
-    text = fs.readFileSync(config.npmrc || process.env.npm_config_userconfig || process.env.NPM_CONFIG_USERCONFIG || path.join(os.homedir(), '.npmrc'), 'utf8');
-  } catch { /* no ~/.npmrc */ }
-  const npmrc = parseNpmrc(text);
+  const cfg = config || DEFAULT_CONFIG;
+  const creds = registries.resolve(cfg.registryAuth);
+  for (const p of creds.problems) console.warn(`setup (${w.id}): registry credentials for ${p.url}: ${p.what}`);
   const userconfig = path.join(w.home, 'setup', 'npmrc');
   fs.mkdirSync(path.dirname(userconfig), { recursive: true });
-  fs.writeFileSync(userconfig, npmrc.config);
-  const cfg = config || DEFAULT_CONFIG;
+  fs.writeFileSync(userconfig, creds.npmConfig);
   // Even reading can send data out where downloads are counted in public (a package version per bit). So the
   // public registries runs may reach (repos[repo].network) are the setup command's only for repositories turned
-  // on; otherwise only what ~/.npmrc names (or the default npm registry), and GitHub's download hosts
+  // on; otherwise only the registries of the credentials (and the default npm registry when no .npmrc names a
+  // registry), and GitHub's download hosts
   const open_ = cfg.repos?.[repo]?.network === true;
   const domains = open_ && Array.isArray(cfg.runDomains) ? cfg.runDomains.filter((d) => typeof d === 'string' && /^[\w.*-]+$/.test(d)) : [];
-  const npmDefault = /(^|\n)\s*registry\s*=/.test(npmrc.config) ? [] : ['registry.npmjs.org'];
-  await proxy.update({ auth: npmrc.auth });
-  const hosts = [...(open_ ? REGISTRIES : []), ...domains, ...npmDefault, ...GITHUB_HOSTS, ...npmrc.hosts];
-  return { port: proxy.port, lease: () => proxy.lease(hosts), certFile: proxy.certFile, userconfig, denyRead: deniedPaths(DATA_DIR) };
+  const npmDefault = /(^|\n)\s*registry\s*=/.test(creds.npmConfig) ? [] : ['registry.npmjs.org'];
+  await proxy.update({ auth: creds.auth });
+  const hosts = [...(open_ ? REGISTRIES : []), ...domains, ...npmDefault, ...GITHUB_HOSTS, ...creds.hosts];
+  return { port: proxy.port, lease: () => proxy.lease(hosts), certFile: proxy.certFile, userconfig, denyRead: deniedPaths(DATA_DIR), hide: registries.envNamesOf(cfg.registryAuth) };
 }
 
 // Agents must run inside a project, never in the home directory or / (their tools could reach everything)
@@ -1398,7 +1397,9 @@ function sanitizeConfig(body) {
   else if ('ghTokenEnv' in out) out.ghTokenEnv = out.ghTokenEnv.trim();
   if ('ghUser' in out && !/^([\w-]{1,39})?$/.test(out.ghUser.trim())) delete out.ghUser;
   else if ('ghUser' in out) out.ghUser = out.ghUser.trim();
-  if ('npmrc' in out && out.npmrc.trim() && !path.isAbsolute(out.npmrc.trim())) delete out.npmrc;
+  if ('registryAuth' in out) out.registryAuth = registries.clean(out.registryAuth);
+  // What moved into the registry credentials is written by the server only; the page only clears it (the PUT handler)
+  delete out.registryNotice;
   if ('runDenyRead' in out) out.runDenyRead = denyPaths(out.runDenyRead);
   if ('riskyPaths' in out) out.riskyPaths = out.riskyPaths.filter((p) => typeof p === 'string' && p.trim() && p.length <= 200 && !/[\n\r]/.test(p)).map((p) => p.trim()).slice(0, 100);
   if ('selfReviewMax' in out) out.selfReviewMax = selfReviewMax(out.selfReviewMax);
@@ -3028,6 +3029,7 @@ async function handleWorkspace(req, res, url) {
     const cleared = Array.isArray(body?.stepsNotice) && body.stepsNotice.length === 0;
     const added = moved.saved.stepsNotice || [];
     const notice = added.length ? { stepsNotice: [...(cleared ? [] : config.stepsNotice || []), ...added] } : cleared ? { stepsNotice: [] } : {};
+    if (Array.isArray(body?.registryNotice) && body.registryNotice.length === 0) notice.registryNotice = [];
     const had = new Set(Object.keys(config.repos || {}));
     setConfig({ ...clean, ...picked.patch, ...notice });
     // A repository added without a merge target: an AI suggests one, for the user to confirm
@@ -3224,19 +3226,22 @@ async function handleWorkspace(req, res, url) {
 function openWorkspace({ id, name }) {
   const dir = workspaces.dataOf(DATA_DIR, id);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
-  // provider / codex* were settings while Codex was supported: drop them too
   // A workspace with no settings yet has nothing of earlier versions to move
   const fresh = !fs.existsSync(path.join(dir, 'config.json'));
+  // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
+  // provider / codex* were settings while Codex was supported: drop them too
   const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...read } = readJson(path.join(dir, 'config.json'), {});
   // Settings of before the layers move onto the steps (roles, per-repository skills, the user's own prompts, setup
   // commands), once: what moved is saved right away, and a text that could not move stays in the file (layers.js
   // migrateSettings, migrateSetup)
   const moved = moveOlder(read);
   const setupMoved = layers.migrateSetup(fresh ? { ...moved.saved, setupMoved: true } : moved.saved);
-  const saved = setupMoved.saved;
-  if (fresh) saved.setupMoved = true;
-  else if (setupMoved.changed) moved.changed = true;
+  // The npmrc of earlier settings (or ~/.npmrc, which they read when it was empty) becomes registry credentials that
+  // read that file, once (registries.js migrate); the settings list what moved until the user has seen it
+  const reg = fresh ? { saved: { ...setupMoved.saved, registryAuth: [] }, changed: false, moved: [] } : registries.migrate(setupMoved.saved);
+  const saved = reg.saved;
+  if (reg.moved.length) saved.registryNotice = [...(saved.registryNotice || []), ...reg.moved];
+  if (setupMoved.changed || reg.changed) moved.changed = true;
   if (moved.changed) {
     writeJson(path.join(dir, 'config.json'), saved);
     if (moved.failed.length) console.error(`settings: could not move ${moved.failed.join(', ')} onto the steps; kept as they were`);
@@ -3261,7 +3266,7 @@ function openWorkspace({ id, name }) {
     home: workspaces.homeOf(DOCKET_HOME, id),
     token: tokenSource({ user: saved.ghUser, env: saved.ghTokenEnv }),
     get otherHomes() { return workspaces.otherHomes(DOCKET_HOME, [...openWs.keys()], id); },
-    get npmrcs() { return [...openWs.values()].map((o) => o.config.npmrc).filter((p) => typeof p === 'string' && path.isAbsolute(p)); },
+    get registryFiles() { return [...openWs.values()].flatMap((o) => registries.filesOf(o.config.registryAuth)); },
     detailCache: new Map(),
     // Also saved to a file so a server restart doesn't refetch
     projectCache: new Map(Object.entries(readJson(path.join(dir, 'sprint-cache.json'), {}))),
