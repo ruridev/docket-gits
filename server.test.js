@@ -2490,3 +2490,20 @@ test('HTTP flow steps: the list is checked when saved and before a run, the serv
     child.kill();
   }
 });
+
+test('openFixFor: a flow meeting failures another already reported waits for that fix, not a second one', () => {
+  const { openFixFor } = require('./server');
+  const r = { id: 'b', repo: 'alice/shop', base: 'main' };
+  const fix = (o) => ({ id: 'f', repo: 'alice/shop', base: 'main', from: { requirement: 'a', names: ['x', 'y'], issue: { number: 8 } }, job: null, ...o });
+  assert.equal(openFixFor(r, ['x'], [fix()]).id, 'f');
+  assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'running' } })]).id, 'f');
+  // Not one for other failures, another base or repository, nor one merged or stopped
+  assert.equal(openFixFor(r, ['x', 'z'], [fix()]), null);
+  assert.equal(openFixFor(r, ['x'], [fix({ base: 'develop' })]), null);
+  assert.equal(openFixFor(r, ['x'], [fix({ repo: 'alice/web' })]), null);
+  assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'done' } })]), null);
+  assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'failed' } })]), null);
+  // A user's own requirement is no fix of docket-gits'; one made before names were kept still counts
+  assert.equal(openFixFor(r, ['x'], [{ id: 'u', repo: 'alice/shop', base: 'main' }]), null);
+  assert.equal(openFixFor(r, ['x'], [fix({ from: { requirement: 'a' } })]).id, 'f');
+});

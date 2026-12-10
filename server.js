@@ -2424,15 +2424,17 @@ async function testsAt(r, clone, sha, command) {
 
 // Tests that fail on the base branch too, found by requirement r's flow: said on its pull request, opened as an issue
 // (where the hosting has issues), and made a requirement of their own that fixes them, started right away when the
-// repository's settings say so (fixStart auto). Resolves to { issue, requirement, error }
+// repository's settings say so (fixStart auto). Another flow that meets the same failures first finds the requirement
+// made for them (openFixFor) and waits for it too: one issue and one fix per failure. Resolves to { issue, requirement, error }
 async function reportUnrelated(r, job, names, t) {
   const list = names.map((n) => `- ${n}`).join('\n');
   const what = `These tests fail on \`${r.base}\` too, before the change of the requirement "${r.title}":\n${list}\n\nTest command: \`${t.command}\``;
   const can = hostingNow().can.has('issues');
   const own = { repo: r.repo, flow: r.id, flowRepo: r.repo };
-  let issue = null;
+  const fix = openFixFor(r, names);
+  let issue = fix ? fix.from.issue || null : null;
   let error = null;
-  if (can) {
+  if (can && !fix) {
     const made = await act.issueChecked('issue-open', own, { title: `Fix the tests that fail on ${r.base}`, body: `${what}\n\nOutput (end):\n\n\`\`\`\n${String(t.output || '').slice(-3000)}\n\`\`\`\n\n---\nOpened by docket-gits' requirements flow.` }, { hosting: hostingNow(), record: recordAct });
     if (made.ok) issue = { number: made.number, url: made.url };
     else error = made.error;
@@ -2441,6 +2443,7 @@ async function reportUnrelated(r, job, names, t) {
     const said = await act.issueChecked('issue-comment', { ...own, number: job.pr.number, issues: [job.pr.number] }, { body: `${what}\n\nThey are not this pull request's doing and are fixed apart${issue ? ` (#${issue.number})` : ''}.\n\n---\ndocket-gits' requirements flow.` }, { hosting: hostingNow(), record: recordAct });
     if (!said.ok) error = error || said.error;
   }
+  if (fix) return { issue, requirement: fix.id, ...(error && { error }) };
   // The parts the workspace's checks look for (the sections it names), each saying when it is done
   const doneText = `The test command \`${t.command}\` passes on ${r.base}.`;
   const titles = flowsettings.viewsOf(config).filter((v) => v.how === 'section').map((v) => v.check);
@@ -2452,9 +2455,16 @@ async function reportUnrelated(r, job, names, t) {
   } catch (e) {
     return { issue, requirement: null, error: error || e.message };
   }
-  putRequirement({ ...made, ...(repoOf(r.repo).fixStart === 'auto' && { autoStart: true }), from: { requirement: r.id, ...(issue && { issue }) } });
+  putRequirement({ ...made, ...(repoOf(r.repo).fixStart === 'auto' && { autoStart: true }), from: { requirement: r.id, names, ...(issue && { issue }) } });
   checkRequirement(made.id);
   return { issue, requirement: made.id, ...(error && { error }) };
+}
+
+// The requirement docket-gits already made to fix failing tests names (reportUnrelated) of r's repository and base, when
+// it is still to be merged and covers them all (one made before it kept the names: any of that repository and base)
+function openFixFor(r, names, list = W().requirements) {
+  return list.find((x) => x.from?.requirement && x.id !== r.id && x.repo === r.repo && x.base === r.base && !['done', 'failed'].includes(x.job?.state)
+    && (!Array.isArray(x.from.names) || names.every((n) => x.from.names.includes(n)))) || null;
 }
 
 // Starts requirement r's flow on its pinned text (the start gate: pinned is the text the user, or the auto start, saw)
@@ -3683,4 +3693,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
