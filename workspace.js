@@ -487,7 +487,8 @@ async function removeFlowBranch(req, { home = homeNow() }) {
 // jail.js's sandbox in the worktree, with no network at all and nothing writable but the worktree, the package cache
 // and its own temp folder. Its exit code decides. sandbox: { denyRead }; without it (no OS sandbox here) nothing runs,
 // unless unfenced (runmode.js: no sandbox here).
-// Resolves to { ok, code, output (the last lines), skipped }
+// Resolves to { ok, code, output (all it printed, up to its last 64 KB: the passing tests' names are often far above
+// the end, docket-gits reads them, donechecks.js), skipped }
 function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 * 60 * 1000, sandbox = null, unfenced = false, home = homeNow() } = {}) {
   if (!command || !command.trim()) return Promise.resolve({ ok: false, skipped: 'command' });
   if (!sandbox && !unfenced) return Promise.resolve({ ok: false, skipped: 'sandbox' });
@@ -495,7 +496,7 @@ function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 
   for (const dir of [tmp, path.join(home, 'cache')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
   // unfenced: run it without the sandbox, as the user (runmode.js: none here), as a setup command does
-  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs, lines: 60 });
+  if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs, lines: Infinity });
   const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp], denyWrite: [path.join(cwd, '.git')], ports: [] });
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...base, CI: 'true', TMPDIR: tmp }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -514,7 +515,7 @@ function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 
       clearTimeout(timer);
       killGroup();
     });
-    child.on('close', () => resolve({ ok: code === 0, code, output: output.trim().split('\n').slice(-60).join('\n') }));
+    child.on('close', () => resolve({ ok: code === 0, code, output: output.trim() }));
   });
 }
 
@@ -570,6 +571,7 @@ const shellOf = (command) => (process.platform === 'win32'
   : { cmd: '/bin/sh', args: ['-c', command] });
 
 // Runs a command to its end: { ok, code, output } with the last lines it wrote (a test run keeps them when it passes too)
+// lines: how many of its last lines to give back (Infinity: all it kept)
 function runCommand({ cmd, args, verbatim = false }, { cwd, env, timeoutMs, lines = 20 }) {
   const windows = process.platform === 'win32';
   return new Promise((resolve) => {

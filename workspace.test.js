@@ -452,6 +452,9 @@ test("prepareFlowBranch: the flow's own branch from the base, its commits kept u
   const passed = await runTests(next.cwd, 'echo tests 5 pass 5', { home, unfenced: true });
   assert.equal(passed.ok, true);
   assert.match(passed.output, /tests 5 pass 5/);
+  // All of it, not its last lines: the names of the passing tests come long before a failure's stack at the end
+  const long = await runTests(next.cwd, `node -e "for (let i = 1; i <= 100; i++) console.log('line ' + i)"`, { home, unfenced: true });
+  assert.match(long.output, /^line 1\n[\s\S]*\nline 100$/);
   await removeFlowBranch(req, { home });
   assert.equal(fs.existsSync(next.cwd), false);
 });
