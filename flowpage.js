@@ -192,6 +192,16 @@ function failureHtml(sig) {
   const what = `<code>${esc(rest.join(':'))}</code>`;
   return kind === 'test' ? what : tr(kind === 'tests' ? 'rf.sig.tests' : 'rf.sig.file', { what });
 }
+// What a round's reviews left that asks for a change: the loop's, and the independent review's (verify) when it ran
+function roundFindingsHtml(rd) {
+  if (!rd.findings) return '—';
+  const loop = rd.findings.filter((f) => f.by !== 'verify').length;
+  if (!rd.verify) return String(loop);
+  if (rd.verify === 'skipped') return `${loop} <div class="muted">${tr('rf.verifySkipped')}</div>`;
+  const by = rd.verify.by ? esc(rd.verify.by) : tr('rf.s.wsAi');
+  return `${loop} <div class="muted">${tr('rf.verifyFound', { n: rd.findings.length - loop, by })}${rd.verify.same ? ` <span class="chip off">${tr('rf.sameAi')}</span>` : ''}</div>`;
+}
+
 // A round that checked the premise of the fixes before it: what came back, and what the check showed
 function premiseHtml(p) {
   const head = `${tr('rf.premise')}: ${p.signatures.map(failureHtml).join(', ')}`;
@@ -251,7 +261,7 @@ function reqTabBody(r, tab, part) {
   }
   const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${rd.premise ? premiseHtml(rd.premise) : ''}${esc(rd.code || '—')}</td>
     <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>` : '—'}</td>
-    <td>${rd.findings ? rd.findings.length : '—'}</td></tr>`).join('');
+    <td>${roundFindingsHtml(rd)}</td></tr>`).join('');
   // The run going on now (live) and those that ended open in the log dialog, read again while it runs
   const logButton = (log, label) => `<button data-flow-log="${esc(log)}" data-flow-req="${esc(r.id)}">${label}</button>`;
   return `<div class="form-row"><label>${tr('rf.now')}</label><div class="chips">${reqChips(r, part)}<span class="chip">${esc(reqStep(j.step, j))}</span>${j.live ? logButton(j.live.log, tr('log')) : ''}</div></div>
@@ -462,7 +472,7 @@ document.addEventListener('click', async (ev) => {
 // Edits the settings dialog's working copy (cfg); saved with the rest. app.js calls html() to draw the pane, and
 // input() / click() for its events: they return true when the pane must be drawn again
 
-const FLOW_AI_STEPS = ['check', 'plan', 'code', 'loop', 'show', 'report'];
+const FLOW_AI_STEPS = ['check', 'plan', 'code', 'loop', 'verify', 'show', 'report'];
 const FLOW_ASK_STEPS = ['check', 'report'];
 const FLOW_HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
 const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };
@@ -591,9 +601,17 @@ const FlowSettings = {
       <td><input data-fm="model" data-fm-i="${i}" maxlength="200" value="${esc(m.model || '')}" placeholder="${esc(tr('rf.s.wsDefault'))}" aria-label="model"></td>
       <td>${FLOW_EFFORTS[m.agent].length > 1 ? `<select data-fm="effort" data-fm-i="${i}" aria-label="effort">${FLOW_EFFORTS[m.agent].map((e) => opt(e, e || tr('rf.s.wsDefault'), m.effort || '')).join('')}</select>` : '<span class="muted">—</span>'}</td>
       <td><button data-fm-del data-fm-i="${i}">${tr('lanes.remove')}</button></td></tr>`).join('');
+    // The AI a step runs with in a row (a repository's falls back to the default row), as agent and model
+    const aiKey = (row, step) => {
+      const id = (row && sm.repos?.[row]?.[step]) || sm.default?.[step] || '';
+      const m = methods.find((x) => x.id === id);
+      return `${m?.agent || cfg.agent || 'claude'}|${m?.model || ''}`;
+    };
+    // The independent review run by the AI that writes the code: allowed, and said
+    const sameAi = (row) => ['code', 'loop'].some((k) => aiKey(row, k) === aiKey(row, 'verify'));
     const cell = (row, step, first) => {
       const cur = (row === '' ? sm.default : sm.repos?.[row])?.[step] || '';
-      return `<td><select class="${row && cur ? 'set' : ''}" data-fsm="${esc(row)}|${step}" aria-label="${esc(`${row || tr('rf.s.default')} ${tr(`rf.ai.${step}`)}`)}">${opt('', first, cur)}${methods.map((m) => opt(m.id, esc(m.name), cur)).join('')}</select></td>`;
+      return `<td><select class="${row && cur ? 'set' : ''}" data-fsm="${esc(row)}|${step}" aria-label="${esc(`${row || tr('rf.s.default')} ${tr(`rf.ai.${step}`)}`)}">${opt('', first, cur)}${methods.map((m) => opt(m.id, esc(m.name), cur)).join('')}</select>${step === 'verify' && sameAi(row) ? ` <span class="chip off" title="${esc(tr('rf.sameAi.help'))}">${tr('rf.sameAi')}</span>` : ''}</td>`;
     };
     const table = `<table class="repos flow-grid"><thead><tr><th></th>${FLOW_AI_STEPS.map((s) => `<th>${tr(`rf.ai.${s}`)}<div class="muted">${tr(FLOW_ASK_STEPS.includes(s) ? 'rf.s.askStep' : 'rf.s.toolStep')}</div></th>`).join('')}</tr></thead>
       <tbody><tr><th>${tr('rf.s.default')}</th>${FLOW_AI_STEPS.map((s) => cell('', s, tr('rf.s.wsAi'))).join('')}</tr>

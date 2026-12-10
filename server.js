@@ -2421,10 +2421,16 @@ function flowDeps(whole, index = 0) {
       commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
       show: Boolean(layers.stepRef(config, 'show', req.repo)),
+      // The AI a step runs with: name null for the workspace's own; key the same for the same AI and model
+      aiOf: (step) => {
+        const m = flowsettings.methodFor(config, step, req.repo);
+        return { name: m?.name || null, key: `${m?.agent || config.agent || 'claude'}|${m?.model || ''}` };
+      },
       head: (role, pr, step) => layers.stepHead({ ...config, agent: flowsettings.methodFor(config, role, req.repo)?.agent || config.agent }, role, pr, req.repo, step?.skill) }),
     ownWorktree,
     prWorktree,
-    // mode show: it reads and may run the tests and the browser, and its docket-act only reads (no commit goes out)
+    // mode show: it reads and may run the tests and the browser, and its docket-act only reads (no commit goes out).
+    // verify: it reads, runs no tests, and its docket-act only reads (a review by a run that can't change the change)
     // step: a step the user added (flowsteps.js), run with its own skill as the step of its slot (role)
     run: async (role, prompt, { ws, pr, mode, tag, step, onLog }) => {
       const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, step?.id || role);
@@ -2435,7 +2441,7 @@ function flowDeps(whole, index = 0) {
       // A question-and-answer step reads no code and so has no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
-      const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code' || mode === 'show', actRead: mode === 'show', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
+      const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code' || mode === 'show', actRead: mode === 'show' || mode === 'verify', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
       if (!res.ok) return { ok: false, error: res.error || 'the run failed', logName: name };
       const answer = extractTagJson(res.result, tag);
       // The step's output (layers.js SLOTS), with the function answers in it

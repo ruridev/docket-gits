@@ -11,6 +11,9 @@
 //   loop    the loop step (the self-review-loop module) on the pull request: review against the requirement, fix one
 //           commit at a time, push through docket-act (this pull request is the flow's target, so writes go out within the
 //           settings' limit; a risky push waits in the pending list)
+//   verify  a review by a run that neither wrote nor fixed the change: a new session that reads the pull request
+//           against the requirement only (none of what the steps before it did or found), with no tool that writes and
+//           a docket-act that only reads. Its findings join the loop's; it doesn't run when the loop already left some
 //   test    machine checks: the repository's test command, run by the server in the sandbox on exactly the pushed head.
 //           Failing tests or findings that still ask for a change go back to code, as the next round
 //   update  just before the merge: when the base branch moved since, the server merges its latest commit into the
@@ -51,7 +54,9 @@
 //     ready: waiting for the requirement's other parts (merge mode together), at the step it stopped before,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
 //     issues: [{ number, url, title, closed }] the tickets' issues, issueError: why writing them failed,
-//     rounds: [{ round, code, findings: [{ severity, title, path, line }], tests: { pass, command, output, sha,
+//     rounds: [{ round, code, findings: [{ severity, title, path, line, by: 'loop' | 'verify' (none: loop) }],
+//       verify: undefined | 'skipped' | { by: the AI's name or null (the workspace's), same: the code or loop step's AI too },
+//       tests: { pass, command, output, sha,
 //       failing: [names] | null (the change's own failing tests; null: not readable by name) },
 //       premise: null | { signatures, rounds, assumed, check, result, held, missing } the round checked the premise of
 //       the fixes before it (repeats.js) }],
@@ -191,6 +196,13 @@ const failureText = (sig) => {
   if (kind === 'tests') return `the test command \`${what}\` (its failing tests can't be read by name)`;
   return `findings that ask for a change on \`${what}\``;
 };
+// What the independent review (the verify step) did in round r, for the report
+const verifyText = (r) => {
+  if (r.verify === 'skipped') return ' Independent review: not run, since the review loop left findings.';
+  if (!r.verify) return '';
+  const who = `${r.verify.by || 'the workspace\'s AI'}${r.verify.same === true ? ', the same AI as the code or loop step' : r.verify.same === false ? ', another AI than the code and loop steps' : ''}`;
+  return ` Independent review (by ${who}): ${r.findings.filter((f) => f.by === 'verify').length} findings that ask for a change.`;
+};
 // The code round that checks the premise of the fixes before it: what came back, what those rounds did, and how to check
 const premiseBlock = (job) => {
   const p = job.rounds[job.rounds.length - 1]?.premise;
@@ -257,6 +269,16 @@ ${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
 
 ## How this run works
 - ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read. There are no comments to read or write.` : 'This pull request was opened by docket-gits\' requirements flow for the user.'} Push your fix commits with docket-act; don't merge: docket-gits merges it once its own checks pass.`,
+  // Only the requirement, the rules and the change: nothing the steps before it said they did or found
+  verify: (head, req, rules = '') => `${head}
+
+Review the change against the requirement below: does it do what the requirement asks, with tests that show it, and nothing it doesn't ask for?${rules ? ' Does it keep the repository\'s rules?' : ''}
+
+${requirementBlock(req)}${rulesBlock(rules)}
+
+## How this run works
+- ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read.` : 'This pull request was opened by docket-gits\' requirements flow for the user; docket-act view, diff and files read it.'} docket-act only reads in this run.
+- You did not write this change, and you get nothing about how it was made: judge it from the requirement and the code alone. Don't change, commit, push or post anything; findings that ask for a change (must, want) send it back to be fixed.`,
   show: (head, req, job, rules = '') => `${head} the change below, tested at ${job.checks?.sha || 'its head'}
 
 ${requirementBlock(req)}${rulesBlock(rules)}
@@ -275,7 +297,7 @@ ${job.tickets.length ? ticketsText(job) : 'none'}
 ## What happened
 - Requirement: ${req.title} (${req.repo}, into ${req.base})
 - Pull request: ${job.pr?.url || 'none'}
-- Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.premise ? `The same failure came back (${r.premise.signatures.map(failureText).join(', ')}), so this round checked the premise of the fixes before it first: ${r.premise.missing ? 'the code step did not say which.' : `it assumed "${r.premise.assumed}", checked ${r.premise.check}, which showed ${r.premise.result} (the premise ${r.premise.held ? 'held' : 'was wrong'}).`} ` : ''}${r.code || ''} Review loop: ${r.findings ? `reviewed the change, ${r.findings.length} findings that ask for a change left` : 'did not answer'}. Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)${r.tests.output ? `, the last lines they printed:\n    ${r.tests.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'}`).join('\n  ')}
+- Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.premise ? `The same failure came back (${r.premise.signatures.map(failureText).join(', ')}), so this round checked the premise of the fixes before it first: ${r.premise.missing ? 'the code step did not say which.' : `it assumed "${r.premise.assumed}", checked ${r.premise.check}, which showed ${r.premise.result} (the premise ${r.premise.held ? 'held' : 'was wrong'}).`} ` : ''}${r.code || ''} Review loop: ${r.findings ? `reviewed the change, ${r.findings.filter((f) => f.by !== 'verify').length} findings that ask for a change left` : 'did not answer'}.${verifyText(r)} Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)${r.tests.output ? `, the last lines they printed:\n    ${r.tests.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'}`).join('\n  ')}
 - Gate for risky changes: ${job.gate?.off ? 'off' : job.gate?.risky.length ? `${job.gate.risky.join(', ')} (approved by the user)` : 'nothing risky'}
 - Shown: ${job.evidence?.items?.length ? job.evidence.items.map((e) => `${e.title} (${e.how}): ${e.result.replace(/\s+/g, ' ').slice(0, 300)}`).join('; ') : 'nothing (the show step is off or showed nothing)'}
 - Merged: ${job.merged ? `${job.merged.sha} ${job.merged.url || ''}` : 'no'}
@@ -303,15 +325,17 @@ ${requirementBlock(req)}`,
  *   settings() → { gate: bool, human: { step: true }, warn, stop, loopRounds, rules: the repository's preset text,
  *                  commit: the repository's commit rules (commitrules.js rulesOf),
  *                  show: whether the show step runs (the user picked a skill for it),
+ *                  aiOf(step) → { name, key } the AI the step runs with (name null: the workspace's; key: the same
+ *                  key, the same AI and model),
  *                  head(slot, pr, step) → the run's first line (the step's skill call; step: a step the user added,
  *                  with its own skill, else null) }
  *   ownWorktree(req, branch, pr) → ws    the flow's branch in a worktree the server keeps: from origin's base the first
  *                                   time, else at the pull request's head. ws.startSha: where it starts
  *   prWorktree(pr) → ws             the pull request's worktree at its head (prepareWorkspace)
- *   run(slot, prompt, { ws, pr, mode: 'read' | 'code' | 'ask' | 'show', tag, flow, step }) → { ok, answer, error, logName, queued }
+ *   run(slot, prompt, { ws, pr, mode: 'read' | 'code' | 'ask' | 'show' | 'verify', tag, flow, step }) → { ok, answer, error, logName, queued }
  *                                   an AI run with the step's skill; answer: its tag's JSON, checked against the
  *                                   step's output. ask: no tool but reading skills, no worktree (ws null); show: reads, may test,
- *                                   docket-act only reads
+ *                                   docket-act only reads; verify: reads, runs no tests, docket-act only reads
  *   newCommits(ws) → { tip, files, risky, commits }   commits past ws.startSha (tip null: none), their risky paths and
  *                                   [{ sha, subject, merge }]
  *   push(ws, tip, { branch, pr }) → pr | null   pushes them (first time: opens the pull request and returns it)
@@ -361,6 +385,8 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
     return res;
   };
   const round = () => job.rounds[job.rounds.length - 1];
+  // A review's findings that ask for a change (must, want), marked with the step that found them
+  const asking = (list, by) => (Array.isArray(list) ? list : []).filter((f) => ['must', 'want'].includes(f.severity)).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix, by }));
   // Done with a step: on to the next, or first a wait for the user when the settings ask for one after it
   const next = (done, step, patch = {}) => {
     set({ ...patch, step });
@@ -446,12 +472,28 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           const res = await run('loop', prompts.loop(head(job.pr), req, s.rules, s.loopRounds, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-findings' });
           if (!res.ok) return fail(res.error || (step ? `the ${entry.id} step failed` : 'the review loop failed'));
           // Each review step of the round adds what it found that still asks for a change
-          round().findings = [...(round().findings || []), ...(res.answer.findings || []).filter((f) => ['must', 'want'].includes(f.severity)).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix }))];
+          round().findings = [...(round().findings || []), ...asking(res.answer.findings, 'loop')];
           // A push the loop made that waits in the pending list (risky paths): the user decides, then resumes
           if ((res.queued || []).some((q) => q.action === 'push')) {
             set({ step: after(entry.id) });
             return hold('pending');
           }
+          if (next(entry.id, after(entry.id))) return job;
+          break;
+        }
+        case 'verify': {
+          // The loop already left findings that ask for a change: the round goes back to code anyway
+          if ((round().findings || []).length) {
+            round().verify = 'skipped';
+            set({ step: after(entry.id) });
+            break;
+          }
+          const ws = await deps.prWorktree(job.pr);
+          const res = await run('verify', prompts.verify(head(job.pr), req, s.rules), { ws, pr: job.pr, mode: 'verify', tag: 'docket-findings' });
+          if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
+          const ai = s.aiOf ? s.aiOf('verify') : null;
+          round().findings = [...(round().findings || []), ...asking(res.answer.findings, 'verify')];
+          round().verify = { by: ai?.name || null, same: ai ? ['code', 'loop'].some((k) => s.aiOf(k).key === ai.key) : null };
           if (next(entry.id, after(entry.id))) return job;
           break;
         }

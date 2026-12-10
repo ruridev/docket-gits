@@ -162,6 +162,7 @@ const SLOTS = {
   plan: { flow: 'requirements', input: 'requirement', output: 'plan', skill: 'step-plan' },
   code: { flow: 'requirements', input: 'tickets', output: 'code', skill: 'step-code' },
   loop: { flow: 'requirements', input: 'flow-pull-request', output: 'findings', skill: 'step-loop' },
+  verify: { flow: 'requirements', input: 'flow-pull-request', output: 'findings', skill: 'step-verify' },
   show: { flow: 'requirements', input: 'flow-head', output: 'evidence', skill: 'step-show', off: true },
   report: { flow: 'requirements', input: 'flow-record', output: 'report', skill: 'step-report' },
 };

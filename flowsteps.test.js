@@ -25,7 +25,7 @@ test('the AI steps take and give what their slots in layers.js do', () => {
 });
 
 test('the default list is the flow as docket-gits runs it, and keeps the chain', () => {
-  assert.deepEqual(ids(DEFAULT_STEPS), ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report']);
+  assert.deepEqual(ids(DEFAULT_STEPS), ['plan', 'code', 'push', 'loop', 'verify', 'test', 'update', 'show', 'gate', 'merge', 'report']);
   assert.deepEqual(cleanSteps(DEFAULT_STEPS), { steps: DEFAULT_STEPS });
 });
 
@@ -36,7 +36,7 @@ test('cleanSteps accepts added steps whose input an earlier step gives and whose
   const notes = { id: 'notes', slot: 'report', skill: 'release-notes' };
   // A second code step, a second review, a demo after the merge (the tested head is still there), release notes last
   const list = withStep(notes, 'report', withStep(demo, 'merge', withStep(api, 'loop', withStep(docs, 'code'))));
-  assert.deepEqual(ids(list), ['plan', 'code', 'docs', 'push', 'loop', 'api-review', 'test', 'update', 'show', 'gate', 'merge', 'demo', 'report', 'notes']);
+  assert.deepEqual(ids(list), ['plan', 'code', 'docs', 'push', 'loop', 'api-review', 'verify', 'test', 'update', 'show', 'gate', 'merge', 'demo', 'report', 'notes']);
   const r = cleanSteps(list);
   assert.equal(r.error, undefined, JSON.stringify(r.error));
   assert.deepEqual(r.steps.find((s) => s.id === 'docs'), { id: 'docs', slot: 'code', skill: 'write-docs', name: 'Docs' });
@@ -100,18 +100,18 @@ test('stepsOf: settings of before (no list) and a list that breaks the chain run
 test('lanes: every state of the requirements board in exactly one lane, fitted when the steps change', () => {
   const lanes = lanesFor(null, DEFAULT_STEPS);
   assert.deepEqual(lanes.map((l) => [l.id, l.states]), [
-    ['intake', ['intake']], ['plan', ['plan']], ['develop', ['code', 'push', 'loop', 'test']],
+    ['intake', ['intake']], ['plan', ['plan']], ['develop', ['code', 'push', 'loop', 'verify', 'test']],
     ['merge', ['update', 'show', 'gate', 'merge', 'report']], ['human', ['waiting']], ['done', ['done']]]);
   // A step added later goes into the lane of the step before it; a step taken away leaves its lane
   const steps = withStep({ id: 'docs', slot: 'code', skill: 'write-docs' }, 'code').filter((s) => s.id !== 'show');
   const fitted = lanesFor(lanes, steps);
-  assert.deepEqual(fitted.find((l) => l.id === 'develop').states, ['code', 'docs', 'push', 'loop', 'test']);
+  assert.deepEqual(fitted.find((l) => l.id === 'develop').states, ['code', 'docs', 'push', 'loop', 'verify', 'test']);
   assert.ok(!fitted.some((l) => l.states.includes('show')));
   assert.deepEqual(fitted.flatMap((l) => l.states).sort(), statesOf(steps).sort());
   // Lanes the user made (renamed, merged, an empty one) are kept; a state twice or unknown is dropped
   const own = [{ id: 'todo', name: 'To do', states: ['intake', 'plan', 'plan', 'nope'] }, { id: 'later', name: 'Later', states: [] }, { id: 'rest', name: 'Rest', states: statesOf(DEFAULT_STEPS).slice(2) }];
   const kept = lanesFor(own, DEFAULT_STEPS);
-  assert.deepEqual(kept.map((l) => [l.id, l.name, l.states.length]), [['todo', 'To do', 2], ['later', 'Later', 0], ['rest', 'Rest', 11]]);
+  assert.deepEqual(kept.map((l) => [l.id, l.name, l.states.length]), [['todo', 'To do', 2], ['later', 'Later', 0], ['rest', 'Rest', 12]]);
   // lanes.js saves them like the review board's
   const { cleanLanes } = require('./lanes');
   assert.ok(cleanLanes({ requirements: kept }, { requirements: statesOf(DEFAULT_STEPS) }));

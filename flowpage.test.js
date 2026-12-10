@@ -174,6 +174,36 @@ test('a card held because the same failure came back: what still fails, Resume, 
   assert.match(table, /<td class="req-text">fix 1<\/td>/);
 });
 
+test('the independent review: its findings apart in the rounds, and the AI table says when it is the code\'s AI', () => {
+  const tests = { pass: true, command: 'npm test', output: '', sha: 'a'.repeat(40) };
+  const rounds = [
+    { round: 1, code: 'r1', tests, findings: [{ severity: 'must', title: 'a', by: 'loop' }], verify: 'skipped' },
+    { round: 2, code: 'r2', tests, findings: [{ severity: 'must', title: 'b', by: 'verify' }], verify: { by: 'Other <model>', same: false } },
+    { round: 3, code: 'r3', tests, findings: [], verify: { by: null, same: true } },
+    { round: 4, code: 'r4', tests, findings: [{ severity: 'want', title: 'c' }] },
+  ];
+  const list = [req('v', { pinned, job: job({ step: 'test', round: 4, rounds }) })];
+  const p = page({ requirements: list, config: { repos: {} } });
+  p.run("reqOpen = { id: 'v', tab: 'progress', shown: '' }; renderReqDialog()");
+  const rows = p.el('req-dlg').innerHTML.split('<tr>').slice(2);
+  assert.match(rows[0], /<td>1 <div class="muted">Independent review: not run \(the review loop left findings\)<\/div><\/td>/);
+  assert.match(rows[1], /<td>0 <div class="muted">Independent review \(Other &lt;model&gt;\): 1<\/div><\/td>/);
+  assert.match(rows[2], /Independent review \(Workspace's AI\): 0 <span class="chip off">same AI as the code<\/span>/);
+  // A round of before (no verify, findings without by) shows its count as it did
+  assert.match(rows[3], /<td>1<\/td><\/tr>/);
+
+  // The table of which AI runs each step: marked where the review runs with the code's or the loop's AI and model
+  p.ctx.cfg = { repos: { 'alice/shop': {}, 'alice/web': {} }, flowViews: null, flowHuman: {}, agent: 'claude',
+    flowMethods: [{ id: 'm1', name: 'Local', agent: 'opencode', model: 'q', effort: '' }, { id: 'm2', name: 'Also local', agent: 'opencode', model: 'q', effort: '' }],
+    flowStepMethods: { default: { verify: 'm1' }, repos: { 'alice/web': { code: 'm2' } } } };
+  const html = p.run('FlowSettings.html(cfg)');
+  const cellOf = (row) => html.match(new RegExp(`data-fsm="${row}\\|verify"[\\s\\S]*?</td>`))[0];
+  assert.doesNotMatch(cellOf(''), /same AI as the code/);
+  assert.doesNotMatch(cellOf('alice/shop'), /same AI as the code/);
+  // Another method, but the same AI and model as the review's
+  assert.match(cellOf('alice\\/web'), /same AI as the code/);
+});
+
 test('flow settings pane: samples until edited, waits per step, the step × repository table and presets', () => {
   const samples = [{ id: 'done', name: 'Done when', how: 'section', check: 'Done when', when: '', required: true }];
   const p = page({ requirements: [], config: { repos: { 'alice/shop': { preset: 'node' } } }, flow: { samples, presets: [{ id: 'node', name: 'Node.js', lint: 'ESLint', structure: '', rules: '' }] } });
@@ -363,10 +393,11 @@ test('flow settings pane: the steps can be added, moved and removed, the server 
   assert.equal(p.ctx.cfg.flowSteps[4].skill, 'my-review');
   // Moved after the tests, what it finds would go nowhere: the pane says so, naming the steps
   click({ fstMove: '1', fstI: '4' }, '');
-  assert.deepEqual(p.ctx.cfg.flowSteps.map((s) => s.id).slice(3, 7), ['loop', 'test', 'step-1', 'update']);
+  click({ fstMove: '1', fstI: '5' }, '');
+  assert.deepEqual(p.ctx.cfg.flowSteps.map((s) => s.id).slice(3, 8), ['loop', 'verify', 'test', 'step-1', 'update']);
   html = p.run('FlowSettings.html(cfg, sk)');
   assert.match(html, /data-fst-problem>The step my-review gives findings, but no Tests step after it takes it\./);
-  click({ fstMove: '-1', fstI: '5' }, '');
+  click({ fstMove: '-1', fstI: '6' }, '');
   assert.doesNotMatch(p.run('FlowSettings.html(cfg, sk)'), /data-fst-problem/);
   // A server step can't be removed from here; docket-gits' plan can, and the pane says the code step lacks its tickets
   click({ fstI: '2' }, '[data-fst-del]');

@@ -2,8 +2,8 @@
 
 // The requirements flow's steps, a list per workspace (settings flowSteps). Loaded by the server (checks on save and
 // before a run, flow.js) and the page (the settings editor shows the same problems as you edit).
-//   AI steps     a slot with a step skill (layers.js): plan, code, loop, show and report as docket-gits starts, and
-//                steps the user adds: { id, slot, skill, name }, where slot is one of those five and says the step's
+//   AI steps     a slot with a step skill (layers.js): plan, code, loop, verify, show and report as docket-gits starts, and
+//                steps the user adds: { id, slot, skill, name }, where slot is one of those six and says the step's
 //                input and output (the skill must declare them). They can be added, removed and reordered.
 //   server steps push, test, update, gate and merge keep the flow safe (design: the defense table can't be loosened
 //                by a setting): each is always there once, in this order, and no AI step's output may skip one.
@@ -17,6 +17,8 @@
     plan: { input: 'requirement', output: 'plan', gives: 'tickets' },
     code: { input: 'tickets', output: 'code', gives: 'commits' },
     loop: { input: 'flow-pull-request', output: 'findings', gives: 'findings' },
+    // A review by a run that neither wrote nor fixed the change and can't change it (flow.js verify)
+    verify: { input: 'flow-pull-request', output: 'findings', gives: 'findings' },
     show: { input: 'flow-head', output: 'evidence', gives: null },
     report: { input: 'flow-record', output: 'report', gives: null },
   };
@@ -31,7 +33,7 @@
   const DEFENSE = Object.keys(SERVER);
   // Who takes what an AI step gives (a later step must): tickets the code steps, commits the push, findings the tests
   const TAKEN_BY = { tickets: 'code', commits: 'push', findings: 'test' };
-  const BUILTIN = ['plan', 'code', 'push', 'loop', 'test', 'update', 'show', 'gate', 'merge', 'report'];
+  const BUILTIN = ['plan', 'code', 'push', 'loop', 'verify', 'test', 'update', 'show', 'gate', 'merge', 'report'];
   const DEFAULT_STEPS = BUILTIN.map((id) => ({ id }));
   const MAX_STEPS = 24;
   const ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -114,7 +116,7 @@
   // A card's state on the board: not started (intake), running or waiting at one of its steps (the step's id), waiting
   // for the user after the last step (waiting), or done. Lanes map them like the review board's (lanes.js)
   const statesOf = (steps) => ['intake', ...steps.map((s) => s.id), 'waiting', 'done'];
-  const DEFAULT_LANE_OF = { intake: 'intake', plan: 'plan', code: 'develop', push: 'develop', loop: 'develop', test: 'develop', update: 'merge', show: 'merge', gate: 'merge', merge: 'merge', report: 'merge', waiting: 'human', done: 'done' };
+  const DEFAULT_LANE_OF = { intake: 'intake', plan: 'plan', code: 'develop', push: 'develop', loop: 'develop', verify: 'develop', test: 'develop', update: 'merge', show: 'merge', gate: 'merge', merge: 'merge', report: 'merge', waiting: 'human', done: 'done' };
   const DEFAULT_LANE_IDS = ['intake', 'plan', 'develop', 'merge', 'human', 'done'];
 
   // The lanes for these steps: saved ones (lanes.requirements) fitted to them, else docket-gits' own. Fitting drops

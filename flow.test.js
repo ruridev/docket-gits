@@ -20,7 +20,7 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
 // refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
 // { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
-function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait' } = {}) {
+function world(req, { tests = [true], findings = [[]], verified = [], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait' } = {}) {
   const log = [];
   const records = [];
   const prompts = [];
@@ -39,6 +39,7 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
       if (role === 'plan') return { ok: true, logName: 'plan-1', answer: { plan: 'Add /hello', tickets: [{ title: 'Route', body: 'Add it' }], open: [] } };
       if (role === 'code') return { ok: true, logName: `code-${heads}`, answer: { summary: 'done', prompt } };
       if (role === 'loop') return { ok: true, logName: 'loop', answer: { findings: findings.shift() || [] } };
+      if (role === 'verify') return { ok: true, logName: 'verify', answer: { findings: verified.shift() || [] } };
       return { ok: true, logName: 'report', answer: { title: 'Merged', body: 'All good' } };
     },
     newCommits: async () => {
@@ -136,13 +137,13 @@ test('runFlow: plan, code, push, review loop, tests, gate, merge and report, mer
   const w = world(req);
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report']);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'verify', 'test', 'refresh', 'merge', 'report']);
   // Every AI run knows it is this flow's (so its docket-act target is the flow's own pull request)
   assert.ok(w.log.filter((l) => ['plan', 'code', 'loop', 'report'].includes(l[0])).every((l) => l[2] === req.id));
   assert.deepEqual(w.log.find((l) => l[0] === 'merge'), ['merge', 12, SHA('1')]);
   assert.deepEqual(job.merged, { url: 'https://github.com/alice/shop/pull/12', sha: SHA('1') });
   assert.equal(job.report.title, 'Merged');
-  assert.deepEqual(job.logs, ['plan-1', 'code-0', 'loop', 'report']);
+  assert.deepEqual(job.logs, ['plan-1', 'code-0', 'loop', 'verify', 'report']);
   // Done: the flow's pull request can't be merged again through docket-act
   assert.equal(mergeOpen(req, { repo: 'alice/shop', number: 12, mine: true, flow: req.id, headSha: SHA('1') }), false);
 });
@@ -218,6 +219,58 @@ test('runFlow: failing tests and findings that ask for a change go back to code 
   assert.equal(job.merged.sha, SHA('3'));
   assert.equal(job.rounds[1].findings.length, 1);
   assert.equal(job.rounds[2].findings.length, 0);
+});
+
+test('runFlow: the independent review can send a change the review loop let through back to code; only must and want count', async () => {
+  const req = pinnedReq();
+  const missed = { severity: 'must', title: 'Says hi, not hello', path: 'src/hello.js', line: 3, body: 'The requirement asks for hello.', fix: 'Say hello.' };
+  const w = world(req, { tests: [true], findings: [[], []], verified: [[missed, { severity: 'nit', title: 'style' }], [{ severity: 'imo', title: 'naming' }]] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.round, 2);
+  // Round 1: tests passed and the loop left nothing, yet nothing merged before the review's finding was fixed
+  assert.deepEqual(job.rounds[0].findings.map((f) => [f.by, f.title]), [['verify', 'Says hi, not hello']]);
+  assert.equal(job.merged.sha, SHA('2'));
+  const code2 = w.prompts.filter(([role]) => role === 'code')[1][1];
+  assert.match(code2, /## Fix this first[\s\S]*src\/hello\.js:3 Says hi, not hello/);
+  // Each review ran read-only (mode verify), once a round
+  assert.deepEqual(w.log.filter((l) => l[0] === 'verify').map((l) => l[1]), ['verify', 'verify']);
+});
+
+test('runFlow: the independent review gets the requirement and the change, nothing the steps before it said they did or found', async () => {
+  const req = pinnedReq();
+  const w = world(req, { tests: [false, true], findings: [[{ severity: 'nit', title: 'loop says fine' }], []] });
+  const run0 = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => {
+    const res = await run0(role, prompt, opts);
+    if (role === 'code') res.answer.summary = 'Added the hello route and its test';
+    return res;
+  };
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  const asked = w.prompts.filter(([role]) => role === 'verify').map(([, p]) => p);
+  assert.equal(asked.length, 2);
+  for (const p of asked) {
+    assert.match(p, /^\/docket-gits:verify\n/);
+    assert.match(p, /Say hello on \/hello\./);
+    assert.match(p, /docket-act only reads in this run/);
+    // Not the plan, the code step's summary, the loop's findings or the tests' feedback
+    assert.doesNotMatch(p, /Add \/hello|Added the hello route|loop says fine|The tests failed|Fix this first/);
+  }
+});
+
+test('runFlow: the report says which AI did the independent review, and whether the code step\'s AI did it too', async () => {
+  const req = pinnedReq();
+  const w = world(req, { tests: [false, true], findings: [[{ severity: 'must', title: 'x', body: 'y' }], []] });
+  const settings0 = w.deps.settings;
+  w.deps.settings = () => ({ ...settings0(), aiOf: (step) => (step === 'verify' ? { name: 'Other model', key: 'opencode|qwen' } : { name: null, key: 'claude|' }) });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.rounds[0].verify, 'skipped');
+  assert.deepEqual(job.rounds[1].verify, { by: 'Other model', same: false });
+  const report = w.prompts.find(([role]) => role === 'report')[1];
+  assert.match(report, /round 1: .*Independent review: not run, since the review loop left findings\./);
+  assert.match(report, /round 2: .*Independent review \(by Other model, another AI than the code and loop steps\): 0 findings that ask for a change\./);
 });
 
 test('runFlow: a risky change waits at the gate; approving lets exactly that head merge', async () => {
@@ -432,7 +485,7 @@ test('runFlow: a base that moved goes into the branch before the merge, and the 
   const w = world(req, { refreshes: [{ sha: SHA('m') }] });
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'test', 'refresh', 'merge', 'report']);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'verify', 'test', 'refresh', 'test', 'refresh', 'merge', 'report']);
   assert.deepEqual(w.log.filter((l) => l[0] === 'test').map((l) => l[1]), [SHA('1'), SHA('m')]);
   // Merged exactly the head that has the latest base in it and was tested
   assert.deepEqual(w.log.find((l) => l[0] === 'merge'), ['merge', 12, SHA('m')]);
@@ -459,7 +512,7 @@ test('runFlow: a merge that finds the base moved since does not merge; the head 
   const w = world(req, { moved: [true], refreshes: [{}, { sha: SHA('m') }] });
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]).slice(5), ['refresh', 'moved', 'refresh', 'test', 'refresh', 'merge', 'report']);
+  assert.deepEqual(w.log.map((l) => l[0]).slice(6), ['refresh', 'moved', 'refresh', 'test', 'refresh', 'merge', 'report']);
   assert.equal(job.merged.sha, SHA('m'));
 });
 
@@ -489,7 +542,7 @@ test('runFlow: with issues on, the tickets become issues after the plan; the rep
   const w = world(req, { issues: true });
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'issues', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report', 'close']);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'issues', 'code', 'push', 'loop', 'verify', 'test', 'refresh', 'merge', 'report', 'close']);
   const close = w.log.find((l) => l[0] === 'close');
   assert.deepEqual(close[1], [40]);
   assert.equal(close[2], '## Merged\n\nAll good');
@@ -532,7 +585,7 @@ test('runRequirement: together, every repository is through its checks and gate 
   const w = twoRepos('together');
   const job = await runRequirement(w.req, w.depsOf);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`), ['0:plan', '0:code', '0:loop', '1:plan', '1:code', '1:loop', '0:merge', '0:report', '1:merge', '1:report']);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`), ['0:plan', '0:code', '0:loop', '0:verify', '1:plan', '1:code', '1:loop', '1:verify', '0:merge', '0:report', '1:merge', '1:report']);
   assert.equal(w.req.job.state, 'done');
   assert.equal(w.req.more[0].job.merged.sha, SHA('1'));
   // The second part was planned knowing the first part's plan, and only for its own repository
@@ -562,7 +615,7 @@ test('runRequirement: each, a repository merges as soon as it is through; a late
   const w = twoRepos('each', [{}, { tests: [false], stop: 1 }]);
   const job = await runRequirement(w.req, w.depsOf);
   assert.deepEqual([job.state, job.hold], ['held', 'limit']);
-  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`).slice(0, 7), ['0:plan', '0:code', '0:loop', '0:merge', '0:report', '1:plan', '1:code']);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`).slice(0, 7), ['0:plan', '0:code', '0:loop', '0:verify', '0:merge', '0:report', '1:plan']);
   assert.equal(w.req.job.state, 'done');
   assert.equal(w.order.filter(([, s]) => s === 'merge').length, 1);
 });
@@ -655,7 +708,9 @@ test('runFlow: steps the user added run in their place with their own skill, and
   w.deps.run = (role, prompt, opts) => (order.push(opts.step ? `${opts.step.id}(${role})` : role), run(role, prompt, opts));
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(order, ['plan', 'code', 'docs(code)', 'loop', 'api(loop)', 'code', 'docs(code)', 'loop', 'api(loop)', 'report']);
+  // Round 1: the added review left a finding, so the independent review doesn't run; round 2 it does
+  assert.deepEqual(order, ['plan', 'code', 'docs(code)', 'loop', 'api(loop)', 'code', 'docs(code)', 'loop', 'api(loop)', 'verify', 'report']);
+  assert.equal(job.rounds[0].verify, 'skipped');
   // The added steps are called by their own skill; the round counts once per pass from the first code step
   assert.ok(w.prompts.some(([role, p]) => role === 'code' && p.startsWith('/write-docs ')));
   assert.ok(w.prompts.some(([role, p]) => role === 'loop' && p.startsWith('/review-api ')));
@@ -669,7 +724,7 @@ test('runFlow: steps the user added run in their place with their own skill, and
 
 test('runFlow: docket-gits\' own AI steps can be taken away, and the server steps still run in their order', async () => {
   const req = pinnedReq();
-  req.job = newJob(null, 1, flowsteps.DEFAULT_STEPS.filter((s) => !['loop', 'report'].includes(s.id)));
+  req.job = newJob(null, 1, flowsteps.DEFAULT_STEPS.filter((s) => !['loop', 'verify', 'report'].includes(s.id)));
   const w = world(req);
   const job = await runFlow(req, w.deps);
   assert.equal(job.state, 'done', job.error);
@@ -684,7 +739,7 @@ test('runFlow: a job keeps the steps it started with, a job of before runs docke
   const w = world(old);
   const job = await runFlow(old, w.deps);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'test', 'refresh', 'merge', 'report']);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'verify', 'test', 'refresh', 'merge', 'report']);
   // A pinned list without the gate (edited by hand, say) fails before any run, and says why
   for (const broken of [flowsteps.DEFAULT_STEPS.filter((s) => s.id !== 'gate'), withSteps(flowsteps.DEFAULT_STEPS, [{ id: 'late', slot: 'code', skill: 'x' }, 'test'])]) {
     const req = pinnedReq();
