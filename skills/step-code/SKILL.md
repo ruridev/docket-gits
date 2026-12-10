@@ -17,9 +17,10 @@ It holds the tickets in order, the requirement, the plan, the repository's rules
 1. When the input says the same failure came back, do what it asks before anything else: write down the premise every earlier fix assumed, and check it with an observation you run before you change the code. Then fix from what the check showed, and don't make the same fix again.
 2. When the input has something to fix first (failed tests, findings, a conflict with the base), fix each item first: follow `${CLAUDE_SKILL_DIR}/../fix-finding/SKILL.md`, one commit per item.
 3. Then carry out the tickets that are not done yet: follow `${CLAUDE_SKILL_DIR}/../implement/SKILL.md`.
-4. Every commit subject keeps the commit rules in the input: pass them to the skills above. When the input says commits were sent back to be reworded, reword exactly those (they are not pushed yet) and change nothing else.
-5. Don't push, merge or post: docket-gits pushes the commits and checks them.
+4. When the input lists done conditions with their tests, write those tests (or keep them passing) under those names.
+5. Every commit subject keeps the commit rules in the input: pass them to the skills above. When the input says commits were sent back to be reworded, reword exactly those (they are not pushed yet) and change nothing else.
+6. Don't push, merge or post: docket-gits pushes the commits and checks them.
 
 ## Output (code)
 
-End the answer with the `<docket-code>` block the implement skill writes, with the commits of both parts. When you checked a premise (step 1), add `"premise": { "assumed": "...", "check": "...", "result": "...", "held": true or false }` to its JSON.
+End the answer with the `<docket-code>` block the implement skill writes, with the commits of both parts. When you checked a premise (step 1), add `"premise": { "assumed": "...", "check": "...", "result": "...", "held": true or false }` to its JSON. When a done condition's test ended up with another name, or you wrote a test for a condition without one, add `"done": [{ "n": 1, "tests": ["its name"] }]`.

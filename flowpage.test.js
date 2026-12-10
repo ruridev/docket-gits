@@ -204,6 +204,40 @@ test('the independent review: its findings apart in the rounds, and the AI table
   assert.match(cellOf('alice\\/web'), /same AI as the code/);
 });
 
+test('done conditions: a table in the plan tab, a count in the rounds, and the merged card says how many nothing confirmed', () => {
+  const done = [
+    { n: 1, text: 'GET /hello <says> hello', from: 'requirement', check: 'test', tests: ['says hello'], how: '', state: 'passed' },
+    { n: 2, text: 'Looks friendly', from: 'requirement', check: 'show', tests: [], how: 'open /hello', state: 'not shown' },
+    { n: 3, text: 'Fast', from: 'requirement', check: null, tests: [], how: '', state: 'none' },
+  ];
+  const tests = { pass: true, command: 'npm test', output: '', sha: 'a'.repeat(40) };
+  const rounds = [{ round: 1, code: 'r1', tests, findings: [], done: { passed: 1, total: 1, missing: [] } }];
+  const list = [
+    req('m', { pinned, job: job({ step: 'done', state: 'done', plan: 'Add it', tickets: [{ title: 'Route', body: 'x' }], merged: { sha: 'b'.repeat(40) }, rounds, done }) }),
+    req('p', { pinned, job: job({ step: 'done', state: 'done', plan: 'Add it', merged: { sha: 'c'.repeat(40) }, done: [{ ...done[0], from: 'plan' }] }) }),
+    req('o', { pinned, job: job({ step: 'done', state: 'done', plan: 'Add it', merged: { sha: 'd'.repeat(40) } }) }),
+  ];
+  const p = page({ requirements: list, config: { repos: {} } });
+  const open = (id, tab) => {
+    p.run(`reqOpen = { id: '${id}', tab: '${tab}', shown: '' }; renderReqDialog()`);
+    return p.el('req-dlg').innerHTML;
+  };
+  const plan = open('m', 'plan');
+  assert.match(plan, /<h4>Done conditions<\/h4>/);
+  assert.match(plan, /<td>1<\/td><td class="req-text">GET \/hello &lt;says&gt; hello<\/td><td><code>says hello<\/code><\/td><td><span class="chip ok">its tests passed<\/span>/);
+  assert.match(plan, /<td>open \/hello<\/td><td><span class="chip off">not shown<\/span>/);
+  assert.match(plan, /<span class="chip off">no check<\/span>/);
+  assert.ok(plan.indexOf('Done conditions') < plan.indexOf('Tickets'));
+  assert.match(open('p', 'plan'), /<h4>Done conditions \(the requirement has no done section: the plan wrote these\)<\/h4>/);
+  assert.doesNotMatch(open('o', 'plan'), /Done conditions/);
+  assert.match(open('m', 'progress'), /<div class="muted">Done conditions 1\/1<\/div>/);
+  // On the board: the merged card whose conditions nothing confirmed says so; one with none or all confirmed doesn't
+  const chips = (id) => p.run(`reqChips(board.requirements.find((r) => r.id === '${id}'))`);
+  assert.match(chips('m'), /2 done conditions not confirmed/);
+  assert.doesNotMatch(chips('p'), /not confirmed/);
+  assert.doesNotMatch(chips('o'), /not confirmed/);
+});
+
 test('flow settings pane: samples until edited, waits per step, the step × repository table and presets', () => {
   const samples = [{ id: 'done', name: 'Done when', how: 'section', check: 'Done when', when: '', required: true }];
   const p = page({ requirements: [], config: { repos: { 'alice/shop': { preset: 'node' } } }, flow: { samples, presets: [{ id: 'node', name: 'Node.js', lint: 'ESLint', structure: '', rules: '' }] } });

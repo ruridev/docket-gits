@@ -273,6 +273,83 @@ test('runFlow: the report says which AI did the independent review, and whether 
   assert.match(report, /round 2: .*Independent review \(by Other model, another AI than the code and loop steps\): 0 findings that ask for a change\./);
 });
 
+// A requirement with a done section, a plan that checks each condition, and the passing test names a test run prints
+function doneWorld({ outputs, code = [], show = null, planDone } = {}) {
+  const req = pinnedReq('# Greeting\nSay hello on /hello.\n\n## Done when\n- GET /hello says hello\n- The page looks friendly');
+  const w = world(req, { tests: outputs.map(() => true) });
+  const settings0 = w.deps.settings;
+  w.deps.settings = () => ({ ...settings0(), doneHeading: 'Done when', show: Boolean(show) });
+  let n = 0;
+  const test0 = w.deps.test;
+  w.deps.test = async (...a) => ({ ...(await test0(...a)), output: outputs[Math.min(n++, outputs.length - 1)] });
+  const run0 = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => {
+    const res = await run0(role, prompt, opts);
+    if (role === 'plan') res.answer.done = planDone ?? [{ n: 1, check: 'test', tests: ['says hello'] }, { n: 2, check: 'show', how: 'open /hello' }];
+    if (role === 'code') res.answer.done = code.shift();
+    if (role === 'show') return { ok: true, logName: 'show', answer: { items: show } };
+    return res;
+  };
+  return { req, w };
+}
+
+test('runFlow: a done condition whose named test is not among the passing ones sends the change back; the name the code gave is checked', async () => {
+  const { req, w } = doneWorld({ outputs: ['TAP version 13\nok 1 - something else', 'TAP version 13\nok 1 - hello > greets on /hello'], code: [undefined, [{ n: 1, tests: ['greets on /hello'] }]] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.round, 2);
+  // Round 1: every test passed and nothing was left, but the condition's test was not there, so nothing merged
+  assert.deepEqual(job.rounds[0].done, { passed: 0, total: 1, missing: [1] });
+  assert.deepEqual(job.rounds[1].done, { passed: 1, total: 1, missing: [] });
+  assert.equal(job.merged.sha, SHA('2'));
+  const codes = w.prompts.filter(([role]) => role === 'code').map(([, p]) => p);
+  assert.match(codes[0], /## Done conditions and their tests[\s\S]*<done-conditions>\n1\. GET \/hello says hello \(tests: `says hello`\)\n2\. The page looks friendly \(shown otherwise: open \/hello\)/);
+  assert.match(codes[1], /Done condition 1 \("GET \/hello says hello"\) is to be shown by the test\(s\) `says hello`, which are not among the passing tests/);
+  // The plan was asked for a check per condition, the conditions given as data
+  assert.match(w.prompts.find(([role]) => role === 'plan')[1], /## Done conditions[\s\S]*<done-conditions>\n1\. GET \/hello says hello\n2\. The page looks friendly\n<\/done-conditions>/);
+  // The show step is off: the condition no test shows is said not shown, and the merge went on
+  assert.deepEqual(job.done.map((c) => [c.n, c.check, c.tests, c.state]), [[1, 'test', ['greets on /hello'], 'passed'], [2, 'show', [], 'not shown']]);
+  const report = w.prompts.find(([role]) => role === 'report')[1];
+  assert.match(report, /- Done conditions:\n {2}1\. GET \/hello says hello: checked: its tests passed .*\(greets on \/hello\)\n {2}2\. The page looks friendly: not shown/);
+});
+
+test('runFlow: output whose test names can\'t be read doesn\'t hold the change; the show step marks what it showed', async () => {
+  const { req, w } = doneWorld({ outputs: ['all good'], show: [{ title: 'Friendly page', how: 'a screenshot', result: 'it smiles', n: 2 }] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.round, 1);
+  assert.deepEqual(job.done.map((c) => c.state), ['unknown', 'shown']);
+  assert.equal(job.evidence.items[0].n, 2);
+  assert.match(w.prompts.find(([role]) => role === 'show')[1], /## Conditions to show[\s\S]*2\. The page looks friendly \(how: open \/hello\)/);
+});
+
+test('runFlow: without a done section the plan\'s own conditions are checked, marked as the plan\'s', async () => {
+  const req = pinnedReq();
+  const w = world(req, { tests: [true] });
+  const settings0 = w.deps.settings;
+  w.deps.settings = () => ({ ...settings0(), doneHeading: 'Done when' });
+  const test0 = w.deps.test;
+  w.deps.test = async (...a) => ({ ...(await test0(...a)), output: 'ok 1 - says hello' });
+  const run0 = w.deps.run;
+  w.deps.run = async (role, prompt, opts) => {
+    const res = await run0(role, prompt, opts);
+    if (role === 'plan') res.answer.done = [{ text: 'GET /hello says hello', check: 'test', tests: ['says hello'] }];
+    return res;
+  };
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.match(w.prompts.find(([role]) => role === 'plan')[1], /The requirement has no done section/);
+  assert.deepEqual(job.done.map((c) => [c.text, c.from, c.state]), [['GET /hello says hello', 'plan', 'passed']]);
+});
+
+test('runFlow: a done condition still not met three rounds in a row has the next round check the premise', async () => {
+  const { req, w } = doneWorld({ outputs: ['ok 1 - other', 'ok 1 - other', 'ok 1 - other', 'ok 1 - says hello'] });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(job.rounds[3].premise.signatures, ['done:1']);
+  assert.match(w.prompts.filter(([role]) => role === 'code')[3][1], /## The same failure came back[\s\S]*- the tests of done condition 1/);
+});
+
 test('runFlow: a risky change waits at the gate; approving lets exactly that head merge', async () => {
   const req = pinnedReq();
   const w = world(req, { risky: ['.github/workflows/ci.yml'] });

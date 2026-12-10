@@ -148,3 +148,11 @@ test('question-and-answer steps can only read their skills\' files, and run with
   const skill = fs.readFileSync(path.join(__dirname, 'skills', 'check-requirement', 'SKILL.md'), 'utf8');
   assert.match(skill, /docket-gits-output: requirement-check/);
 });
+
+test('sectionItems: a section\'s list items, or its paragraphs, up to the next heading of its level', () => {
+  const doc = '# Export\nUsers export orders.\n\n## Done when\n- A CSV downloads from /export\n  with one row per order\n* An empty list gives a header only\n### Notes on done\n1. Kept under its subheading\n## Background\n- not this';
+  assert.deepEqual(flowsettings.sectionItems(doc, 'done when'), ['A CSV downloads from /export with one row per order', 'An empty list gives a header only', 'Kept under its subheading']);
+  assert.deepEqual(flowsettings.sectionItems('**Done when:**\nThe export works.\n\nIt is fast.\n# Next', 'Done when'), ['The export works.', 'It is fast.']);
+  assert.deepEqual(flowsettings.sectionItems(doc, 'Missing'), []);
+  assert.equal(flowsettings.sectionItems(`## Done when\n${Array.from({ length: 40 }, (_, i) => `- c${i}`).join('\n')}`, 'Done when').length, 30);
+});

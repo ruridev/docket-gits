@@ -15,7 +15,8 @@
 //           against the requirement only (none of what the steps before it did or found), with no tool that writes and
 //           a docket-act that only reads. Its findings join the loop's; it doesn't run when the loop already left some
 //   test    machine checks: the repository's test command, run by the server in the sandbox on exactly the pushed head.
-//           Failing tests or findings that still ask for a change go back to code, as the next round
+//           Failing tests, findings that still ask for a change, or a done condition whose named tests are not among
+//           the passing ones (donechecks.js) go back to code, as the next round
 //   update  just before the merge: when the base branch moved since, the server merges its latest commit into the
 //           flow's branch and pushes it, and the tests run again on that head. A conflict goes back to code to resolve
 //   show    showing the result, on exactly the head that holds the latest base and passed the tests: the step skill the
@@ -61,6 +62,8 @@
 //       premise: null | { signatures, rounds, assumed, check, result, held, missing } the round checked the premise of
 //       the fixes before it (repeats.js) }],
 //     feedback: what the next code round fixes first, checks: null | { pass, sha },
+//     done: undefined (a job of before) | [conditions] the requirement's done conditions and how each is checked
+//       (donechecks.js); a round's tests keep passing: [names] | null and done: { passed, total, missing: [n] },
 //     repeat: null | { signatures, rounds } the same failure came back: the next code round checks the premise first,
 //     stuck: null | [signatures] what still failed after that check (hold 'repeat'),
 //     gate: null | { sha, risky: [files], approved, off, before: 'push' | 'merge' }, allowRisky: the user let risky
@@ -75,7 +78,8 @@
 const commitrules = require('./commitrules');
 const flowsteps = require('./flowsteps');
 const repeats = require('./repeats');
-const { failingTests } = require('./testfail');
+const donechecks = require('./donechecks');
+const { failingTests, passingTests } = require('./testfail');
 
 // docket-gits' own steps in order; a job runs the list it was started with (job.steps, flowsteps.js)
 const STEPS = [...flowsteps.BUILTIN, 'done'];
@@ -194,6 +198,7 @@ const failureText = (sig) => {
   const what = rest.join(':');
   if (kind === 'test') return `the test \`${what}\``;
   if (kind === 'tests') return `the test command \`${what}\` (its failing tests can't be read by name)`;
+  if (kind === 'done') return `the tests of done condition ${what}`;
   return `findings that ask for a change on \`${what}\``;
 };
 // What the independent review (the verify step) did in round r, for the report
@@ -248,7 +253,7 @@ ${req.span.slice(0, req.part).map((p) => `
 ### ${p.repo}
 ${p.plan || '(no plan yet)'}`).join('\n') || '\n(this is the first part)'}
 ` : ''}
-${requirementBlock(req)}${rulesBlock(rules)}`,
+${requirementBlock(req)}${rulesBlock(rules)}${donechecks.planBlock(req.job?.done || [], Boolean(req.span))}`,
   code: (head, req, job, rules = '', commit = null) => `${head} the tickets below, for the requirement below
 
 ${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
@@ -258,7 +263,7 @@ ${job.plan}
 
 ## The tickets, in order
 ${ticketsText(job)}
-${premiseBlock(job)}${job.feedback ? `\n## Fix this first (found in round ${job.round - 1})\n${job.feedback}\n` : ''}
+${donechecks.codeBlock(job.done)}${premiseBlock(job)}${job.feedback ? `\n## Fix this first (found in round ${job.round - 1})\n${job.feedback}\n` : ''}
 ## How this run works
 - The current directory is the flow's own branch of ${req.repo}. Commit there; docket-gits pushes the commits, runs the tests and merges.`,
   loop: (head, req, rules = '', rounds = LOOP_ROUNDS, commit = null) => `${head} ${rounds}
@@ -287,7 +292,7 @@ ${requirementBlock(req)}${rulesBlock(rules)}
 ${job.plan || 'none'}
 
 ## The tickets
-${job.tickets.length ? ticketsText(job) : 'none'}
+${job.tickets.length ? ticketsText(job) : 'none'}${donechecks.showBlock(job.done)}
 
 ## How this run works
 - The current directory is the flow's branch of ${req.repo} at that head${job.pr?.url ? ` (${job.pr.url})` : ''}. Run what showing the result needs (its tests, the app, a browser, when this run may), and docket-act only reads here.
@@ -298,7 +303,8 @@ ${job.tickets.length ? ticketsText(job) : 'none'}
 - Requirement: ${req.title} (${req.repo}, into ${req.base})
 - Pull request: ${job.pr?.url || 'none'}
 - Rounds: ${job.rounds.map((r) => `round ${r.round}: ${r.premise ? `The same failure came back (${r.premise.signatures.map(failureText).join(', ')}), so this round checked the premise of the fixes before it first: ${r.premise.missing ? 'the code step did not say which.' : `it assumed "${r.premise.assumed}", checked ${r.premise.check}, which showed ${r.premise.result} (the premise ${r.premise.held ? 'held' : 'was wrong'}).`} ` : ''}${r.code || ''} Review loop: ${r.findings ? `reviewed the change, ${r.findings.filter((f) => f.by !== 'verify').length} findings that ask for a change left` : 'did not answer'}.${verifyText(r)} Tests: ${r.tests ? `${r.tests.pass ? 'passed' : 'failed'} (\`${r.tests.command}\`)${r.tests.output ? `, the last lines they printed:\n    ${r.tests.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'}`).join('\n  ')}
-- Gate for risky changes: ${job.gate?.off ? 'off' : job.gate?.risky.length ? `${job.gate.risky.join(', ')} (approved by the user)` : 'nothing risky'}
+${donechecks.reportLine(job.done) ? `${donechecks.reportLine(job.done).slice(1)}
+` : ''}- Gate for risky changes: ${job.gate?.off ? 'off' : job.gate?.risky.length ? `${job.gate.risky.join(', ')} (approved by the user)` : 'nothing risky'}
 - Shown: ${job.evidence?.items?.length ? job.evidence.items.map((e) => `${e.title} (${e.how}): ${e.result.replace(/\s+/g, ' ').slice(0, 300)}`).join('; ') : 'nothing (the show step is off or showed nothing)'}
 - Merged: ${job.merged ? `${job.merged.sha} ${job.merged.url || ''}` : 'no'}
 - Open points the plan decided: ${job.open.length ? job.open.join('; ') : 'none'}
@@ -325,6 +331,7 @@ ${requirementBlock(req)}`,
  *   settings() → { gate: bool, human: { step: true }, warn, stop, loopRounds, rules: the repository's preset text,
  *                  commit: the repository's commit rules (commitrules.js rulesOf),
  *                  show: whether the show step runs (the user picked a skill for it),
+ *                  doneHeading: the title of the requirement's done section ('' when the workspace checks none),
  *                  aiOf(step) → { name, key } the AI the step runs with (name null: the workspace's; key: the same
  *                  key, the same AI and model),
  *                  head(slot, pr, step) → the run's first line (the step's skill call; step: a step the user added,
@@ -411,9 +418,11 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
       switch (kind) {
         case 'plan': {
           const ws = await deps.ownWorktree(req, job.branch, null);
+          // The done conditions, from the pinned text once (the plan writes them when it has no done section)
+          if (!Array.isArray(job.done)) set({ done: donechecks.fromRequirement(req.pinned.text, s.doneHeading) });
           const res = await run('plan', prompts.plan(head(), req, s.rules), { ws, mode: 'read', tag: 'docket-plan' });
           if (!res.ok) return fail(res.error || 'the plan step failed');
-          set({ plan: res.answer.plan, tickets: res.answer.tickets.map((t) => ({ title: String(t.title), body: String(t.body) })), open: (Array.isArray(res.answer.open) ? res.answer.open : []).map(String) });
+          set({ done: donechecks.withPlan(job.done.filter((c) => c.from === 'requirement'), res.answer.done, Boolean(req.span)), plan: res.answer.plan, tickets: res.answer.tickets.map((t) => ({ title: String(t.title), body: String(t.body) })), open: (Array.isArray(res.answer.open) ? res.answer.open : []).map(String) });
           // A start over that already has its issues keeps them
           if (s.issues && !(job.issues || []).length && job.tickets.length) {
             const made = await deps.openIssues(req, job.tickets);
@@ -437,6 +446,8 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const res = await run('code', prompts.code(head(), req, job, s.rules, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           round().code = [round().code, String(res.answer.summary || '')].filter(Boolean).join('\n');
+          // The tests it wrote for the done conditions, by the names they ended up with
+          if (job.done?.length) set({ done: donechecks.withCode(job.done, res.answer.done) });
           // The premise it checked; an answer without one doesn't stop the flow, the record only says so
           const p = round().premise;
           if (p && !p.assumed) {
@@ -501,9 +512,17 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           const ws = await deps.prWorktree(job.pr);
           const t = await deps.test(ws, req);
           if (t.missing) return hold('no_tests');
-          round().tests = { pass: t.pass === true, command: t.command, output: String(t.output || '').slice(-4000), sha: t.sha };
+          round().tests = { pass: t.pass === true, command: t.command, output: String(t.output || '').slice(-4000), sha: t.sha, passing: passingTests(t.output) };
           const left = round().findings || [];
-          if (t.pass === true && left.length === 0) {
+          // Each done condition checked by test: its named tests among the passing ones, read from the whole output
+          let unmet = [];
+          if (job.done?.length) {
+            set({ done: donechecks.judge(job.done, round().tests.passing) });
+            const byTest = job.done.filter((c) => c.check === 'test');
+            unmet = job.done.filter((c) => c.state === 'missing');
+            round().done = { passed: byTest.filter((c) => c.state === 'passed').length, total: byTest.length, missing: unmet.map((c) => c.n) };
+          }
+          if (t.pass === true && left.length === 0 && unmet.length === 0) {
             set({ checks: { pass: true, sha: t.sha }, feedback: '', step: after('test') });
             break;
           }
@@ -516,7 +535,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             const same = job.unrelated && job.unrelated.names.join('\n') === known.join('\n');
             const report = same ? job.unrelated : { names: known, command: t.command, ...(await deps.reportUnrelated(req, job, known, t)) };
             set({ unrelated: report });
-            if (left.length === 0) {
+            if (left.length === 0 && unmet.length === 0) {
               const policy = UNRELATED.includes(s.unrelated) ? s.unrelated : 'wait';
               if (policy === 'merge' || job.allowUnrelated) {
                 set({ checks: { pass: true, sha: t.sha, unrelated: known }, feedback: '', allowUnrelated: false, step: after('test') });
@@ -529,6 +548,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           const feedback = [
             ...(t.pass === true ? [] : known ? [`These tests fail on the base branch ${req.base} too, before this change: leave them, they are fixed apart.\n${known.map((n) => `- ${n}`).join('\n')}`] : [`The tests failed (\`${t.command}\`):\n${String(t.output || '').slice(-3000)}`]),
             ...left.map((f, i) => `${i + 1}. [${f.severity}] ${f.path ? `${f.path}${f.line ? `:${f.line}` : ''} ` : ''}${f.title}\n${f.body}\nFix: ${f.fix || ''}`),
+            ...(t.pass === true ? unmet.map((c) => `Done condition ${c.n} ("${c.text}") is to be shown by the test(s) ${c.tests.map((n) => `\`${n}\``).join(', ')}, which are not among the passing tests. Write that test or make it pass; if it has another name, give that name in your answer's done.`) : []),
           ].join('\n\n');
           const back = { checks: { pass: false, sha: t.sha }, feedback, step: firstCode };
           // A round that checked the premise and still fails the same way: another round of the same won't help
@@ -568,17 +588,17 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
         case 'show': {
           // docket-gits' own show step is off until the user picks a skill for it; one the user added has its skill
           if (!step && !s.show) {
-            set({ step: after(entry.id) });
+            set({ step: after(entry.id), ...(job.done && { done: donechecks.settled(job.done) }) });
             break;
           }
           const sha = job.checks.sha;
           const ws = await deps.prWorktree(job.pr);
           const res = await run('show', prompts.show(head(job.pr), req, job, s.rules), { ws, pr: job.pr, mode: 'show', tag: 'docket-evidence' });
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
-          const items = res.answer.items.slice(0, 50).map((e) => ({ title: String(e.title), how: String(e.how), result: String(e.result || '').slice(0, 20000), files: (Array.isArray(e.files) ? e.files : []).slice(0, 50).map(String) }));
+          const items = res.answer.items.slice(0, 50).map((e) => ({ title: String(e.title), how: String(e.how), result: String(e.result || '').slice(0, 20000), files: (Array.isArray(e.files) ? e.files : []).slice(0, 50).map(String), ...(Number.isInteger(e.n) && { n: e.n }) }));
           // Several show steps on the same head add up
           const before = job.evidence?.sha === sha ? job.evidence.items : [];
-          set({ evidence: { sha, items: [...before, ...items].slice(0, 50) }, step: after(entry.id) });
+          set({ evidence: { sha, items: [...before, ...items].slice(0, 50) }, step: after(entry.id), ...(job.done && { done: donechecks.afterShow(job.done, [...before, ...items]) }) });
           break;
         }
         case 'gate': {
@@ -605,6 +625,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           break;
         }
         case 'report': {
+          if (job.done) set({ done: donechecks.settled(job.done) });
           const res = await run('report', prompts.report(head(), req, job), { ws: null, pr: job.pr, mode: 'ask', tag: 'docket-report' }).catch((e) => ({ ok: false, error: e.message }));
           // The merge is done: a report that failed doesn't undo it
           set({ report: res.ok ? { title: String(res.answer.title), body: String(res.answer.body) } : job.report || null });

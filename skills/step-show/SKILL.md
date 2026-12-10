@@ -11,15 +11,15 @@ metadata:
 
 Input (flow-head): $ARGUMENTS
 
-It holds the requirement, the plan, the tickets and the tested head (the current directory is that head).
+It holds the requirement, the plan, the tickets, the done conditions no test shows (when there are any) and the tested head (the current directory is that head).
 
 1. This default composition uses no skill: it shows nothing. Copy this skill to compose your own way of showing the result, and pick the copy for the show step in docket-gits' settings.
 2. Don't commit, push or post: this step only shows.
 
 ## Output (evidence)
 
-End the answer with this block (an empty items array when nothing was shown):
+End the answer with this block (an empty items array when nothing was shown; `n`: the number of the done condition an item shows, when it shows one):
 
 <docket-evidence>
-{"items":[{"title":"What it shows","how":"How it was made (for example: test output, an API call log, a screen recording)","result":"What came out (Markdown)","files":["Files it made, from the repository root"]}]}
+{"items":[{"title":"What it shows","how":"How it was made (for example: test output, an API call log, a screen recording)","result":"What came out (Markdown)","files":["Files it made, from the repository root"],"n":1}]}
 </docket-evidence>

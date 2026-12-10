@@ -48,6 +48,36 @@ function failingTests(output) {
   return [...names].sort();
 }
 
+// One passing test per matching line: the name it gives. Skipped and to-do tests don't count
+const PASS_LINES = [
+  /^\s*ok \d+ - (.+?)(?:\s+#\s.*)?$/, // TAP
+  /^\s*✔ (.+?) \(\d[\d.]*m?s\)$/, // node --test spec reporter
+  /^\s*(?:✓|√) (.+?)(?: \(?\d[\d.]* ?m?s\)?)?$/, // jest, vitest (verbose)
+  /^\s*--- PASS: (\S+)/, // go test -v
+  /^(\S+::\S+?) PASSED\b/, // pytest -v
+];
+const SKIPPED = /\s#\s*(?:SKIP|TODO)\b/i;
+
+// The names of the tests that passed in output, or null when none can be read
+function passingTests(output) {
+  const names = new Set();
+  for (const raw of String(output || '').split('\n')) {
+    const line = raw.replace(/\r$/, '');
+    if (SKIPPED.test(line)) continue;
+    for (const re of PASS_LINES) {
+      const m = re.exec(line);
+      if (m) {
+        names.add(m[1].trim());
+        break;
+      }
+    }
+  }
+  return names.size ? [...names].sort() : null;
+}
+
+// Whether a test by this name passed: a passing line gives it, alone or after the names of the groups it is in
+const passedIn = (passing, name) => passing.some((p) => p.includes(name));
+
 // Whether every test that failed at head failed at base too: those names, or null when that isn't certain
 function onlyBaseFailures(headOutput, baseOutput) {
   const head = failingTests(headOutput);
@@ -57,4 +87,4 @@ function onlyBaseFailures(headOutput, baseOutput) {
   return head.every((n) => before.has(n)) ? head : null;
 }
 
-module.exports = { failingTests, onlyBaseFailures };
+module.exports = { failingTests, passingTests, passedIn, onlyBaseFailures };

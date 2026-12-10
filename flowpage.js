@@ -100,6 +100,9 @@ function reqChips(r, part = null) {
   if (waitChip && !part) out.push(waitChip);
   if (j.round > 1 && j.state !== 'done') out.push(chip('', tr('req.round', { n: j.round })));
   if (j.warn && j.state !== 'done') out.push(chip('off', tr('req.warn')));
+  // Merged with done conditions nothing confirmed: said on the card, the conditions are in its plan tab
+  const unconfirmed = j.state === 'done' ? (j.done || []).filter((c) => DONE_UNCONFIRMED.includes(c.state)).length : 0;
+  if (unconfirmed) out.push(chip('off', tr('rf.doneUnconfirmed', { n: unconfirmed })));
   if (!part && r.more?.length && r.job) {
     const c = reqCurrent(r);
     out.push(chip('', tr('rf.partOf', { n: c.index + 1, of: r.more.length + 1 })));
@@ -190,7 +193,7 @@ function reqIntakeBody(r) {
 function failureHtml(sig) {
   const [kind, ...rest] = String(sig).split(':');
   const what = `<code>${esc(rest.join(':'))}</code>`;
-  return kind === 'test' ? what : tr(kind === 'tests' ? 'rf.sig.tests' : 'rf.sig.file', { what });
+  return kind === 'test' ? what : tr(kind === 'tests' ? 'rf.sig.tests' : kind === 'done' ? 'rf.sig.done' : 'rf.sig.file', { what });
 }
 // What a round's reviews left that asks for a change: the loop's, and the independent review's (verify) when it ran
 function roundFindingsHtml(rd) {
@@ -200,6 +203,17 @@ function roundFindingsHtml(rd) {
   if (rd.verify === 'skipped') return `${loop} <div class="muted">${tr('rf.verifySkipped')}</div>`;
   const by = rd.verify.by ? esc(rd.verify.by) : tr('rf.s.wsAi');
   return `${loop} <div class="muted">${tr('rf.verifyFound', { n: rd.findings.length - loop, by })}${rd.verify.same ? ` <span class="chip off">${tr('rf.sameAi')}</span>` : ''}</div>`;
+}
+
+// The done conditions' states that nothing confirmed (donechecks.js)
+const DONE_UNCONFIRMED = ['unknown', 'not shown', 'none'];
+// The requirement's done conditions, how each is checked and what came of it (only when the flow has them)
+function doneTableHtml(done) {
+  if (!done?.length) return '';
+  const how = (c) => (c.check === 'test' ? c.tests.map((t) => `<code>${esc(t)}</code>`).join(' ') : c.check === 'show' ? esc(c.how) : '');
+  const look = { passed: 'ok', shown: 'ok', missing: 'err', elsewhere: '' };
+  return `<h4>${tr(done[0].from === 'plan' ? 'rf.doneFromPlan' : 'rf.done')}</h4>
+    <table class="repos req-done"><tbody>${done.map((c) => `<tr><td>${c.n}</td><td class="req-text">${esc(c.text)}</td><td>${how(c)}</td><td><span class="chip ${look[c.state] ?? 'off'}">${tr(`rf.done.${c.state.replace(' ', '_')}`)}</span></td></tr>`).join('')}</tbody></table>`;
 }
 
 // A round that checked the premise of the fixes before it: what came back, and what the check showed
@@ -256,11 +270,12 @@ function reqTabBody(r, tab, part) {
   if (tab === 'plan') {
     if (!j.plan) return `<p class="muted">${tr('rf.noPlan')}</p>`;
     return `<div class="pending-body req-text">${esc(j.plan)}</div>
+      ${doneTableHtml(j.done)}
       <h4>${tr('rf.tickets', { n: j.tickets.length })}</h4><ol>${j.tickets.map((t) => `<li><b>${esc(t.title)}</b><div class="muted req-text">${esc(t.body)}</div></li>`).join('')}</ol>
       ${j.open?.length ? `<h4>${tr('rf.open')}</h4><ul>${j.open.map((o) => `<li>${esc(o)}</li>`).join('')}</ul>` : ''}${issues}`;
   }
   const rows = j.rounds.map((rd) => `<tr><td>${rd.round}</td><td class="req-text">${rd.premise ? premiseHtml(rd.premise) : ''}${esc(rd.code || '—')}</td>
-    <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>` : '—'}</td>
+    <td>${rd.tests ? `<span class="chip ${rd.tests.pass ? 'ok' : 'err'}">${tr(rd.tests.pass ? 'req.testsPass' : 'req.testsFail')}</span>${rd.done?.total ? ` <div class="muted">${tr('rf.doneCount', { passed: rd.done.passed, total: rd.done.total })}</div>` : ''}` : '—'}</td>
     <td>${roundFindingsHtml(rd)}</td></tr>`).join('');
   // The run going on now (live) and those that ended open in the log dialog, read again while it runs
   const logButton = (log, label) => `<button data-flow-log="${esc(log)}" data-flow-req="${esc(r.id)}">${label}</button>`;

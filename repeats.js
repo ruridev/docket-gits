@@ -6,6 +6,7 @@
 //   tests:<command>  the test command failed, and its failing tests can't be read by name
 //   file:<path>      a finding that still asks for a change (must or want) on that file; titles are written anew each
 //                    round and lines move with each fix, so only the file counts
+//   done:<n>         done condition n's named tests were not among the passing ones (donechecks.js)
 // The same failure in each of the last SPAN rounds that ran the tests (a first try and two fixes of it) has the next
 // code round check the premise those fixes shared before it changes the code.
 
@@ -23,6 +24,7 @@ function signaturesOf(round) {
     else out.add(`tests:${t.command || ''}`);
   }
   for (const f of round.findings || []) if (f.path) out.add(`file:${f.path}`);
+  for (const n of round.done?.missing || []) out.add(`done:${n}`);
   return out;
 }
 

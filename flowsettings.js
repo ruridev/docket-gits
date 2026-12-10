@@ -85,6 +85,45 @@ function hasSection(body, title) {
   return Boolean(want) && headings(body).some((h) => norm(h) === want);
 }
 
+/**
+ * What a section of the document lists, as [text]: under the heading with this title (as hasSection finds it), up to the
+ * next heading of its level or above, each list item one entry (its wrapped lines joined), or each paragraph when there
+ * is no list. At most 30 entries of 500 characters. Empty when the document has no such section.
+ */
+function sectionItems(body, title) {
+  const want = norm(title);
+  if (!want) return [];
+  const lines = String(body).replace(/\r\n?/g, '\n').split('\n');
+  const levelOf = (l) => {
+    const h = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(l);
+    if (h) return { level: h[1].length, title: h[2] };
+    const b = /^\s*\*\*(.+?)\*\*\s*:?\s*$/.exec(l);
+    return b ? { level: 7, title: b[1] } : null;
+  };
+  const at = lines.findIndex((l) => norm(levelOf(l)?.title || '') === want);
+  if (at < 0) return [];
+  const level = levelOf(lines[at]).level;
+  const end = lines.findIndex((l, i) => i > at && (levelOf(l)?.level || 99) <= level);
+  // Subheadings inside the section only group its items: they are no item's text
+  const part = lines.slice(at + 1, end < 0 ? lines.length : end).map((l) => (levelOf(l) ? '' : l));
+  const item = /^\s{0,3}(?:[-*+]|\d{1,3}[.)])\s+(.*)$/;
+  const out = [];
+  if (part.some((l) => item.test(l))) {
+    for (const l of part) {
+      const m = item.exec(l);
+      if (m) out.push(m[1]);
+      else if (l.trim() && out.length) out[out.length - 1] += ` ${l.trim()}`;
+    }
+  } else {
+    let para = '';
+    for (const l of [...part, '']) {
+      if (l.trim()) para += `${para ? ' ' : ''}${l.trim()}`;
+      else if (para) (out.push(para), (para = ''));
+    }
+  }
+  return out.map((t) => t.trim().slice(0, 500)).filter(Boolean).slice(0, 30);
+}
+
 // ---------- Waits and rounds ----------
 
 const cleanHuman = (v) => Object.fromEntries(HUMAN_STEPS.filter((s) => v?.[s] === true).map((s) => [s, true]));
@@ -191,6 +230,6 @@ ${p.rules ? `\n## Not a machine check\nThese stay rules for people and the revie
 }
 
 module.exports = {
-  AI_STEPS, ASK_STEPS, HUMAN_STEPS, AGENTS, EFFORTS, isAsk, checkViews, viewsOf, headings, hasSection, cleanHuman, cleanRounds, limitsOf,
+  AI_STEPS, ASK_STEPS, HUMAN_STEPS, AGENTS, EFFORTS, isAsk, checkViews, viewsOf, headings, hasSection, sectionItems, cleanHuman, cleanRounds, limitsOf,
   cleanMethods, cleanStepMethods, methodFor, SAMPLE_PRESETS, cleanPresets, presetFor, ruleCount, presetBlock, presetRequirement,
 };

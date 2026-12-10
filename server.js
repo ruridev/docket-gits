@@ -2421,6 +2421,8 @@ function flowDeps(whole, index = 0) {
       commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
       show: Boolean(layers.stepRef(config, 'show', req.repo)),
+      // The requirement's done section: the workspace's section check of id done (the sample, renamed or not)
+      doneHeading: flowsettings.viewsOf(config).find((v) => v.id === 'done' && v.how === 'section')?.check || '',
       // The AI a step runs with: name null for the workspace's own; key the same for the same AI and model
       aiOf: (step) => {
         const m = flowsettings.methodFor(config, step, req.repo);

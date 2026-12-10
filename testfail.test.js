@@ -40,3 +40,16 @@ test('onlyBaseFailures: the change\'s failures all fail on the base too, or not;
   assert.equal(onlyBaseFailures('Error: Cannot find module x', base), null);
   assert.equal(onlyBaseFailures(nodeSpec(['a']), 'it crashed'), null);
 });
+
+test('passingTests: reads the names of the passed tests; skipped and to-do ones are not passed', () => {
+  const { passingTests, passedIn } = require('./testfail');
+  assert.deepEqual(passingTests('TAP version 13\nok 1 - exports orders as CSV\nok 2 - later # SKIP not yet\nnot ok 3 - broken\n# pass 1'), ['exports orders as CSV']);
+  assert.deepEqual(passingTests('▶ export\n  ✔ writes a header row (1.2ms)\n✔ export (3ms)'), ['export', 'writes a header row']);
+  assert.deepEqual(passingTests('  ✓ sums the cart (4 ms)\n  ✕ rounds'), ['sums the cart']);
+  assert.deepEqual(passingTests('=== RUN   TestExport\n--- PASS: TestExport (0.00s)'), ['TestExport']);
+  assert.deepEqual(passingTests('tests/test_export.py::test_csv PASSED [ 50%]'), ['tests/test_export.py::test_csv']);
+  assert.equal(passingTests('all good'), null);
+  // A name passes when a passing line gives it, alone or after the groups it is in
+  assert.ok(passedIn(['tests/test_export.py::test_csv'], 'test_csv'));
+  assert.ok(!passedIn(['writes a header row'], 'exports orders as CSV'));
+});
