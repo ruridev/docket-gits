@@ -276,3 +276,22 @@ test('kept step skills: a run starts with the text itself, given the pull reques
   assert.ok(text.includes('Review {pr-url} for SQL injection first.'));
   assert.throws(() => layers.copyKept(saved, 'kept:zz-gone', dir), { code: 'unknown' });
 });
+
+test('the setup step: docket-gits runs it itself with its own step skill; a repository\'s setup command moves onto it once', () => {
+  assert.equal(layers.stepRef({}, 'setup', 'alice/api'), 'docket-gits:step-setup');
+  assert.equal(layers.slotProblem({}, 'setup', 'docket-gits:step-setup'), null);
+  assert.equal(layers.slotProblem({}, 'setup', 'docket-gits:step-review').code, 'stepMismatch');
+  // No skill of the user's fits it, not even one that declares its shapes: no model runs this step
+  const cfg = userSkills({ 'zz-my-setup': decl('step', 'worktree', 'setup-result') });
+  assert.match(layers.slotProblem(cfg, 'setup', 'zz-my-setup').params.what, /runs this step itself/);
+  assert.equal(layers.checkAnswer('setup-result', { ok: false, output: 'npm ERR! 404' }), null);
+  assert.match(layers.checkAnswer('setup-result', { output: 'x' }), /ok/);
+  const old = { repos: { 'alice/api': { setup: 'npm ci', test: 'npm test' }, 'alice/web': { setup: '  ' } }, stepsNotice: [] };
+  const { saved, changed } = layers.migrateSetup(old);
+  assert.equal(changed, true);
+  assert.deepEqual(saved.repos['alice/api'], { setup: 'npm ci', test: 'npm test', steps: { setup: 'docket-gits:step-setup' } });
+  assert.deepEqual(saved.repos['alice/web'], { setup: '  ' });
+  assert.deepEqual(saved.stepsNotice.map((n) => [n.from, n.to[0].skill]), [['alice/api: setup', 'docket-gits:step-setup']]);
+  // Once: started again, nothing moves and no second notice
+  assert.deepEqual(layers.migrateSetup(saved), { saved, changed: false });
+});

@@ -2952,7 +2952,7 @@ async function handleWorkspace(req, res, url) {
     const p = await skills.claudePlugin().catch(() => null);
     const agent = url.searchParams.get('agent');
     return send(res, 200, {
-      skills: skills.appSkills().map(({ name, layer, input, output, uses, description }) => ({ name, layer, input, output, uses, description, fixed: skills.isAction({ layer, input }) })),
+      skills: skills.appSkills().map(({ name, layer, input, output, uses, description }) => ({ name, layer, input, output, uses, description, fixed: skills.isFixed({ layer, input }) })),
       slots: Object.entries(layers.SLOTS).map(([id, s]) => ({ id, flow: s.flow, input: s.input, output: s.output, skill: skills.pluginRef(s.skill), off: s.off === true })),
       user: [...layers.userSteps({ ...config, ...(['claude', 'hermes', 'opencode'].includes(agent) && { agent }) }), ...layers.keptSteps(config)],
       plugin: !p ? 'none' : !p.enabled ? 'off' : p.same ? 'on' : 'old',
@@ -3226,11 +3226,17 @@ function openWorkspace({ id, name }) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
   // provider / codex* were settings while Codex was supported: drop them too
+  // A workspace with no settings yet has nothing of earlier versions to move
+  const fresh = !fs.existsSync(path.join(dir, 'config.json'));
   const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, ...read } = readJson(path.join(dir, 'config.json'), {});
-  // Settings of before the layers move onto the steps (roles, per-repository skills, the user's own prompts), once:
-  // what moved is saved right away, and a text that could not move stays in the file (layers.js migrateSettings)
+  // Settings of before the layers move onto the steps (roles, per-repository skills, the user's own prompts, setup
+  // commands), once: what moved is saved right away, and a text that could not move stays in the file (layers.js
+  // migrateSettings, migrateSetup)
   const moved = moveOlder(read);
-  const saved = moved.saved;
+  const setupMoved = layers.migrateSetup(fresh ? { ...moved.saved, setupMoved: true } : moved.saved);
+  const saved = setupMoved.saved;
+  if (fresh) saved.setupMoved = true;
+  else if (setupMoved.changed) moved.changed = true;
   if (moved.changed) {
     writeJson(path.join(dir, 'config.json'), saved);
     if (moved.failed.length) console.error(`settings: could not move ${moved.failed.join(', ')} onto the steps; kept as they were`);

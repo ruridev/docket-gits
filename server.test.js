@@ -2207,8 +2207,9 @@ test('startup: settings of before the layers move onto the steps once, and the t
     const c = await config();
     assert.ok(!('fixPrompt' in c));
     assert.deepEqual([c.steps.fixPlan, c.steps.fixApply], ['kept:fix-prompt-plan', 'kept:fix-prompt-apply']);
-    assert.deepEqual(c.repos['alice/api'], { setup: 'npm ci', steps: { selfReview: 'zz-old-self', selfFix: 'zz-old-self' }, stepsLegacy: ['selfReview', 'selfFix'] });
-    assert.deepEqual(c.stepsNotice.map((n) => n.from), ['alice/api: selfSkill', 'fixPrompt']);
+    // Its setup command is now the input of its setup step, which docket-gits' own step skill runs as it is
+    assert.deepEqual(c.repos['alice/api'], { setup: 'npm ci', steps: { selfReview: 'zz-old-self', selfFix: 'zz-old-self', setup: 'docket-gits:step-setup' }, stepsLegacy: ['selfReview', 'selfFix'] });
+    assert.deepEqual(c.stepsNotice.map((n) => n.from), ['alice/api: selfSkill', 'fixPrompt', 'alice/api: setup']);
     const skillsDir = path.join(dir, 'claude', 'skills');
     assert.ok(c.keptSkills['fix-prompt-plan'].body.includes('Address {pr-url}: one commit per comment, in English.'));
     assert.equal(fs.existsSync(skillsDir), false);
@@ -2216,7 +2217,7 @@ test('startup: settings of before the layers move onto the steps once, and the t
     child.kill();
     ({ child, port } = await start());
     const again = async () => (await (await fetch(`http://localhost:${port}/api/board`, { headers: session })).json()).config;
-    assert.equal((await again()).stepsNotice.length, 2);
+    assert.equal((await again()).stepsNotice.length, 3);
     assert.deepEqual(Object.keys((await again()).keptSkills).sort(), ['fix-prompt-apply', 'fix-prompt-plan']);
     assert.equal(fs.existsSync(skillsDir), false);
   } finally {

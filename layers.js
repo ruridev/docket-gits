@@ -29,6 +29,8 @@ const INPUTS = [
   'pull-request', 'pull-request-rounds', 'comment-triage', 'approved-plan', 'agreed-findings', 'finding', 'ticket',
   'requirement-draft', 'requirement', 'tickets', 'flow-pull-request', 'flow-head', 'flow-record', 'repo-history',
   'act-read', 'act-comment', 'act-line-comment', 'act-reply', 'act-push', 'act-merge',
+  // The setup step's: a pull request's worktree and its repository (the server runs it, step-setup)
+  'worktree',
 ];
 
 // Outputs: a skill's answer, as docket-gits reads it. Each check gives null when the answer keeps the shape, else
@@ -131,14 +133,24 @@ const OUTPUTS = {
     if (!isText(a.body) || !a.body.trim()) return 'body is missing';
     return null;
   },
+  // What the setup step gives: whether the setup command worked, and the last lines it wrote
+  'setup-result'(a) {
+    if (!a || typeof a !== 'object') return 'no setup result';
+    if (typeof a.ok !== 'boolean') return 'ok is not true or false';
+    if (a.output !== undefined && !isText(a.output)) return 'output is not text';
+    return null;
+  },
   'act-read-result': () => null,
   'act-result': () => null,
 };
 const checkAnswer = (output, answer) => (OUTPUTS[output] ? OUTPUTS[output](answer) : null);
 
 // The slots: the steps of the two flows that an AI runs, each with its input and output, and the plugin's step skill
-// it uses unless the settings (steps) pick another. off: the slot is empty until the user picks a skill for it
+// it uses unless the settings (steps) pick another. off: the slot is empty until the user picks a skill for it.
+// server: docket-gits runs the step itself, without a model (setup: the repository's setup command, as set), so only
+// docket-gits' own step skills of its shapes fit it
 const SLOTS = {
+  setup: { flow: 'setup', input: 'worktree', output: 'setup-result', skill: 'step-setup', server: true },
   review: { flow: 'review', input: 'pull-request', output: 'findings', skill: 'step-review' },
   selfReview: { flow: 'review', input: 'pull-request', output: 'findings', skill: 'step-review' },
   fixPlan: { flow: 'review', input: 'comment-triage', output: 'fix-plan', skill: 'step-fix-plan' },
@@ -245,6 +257,7 @@ function slotProblem(cfg, slot, ref) {
   if (!want || !ref) return null;
   const problem = (code, what) => ({ code, params: { step: slot, skill: ref, what } });
   let decl;
+  if (want.server && !ref.startsWith(PREFIX)) return problem('stepMismatch', 'docket-gits runs this step itself, without a model, so only its own setup skill fits it');
   if (ref.startsWith(KEPT)) {
     const k = keptSkill(cfg, ref);
     if (!k) return problem('stepNotFound', `docket-gits keeps no moved text named ${ref.slice(KEPT.length)}`);
@@ -483,8 +496,24 @@ function migrateSettings(input, { promptOf = (c, k) => (c[k] || '').trim() } = {
   return { saved, changed: true, failed };
 }
 
+// The repositories' setup commands became the input of their setup step (SLOTS.setup), which docket-gits' own step
+// skill runs as it is. Once (setupMoved): each repository with a command gets that step picked, nothing else changes,
+// and the notice says so. Returns { saved, changed }
+function migrateSetup(saved) {
+  if (!saved || typeof saved !== 'object' || saved.setupMoved) return { saved, changed: false };
+  const ref = skills.pluginRef(SLOTS.setup.skill);
+  const notice = [];
+  const repos = Object.fromEntries(Object.entries(saved.repos || {}).map(([repo, m]) => {
+    if (!m || typeof m !== 'object' || typeof m.setup !== 'string' || !m.setup.trim()) return [repo, m];
+    const steps = { ...(m.steps || {}), setup: picked(m.steps, 'setup') || ref };
+    notice.push({ from: `${repo}: setup`, repo, to: [{ slot: 'setup', skill: steps.setup }], args: null });
+    return [repo, { ...m, steps }];
+  }));
+  return { saved: { ...saved, ...(saved.repos && { repos }), setupMoved: true, stepsNotice: [...(saved.stepsNotice || []), ...notice] }, changed: true };
+}
+
 module.exports = {
   LAYERS, USES, INPUTS, OUTPUTS, checkAnswer, SLOTS, declared, compositionProblems, userSkillDirs, userSkill, userSteps,
   slotProblem, stepRef, stepProblem, problemText, stepHead, migrateRoles, ownSkillsDir, writeStepSkill, migrateSettings,
-  KEPT, REF, keptSkill, keptSteps, copyKept,
+  KEPT, REF, keptSkill, keptSteps, copyKept, migrateSetup,
 };

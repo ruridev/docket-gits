@@ -61,6 +61,11 @@ function declared(meta = {}) {
 
 // A function skill that is one docket-act action: the same in every run, never copied or replaced
 const isAction = (s) => s.layer === 'function' && String(s.input).startsWith('act-');
+// Skills docket-gits runs itself, without a model (the setup step and its function): an AI never calls them, and
+// they can't be copied, since only docket-gits runs them
+const isServerRun = (s) => s.input === 'worktree';
+// Skills that can't be changed by copying: docket-act's actions and the ones docket-gits runs itself
+const isFixed = (s) => isAction(s) || isServerRun(s);
 
 // The plugin's skills: [{ name, layer, input, output, uses, description, dir }], by name
 function appSkills(dir = SKILLS_DIR) {
@@ -202,7 +207,7 @@ const claudeSkillsDir = (env = process.env, home = os.homedir()) => path.join(en
 function copyToCustomise(name, as, dest, from = SKILLS_DIR) {
   const skill = appSkills(from).find((s) => s.name === name);
   if (!skill) throw Object.assign(new Error(`docket-gits has no skill named ${name}`), { code: 'unknown' });
-  if (isAction(skill)) throw Object.assign(new Error(`${name} is a docket-act action: it is the same in every run and can't be changed`), { code: 'fixed' });
+  if (isFixed(skill)) throw Object.assign(new Error(`${name} is ${isAction(skill) ? 'a docket-act action: it is the same in every run' : 'run by docket-gits itself'} and can't be changed`), { code: 'fixed' });
   if (!NAME.test(as || '') || as.startsWith(PLUGIN)) throw Object.assign(new Error(`Use lowercase letters, digits and -, and a name that does not start with ${PLUGIN}`), { code: 'name' });
   const to = path.join(dest, as);
   if (fs.existsSync(to)) throw Object.assign(new Error(`A skill named ${as} is already there`), { code: 'taken' });
@@ -218,6 +223,6 @@ function copyToCustomise(name, as, dest, from = SKILLS_DIR) {
 }
 
 module.exports = {
-  PLUGIN, ROOT, SKILLS_DIR, LAYERS, parseFrontMatter, declared, isAction, appSkills, pluginRef, invocation, skillsHash, pluginIn,
+  PLUGIN, ROOT, SKILLS_DIR, LAYERS, parseFrontMatter, declared, isAction, isServerRun, isFixed, appSkills, pluginRef, invocation, skillsHash, pluginIn,
   claudePlugin, forgetPlugin, runPlugin, copyForHermes, claudeSkillsDir, copyToCustomise,
 };
