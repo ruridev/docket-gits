@@ -2510,3 +2510,50 @@ test('openFixFor: a flow meeting failures another already reported waits for tha
   assert.equal(openFixFor(r, ['x'], [{ id: 'u', repo: 'alice/shop', base: 'main' }]), null);
   assert.equal(openFixFor(r, ['x'], [fix({ from: { requirement: 'a' } })]).id, 'f');
 });
+
+test('HTTP skill installs: Install in OpenCode / Hermes copies the skills, tells a new version, and keeps an edited copy unless asked twice', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-install-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  const hermesHome = path.join(dir, 'hermes');
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, hermesHome, repos: {} }));
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')],
+    { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '', XDG_CONFIG_HOME: path.join(dir, 'config') } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = { ...(await signUp(port, data)), 'Content-Type': 'application/json' };
+    const installs = async () => (await (await fetch(`http://localhost:${port}/api/skills/app`, { headers })).json()).installs;
+    const install = (body) => fetch(`http://localhost:${port}/api/skills/install`, { method: 'POST', headers, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    const total = require('./skills').appSkills().length;
+    // Nothing until the button is pressed
+    let i = await installs();
+    assert.deepEqual([i.opencode.missing, i.opencode.current, i.hermes.missing], [total, 0, total]);
+    const oc = path.join(dir, 'config', 'opencode', 'skills');
+    assert.equal(fs.existsSync(oc), false);
+    // OpenCode's skills folder, and a docket-gits category in the Hermes home's
+    assert.equal((await install({ agent: 'opencode' })).body.wrote, total);
+    assert.equal((await install({ agent: 'hermes' })).body.wrote, total);
+    assert.ok(fs.existsSync(path.join(oc, 'docket-gits-review', 'SKILL.md')));
+    assert.ok(fs.existsSync(path.join(hermesHome, 'skills', 'docket-gits', 'docket-gits-review', 'SKILL.md')));
+    i = await installs();
+    assert.deepEqual([i.opencode.current, i.opencode.old, i.opencode.edited], [total, 0, []]);
+    assert.ok(fs.existsSync(path.join(data, 'skill-installs.json')));
+    // An edited copy stays as it is, then is replaced only when asked
+    fs.appendFileSync(path.join(oc, 'docket-gits-review', 'SKILL.md'), 'Mine.\n');
+    assert.deepEqual((await installs()).opencode.edited, ['docket-gits-review']);
+    const kept = await install({ agent: 'opencode' });
+    assert.deepEqual([kept.body.wrote, kept.body.kept], [0, ['docket-gits-review']]);
+    assert.match(fs.readFileSync(path.join(oc, 'docket-gits-review', 'SKILL.md'), 'utf8'), /Mine\./);
+    assert.equal((await install({ agent: 'opencode', replaceEdited: true })).body.wrote, 1);
+    assert.deepEqual((await installs()).opencode.edited, []);
+    assert.equal((await install({ agent: 'claude' })).status, 400);
+  } finally {
+    child.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1317,6 +1317,16 @@ async function openSettings() {
         </tbody></table>
 `;
   };
+  // The skills' copies in the user's own OpenCode or Hermes (they can't read the plugin): installed only by the button;
+  // a new version is told by its hash, and copies the user edited are replaced only when pressed twice
+  const installRow = (agent) => {
+    const i = appSk.installs?.[agent];
+    if (!i) return '';
+    const p = { agent: agent === 'opencode' ? 'OpenCode' : 'Hermes', dir: esc(i.dir) };
+    const state = i.current + i.old + i.edited.length === 0 ? 'none' : i.missing + i.old > 0 ? 'new' : 'ok';
+    return `<p class="muted">${tr(`sk.inst.${state}`, p)}${state === 'ok' ? '' : ` <button data-sk-install="${agent}">${tr('sk.inst.btn', p)}</button>`}</p>
+          ${i.edited.length ? `<p class="muted">${tr('sk.inst.edited', { n: i.edited.length, names: i.edited.map((n) => `<code>${esc(n)}</code>`).join(', ') })} <button data-sk-install="${agent}" data-sk-replace>${armedLabel(`skinst:${agent}`, tr('sk.inst.replace'), tr('sk.inst.confirmReplace'))}</button></p>` : ''}`;
+  };
   const agentToolSettings = () => {
     const repos = Object.keys(cfg.repos);
     return `
@@ -1435,6 +1445,7 @@ async function openSettings() {
           <p class="muted">${tr('sk.plugin.how')}</p>
           <pre>/plugin marketplace add ruridev/docket-gits
 /plugin install docket-gits@docket-gits</pre>
+          ${['opencode', 'hermes'].map(installRow).join('')}
           <p class="muted">${tr('sk.copy.help', { dir: cfg.agent === 'hermes' ? tr('sk.dir.hermes') : tr('sk.dir.claude') })}</p>
           <table class="repos">
             <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th><th>${tr('sk.copy')}</th></tr></thead>
@@ -1932,6 +1943,19 @@ async function openSettings() {
       cfg.stepsNotice = [];
       dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
       return;
+    }
+    if (t.matches('[data-sk-install]')) {
+      const agent = t.dataset.skInstall;
+      const replaceEdited = t.hasAttribute('data-sk-replace');
+      if (replaceEdited && !confirmTwice(t, `skinst:${agent}`, tr('sk.inst.confirmReplace'))) return;
+      try {
+        const res = await api('/api/skills/install', { method: 'POST', body: { agent, replaceEdited } });
+        appSk = await fetchAppSkills();
+        dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+        return toast(tr('sk.inst.done', { agent: agent === 'opencode' ? 'OpenCode' : 'Hermes', n: res.wrote, dir: res.install.dir }), true);
+      } catch (err) {
+        return toast(err.message);
+      }
     }
     if (t.matches('[data-sk-plugin]')) {
       appSk = await fetchAppSkills(true);

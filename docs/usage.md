@@ -218,12 +218,7 @@ Runs don't need the plugin installed: a Claude run loads it from this folder for
 /plugin install docket-gits@docket-gits
 ```
 
-OpenCode can't read the Claude Code plugin. To use the skills in OpenCode yourself, install the copies its runs get (named `docket-gits-<name>`, linking to each other) into your OpenCode skills folder. Run it again after updating docket-gits. The step pickers then list them with your own skills.
-
-```
-npm run install-opencode-skills
-npm run install-opencode-skills -- uninstall
-```
+OpenCode and Hermes can't read the Claude Code plugin. To use the skills in your own OpenCode or Hermes, press **Install in OpenCode** or **Install in Hermes** under **docket-gits' skills** in the settings: it copies the skills their runs get (named `docket-gits-<name>`, linking to each other) into OpenCode's skills folder (`~/.config/opencode/skills`), or into a `docket-gits` folder in your Hermes home's `skills`. Nothing is installed until you press it, and no settings file of OpenCode or Hermes is changed. docket-gits remembers what it wrote (a hash of each copy, in `data/skill-installs.json`), so after an update the settings say a new version is there; press the button again to install it. A copy you edited is never written over: it is listed and left as it is, unless you press **Replace my edited copies** twice. Copies of skills a new version no longer has are removed, unless you edited them.
 
 ### Claude
 

@@ -187,12 +187,13 @@ function copyFolder(from, to, edit) {
 // The plugin's skills for a Hermes run, in dest (a category folder of the run's own Hermes home, which the run can't
 // write): named docket-gits-<name>, as Hermes wants one name per skill, and with the paths Claude Code fills in
 // (${CLAUDE_SKILL_DIR}, $ARGUMENTS) written out, since Hermes doesn't
-function copyForHermes(dest, from = SKILLS_DIR) {
+// linkTo: where the copies' links between skills point (the folder they will be in; dest unless they are moved there)
+function copyForHermes(dest, from = SKILLS_DIR, linkTo = dest) {
   const names = [];
   for (const s of appSkills(from)) {
     const name = `${PLUGIN}-${s.name}`;
     copyFolder(s.dir, path.join(dest, name), (text) => renamed(text, name)
-      .replace(SIBLING, (_, other) => `${path.join(dest, `${PLUGIN}-${other}`).replaceAll('\\', '/')}/`)
+      .replace(SIBLING, (_, other) => `${path.join(linkTo, `${PLUGIN}-${other}`).replaceAll('\\', '/')}/`)
       .replaceAll('$ARGUMENTS', '(given after the skill\'s name in the request)'));
     names.push(name);
   }
@@ -224,7 +225,103 @@ function copyToCustomise(name, as, dest, from = SKILLS_DIR) {
   return to;
 }
 
+// ---------- Installed in the user's own OpenCode and Hermes ----------
+// The user's own OpenCode and Hermes can't read the Claude Code plugin, so the settings install the copies their runs
+// get (copyForHermes) there, only when the user presses the button: into OpenCode's skills folder, and into a
+// docket-gits category of the Hermes home's skills folder. No config file of theirs is changed. What an install wrote is
+// remembered as a hash of each copy (the record, kept in docket-gits' data), so each copy is told apart: current, an
+// older version of docket-gits' (a new version is available), or edited by the user, which is never written over
+// unless the user says so.
+
+// A hash of every file under dir (paths and contents, line endings as \n), or null when there is no such folder
+function folderHash(dir) {
+  const h = crypto.createHash('sha256');
+  const visit = (at, rel) => {
+    for (const e of fs.readdirSync(at, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const file = path.join(at, e.name);
+      const name = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) visit(file, name);
+      else if (e.isFile()) h.update(`${name}\n${fs.readFileSync(file, 'utf8').replace(/\r\n?/g, '\n')}\n\u0000`);
+    }
+  };
+  try {
+    if (!fs.statSync(dir).isDirectory()) return null;
+    visit(dir, '');
+  } catch {
+    return null;
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
+// Where the copies go for agent ('opencode' or 'hermes'). hermesHome: the workspace's Hermes home (hermes.js hermesHome)
+function installDir(agent, { hermesHome = '', env = process.env, home = os.homedir() } = {}) {
+  if (agent === 'opencode') return path.join(require('./opencode-user').configDir(env, home), 'skills');
+  if (agent === 'hermes') return path.join(hermesHome, 'skills', PLUGIN);
+  return null;
+}
+
+// This version's copies for dest, made in a temp folder (their links already pointing at dest); fn(tmp, names)
+function withCopies(dest, fn, from = SKILLS_DIR) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${PLUGIN}-skills-`));
+  try {
+    return fn(tmp, copyForHermes(tmp, from, dest));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// What is in dest, against this version and the record of the last install ({ [name]: hash }): { dest, skills: [{ name,
+// state }] }, state: missing (not installed), current, old (as the last install wrote it, and this version differs:
+// a new version), edited (changed since docket-gits wrote it, or not written by it), gone (an unedited copy of a skill
+// this version no longer has)
+function statesIn(dest, tmp, names, record) {
+  const list = names.map((name) => {
+    const have = folderHash(path.join(dest, name));
+    const state = !have ? 'missing' : have === folderHash(path.join(tmp, name)) ? 'current' : have === record[name] ? 'old' : 'edited';
+    return { name, state };
+  });
+  let there = [];
+  try {
+    there = fs.readdirSync(dest).filter((n) => n.startsWith(`${PLUGIN}-`) && NAME.test(n) && !names.includes(n));
+  } catch {}
+  for (const name of there.sort()) list.push({ name, state: folderHash(path.join(dest, name)) === record[name] ? 'gone' : 'edited' });
+  return list;
+}
+function installStatus(dest, record = {}, from = SKILLS_DIR) {
+  return { dest, skills: withCopies(dest, (tmp, names) => statesIn(dest, tmp, names, record), from) };
+}
+
+// Installs this version's copies in dest: missing ones and new versions are written, unedited copies of skills this
+// version no longer has are removed, and copies the user edited are left as they are unless replaceEdited.
+// Returns { record (to keep for the next status), wrote, removed, kept (the edited ones left) }
+function installSkills(dest, record = {}, { replaceEdited = false, from = SKILLS_DIR } = {}) {
+  return withCopies(dest, (tmp, names) => {
+    fs.mkdirSync(dest, { recursive: true });
+    const out = { record: {}, wrote: [], removed: [], kept: [] };
+    for (const { name, state } of statesIn(dest, tmp, names, record)) {
+      const to = path.join(dest, name);
+      if (state === 'edited' && !replaceEdited) {
+        out.kept.push(name);
+        if (record[name]) out.record[name] = record[name];
+        continue;
+      }
+      if (state === 'gone' || (state === 'edited' && !names.includes(name))) {
+        fs.rmSync(to, { recursive: true, force: true });
+        out.removed.push(name);
+        continue;
+      }
+      if (state !== 'current') {
+        fs.rmSync(to, { recursive: true, force: true });
+        fs.cpSync(path.join(tmp, name), to, { recursive: true });
+        out.wrote.push(name);
+      }
+      out.record[name] = folderHash(to);
+    }
+    return out;
+  }, from);
+}
+
 module.exports = {
   PLUGIN, ROOT, SKILLS_DIR, LAYERS, parseFrontMatter, declared, isAction, isServerRun, isFixed, appSkills, pluginRef, invocation, skillsHash, pluginIn,
-  claudePlugin, forgetPlugin, runPlugin, copyForHermes, claudeSkillsDir, copyToCustomise,
+  claudePlugin, forgetPlugin, runPlugin, copyForHermes, claudeSkillsDir, copyToCustomise, folderHash, installDir, installStatus, installSkills,
 };

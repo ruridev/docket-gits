@@ -82,3 +82,50 @@ test('skillsHash: the same skills hash the same whatever the line endings', () =
   fs.writeFileSync(path.join(b, 'x', 'SKILL.md'), 'other');
   assert.notEqual(skills.skillsHash(a), skills.skillsHash(b));
 });
+
+// A plugin source of its own, so a new version can be made
+function source(dir, skills) {
+  for (const [name, body] of Object.entries(skills)) {
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
+    fs.writeFileSync(path.join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: x\nmetadata:\n  docket-gits-layer: function\n  docket-gits-input: pull-request\n  docket-gits-output: findings\n---\n\n${body}\n`);
+  }
+}
+
+test('installSkills: copies in the user\'s OpenCode or Hermes, a new version told by its hash, edited copies never written over unasked', () => {
+  const from = tmp();
+  const dest = path.join(tmp(), 'skills');
+  source(from, { review: 'Review ${CLAUDE_SKILL_DIR}/../read-pr/SKILL.md.', 'read-pr': 'Read it.', old: 'Gone in the next version.' });
+  const states = (record) => Object.fromEntries(skills.installStatus(dest, record, from).skills.map((s) => [s.name, s.state]));
+  assert.deepEqual(states({}), { 'docket-gits-old': 'missing', 'docket-gits-read-pr': 'missing', 'docket-gits-review': 'missing' });
+  const first = skills.installSkills(dest, {}, { from });
+  assert.deepEqual(first.wrote.sort(), ['docket-gits-old', 'docket-gits-read-pr', 'docket-gits-review']);
+  // Links between the copies point at the installed copies
+  assert.match(fs.readFileSync(path.join(dest, 'docket-gits-review', 'SKILL.md'), 'utf8'), new RegExp(`${dest.replaceAll('\\', '/').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/docket-gits-read-pr/SKILL\\.md`));
+  assert.deepEqual(Object.values(states(first.record)), ['current', 'current', 'current']);
+  // A new version: the copies as the last install wrote them are old; one the user edited is theirs
+  source(from, { review: 'Review it better.', 'read-pr': 'Read it all.' });
+  fs.rmSync(path.join(from, 'old'), { recursive: true });
+  fs.appendFileSync(path.join(dest, 'docket-gits-read-pr', 'SKILL.md'), 'My own note.\n');
+  assert.deepEqual(states(first.record), { 'docket-gits-old': 'gone', 'docket-gits-read-pr': 'edited', 'docket-gits-review': 'old' });
+  // Installing again writes the new version, removes the skill that is gone, and keeps the edited copy
+  const second = skills.installSkills(dest, first.record, { from });
+  assert.deepEqual([second.wrote, second.removed, second.kept], [['docket-gits-review'], ['docket-gits-old'], ['docket-gits-read-pr']]);
+  assert.match(fs.readFileSync(path.join(dest, 'docket-gits-read-pr', 'SKILL.md'), 'utf8'), /My own note/);
+  assert.deepEqual(states(second.record), { 'docket-gits-read-pr': 'edited', 'docket-gits-review': 'current' });
+  // Only when the user says so is it written over
+  const third = skills.installSkills(dest, second.record, { from, replaceEdited: true });
+  assert.deepEqual(third.wrote, ['docket-gits-read-pr']);
+  assert.doesNotMatch(fs.readFileSync(path.join(dest, 'docket-gits-read-pr', 'SKILL.md'), 'utf8'), /My own note/);
+  assert.deepEqual(Object.values(states(third.record)), ['current', 'current']);
+  // A copy docket-gits has no record of is not taken for its own
+  const other = path.join(tmp(), 'skills');
+  fs.mkdirSync(path.join(other, 'docket-gits-review'), { recursive: true });
+  fs.writeFileSync(path.join(other, 'docket-gits-review', 'SKILL.md'), 'Mine.\n');
+  assert.equal(skills.installStatus(other, {}, from).skills.find((s) => s.name === 'docket-gits-review').state, 'edited');
+});
+
+test('installDir: OpenCode\'s skills folder, and a docket-gits category in the Hermes home\'s', () => {
+  assert.equal(skills.installDir('opencode', { env: { XDG_CONFIG_HOME: path.join(os.tmpdir(), 'cfg') } }), path.join(os.tmpdir(), 'cfg', 'opencode', 'skills'));
+  assert.equal(skills.installDir('hermes', { hermesHome: path.join(os.tmpdir(), 'h') }), path.join(os.tmpdir(), 'h', 'skills', 'docket-gits'));
+  assert.equal(skills.installDir('claude'), null);
+});

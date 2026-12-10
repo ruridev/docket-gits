@@ -263,6 +263,29 @@ async function setupProxyOf(repo) {
   return { port: proxy.port, lease: () => proxy.lease(hosts), certFile: proxy.certFile, userconfig, denyRead: deniedPaths(DATA_DIR), hide: registries.envNamesOf(cfg.registryAuth) };
 }
 
+// The copies of docket-gits' skills in the user's own OpenCode and Hermes (skills.js installSkills). The record of what
+// each install wrote, by folder, is the PC's: one file in docket-gits' data
+const installRecordsFile = () => path.join(DATA_DIR, 'skill-installs.json');
+function installRecords() {
+  try {
+    const all = JSON.parse(fs.readFileSync(installRecordsFile(), 'utf8'));
+    return all && typeof all === 'object' ? all : {};
+  } catch {
+    return {};
+  }
+}
+const installDest = (agent) => skills.installDir(agent, { hermesHome: hermes.hermesHome(config.hermesHome) });
+// Where they are (~ for the home folder) and how they stand: how many are missing, current, older (a new version is
+// there), and the names of those the user edited
+function installInfo(agent) {
+  const dest = installDest(agent);
+  const list = skills.installStatus(dest, installRecords()[dest] || {}).skills;
+  const count = (...states) => list.filter((s) => states.includes(s.state)).length;
+  const home = os.homedir();
+  return { dir: dest.startsWith(home) ? `~${dest.slice(home.length).replaceAll('\\', '/')}` : dest,
+    missing: count('missing'), current: count('current'), old: count('old', 'gone'), edited: list.filter((s) => s.state === 'edited').map((s) => s.name) };
+}
+
 // Agents must run inside a project, never in the home directory or / (their tools could reach everything)
 function cwdError(cwd) {
   if (!cwd) return E('workdirMissing');
@@ -3271,6 +3294,7 @@ async function handleWorkspace(req, res, url) {
   // docket-gits' own skills (the plugin) with their layers, the steps (slots) with their input, output and default
   // skill, the user's own step skills (declared, for the workspace's AI; agent: the value being edited), and whether
   // Claude Code has the plugin (fresh: ask Claude Code again, after the user installed it)
+  // installs: the copies of the skills in the user's own OpenCode and Hermes (installInfo)
   if (req.method === 'GET' && url.pathname === '/api/skills/app') {
     if (url.searchParams.get('fresh') === '1') skills.forgetPlugin();
     const p = await skills.claudePlugin().catch(() => null);
@@ -3280,6 +3304,7 @@ async function handleWorkspace(req, res, url) {
       slots: Object.entries(layers.SLOTS).map(([id, s]) => ({ id, flow: s.flow, input: s.input, output: s.output, skill: skills.pluginRef(s.skill), off: s.off === true })),
       user: [...layers.userSteps({ ...config, ...(['claude', 'hermes', 'opencode'].includes(agent) && { agent }) }), ...layers.keptSteps(config)],
       plugin: !p ? 'none' : !p.enabled ? 'off' : p.same ? 'on' : 'old',
+      installs: Object.fromEntries(['opencode', 'hermes'].map((a) => [a, installInfo(a)])),
     });
   }
 
@@ -3305,6 +3330,23 @@ async function handleWorkspace(req, res, url) {
     } catch (e) {
       if (!e.code) console.error(`skill copy: ${e.code || e.message}`);
       return send(res, e.code ? 400 : 500, { error: E(`skillCopy.${e.code || 'failed'}`) });
+    }
+  }
+  // Install in OpenCode / Install in Hermes: copies of docket-gits' skills in the user's own agent (skills.js
+  // installSkills), only on the user's request. A copy the user edited is written over only with replaceEdited
+  if (req.method === 'POST' && url.pathname === '/api/skills/install') {
+    const agent = String(body.agent || '');
+    if (!['opencode', 'hermes'].includes(agent)) return send(res, 400, { error: E('skillInstall.failed') });
+    const dest = installDest(agent);
+    try {
+      const all = installRecords();
+      const out = skills.installSkills(dest, all[dest] || {}, { replaceEdited: body.replaceEdited === true });
+      all[dest] = out.record;
+      fs.writeFileSync(installRecordsFile(), JSON.stringify(all, null, 2), { mode: 0o600 });
+      return send(res, 200, { wrote: out.wrote.length, removed: out.removed.length, kept: out.kept, install: installInfo(agent) });
+    } catch (e) {
+      console.error(`skill install (${agent}): ${e.code || e.message}`);
+      return send(res, 500, { error: E('skillInstall.failed') });
     }
   }
   // Copy to my skills: a kept step skill (moved from older settings) into the skills folder of the workspace's AI, as
