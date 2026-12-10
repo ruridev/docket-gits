@@ -17,6 +17,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const jail = require('./jail');
+const openCodeUser = require('./opencode-user');
 const { current } = require('./context');
 
 const HOME = path.resolve(process.env.DOCKET_HOME || path.join(os.homedir(), '.docket-gits'));
@@ -38,6 +39,16 @@ const SECRET_PATHS = ['~/.ssh', '~/.config/gh', '~/Library/Keychains', '/Library
   '~/.yarnrc.yml', '~/.bundle/config', '~/.m2/settings.xml', '~/.gradle/gradle.properties', '~/.composer/auth.json',
   ...(process.env.CLAUDE_CONFIG_DIR ? [path.join(path.resolve(process.env.CLAUDE_CONFIG_DIR), '.credentials.json')] : [])];
 
+// The keys of the other agents a workspace can run: OpenCode's auth.json (in its data folder, opencode-user.js) and the
+// .env and auth.json of every Hermes home Hermes could use (hermes.js userHermes), the one the settings name
+// (hermesHome) included. An OpenCode run still reads its own auth.json (opencode.js lets it through)
+function agentKeyFiles(env = process.env, cfg = current()?.config) {
+  const homes = ['~/.hermes', '~/AppData/Local/hermes', env.HERMES_HOME?.trim() && path.resolve(env.HERMES_HOME.trim()),
+    env.LOCALAPPDATA?.trim() && path.join(env.LOCALAPPDATA.trim(), 'hermes'), denyPath(cfg?.hermesHome)].filter(Boolean);
+  const inHome = (h, f) => (h.startsWith('~') ? `${h}/${f}` : path.join(h, f));
+  return [...new Set([openCodeUser.authFile(env), ...homes.flatMap((h) => [inHome(h, '.env'), inHome(h, 'auth.json')])])];
+}
+
 // A folder the user named for runs not to read (settings: runDenyRead): an absolute path or one under ~, without
 // .. parts, normalized; null when it isn't one. Not / or the home folder itself: runs work under them
 function denyPath(p) {
@@ -58,7 +69,7 @@ const denyPaths = (list) => [...new Set((Array.isArray(list) ? list : []).map(de
 // What runs, the setup command and the browser can't read: credentials, docket-gits' data, the folders the
 // workspace's settings name, the clones, worktrees and caches of the other workspaces (see workspaces.js)
 // and the files workspaces' registry credentials are read from (they hold registry tokens)
-const deniedPaths = (dataDir) => [...SECRET_PATHS, dataDir, ...denyPaths(current()?.config?.runDenyRead), ...(current()?.otherHomes || []), ...(current()?.registryFiles || [])].filter(Boolean);
+const deniedPaths = (dataDir) => [...SECRET_PATHS, ...agentKeyFiles(), dataDir, ...denyPaths(current()?.config?.runDenyRead), ...(current()?.otherHomes || []), ...(current()?.registryFiles || [])].filter(Boolean);
 
 // Env vars a run keeps. Everything else (GITHUB_TOKEN, SSH_AUTH_SOCK, other tools' secrets) is dropped.
 // CLAUDECODE and the like are dropped too: claude refuses to start nested in another session. Claude's own sign-in
@@ -613,4 +624,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

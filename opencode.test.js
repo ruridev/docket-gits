@@ -41,6 +41,16 @@ test('hiddenUserOpenCode: the user\'s OpenCode sessions, cache and state are hid
   assert.ok(!list.some((p) => p.startsWith(path.join(home, '.config'))));
 });
 
+test('deniedForRun: an OpenCode run reads its own credentials, never Hermes\' keys or the rest every run is denied', () => {
+  const { deniedPaths, agentKeyFiles } = require('./workspace');
+  const { deniedForRun } = require('./opencode');
+  const auth = require('./opencode-user').authFile();
+  assert.ok(agentKeyFiles().includes(auth) && deniedPaths('/data').includes(auth));
+  const denied = deniedForRun('/data');
+  assert.ok(!denied.includes(auth));
+  for (const p of ['~/.hermes/.env', '~/.hermes/auth.json', '~/.ssh', '/data']) assert.ok(denied.includes(p), p);
+});
+
 test('repoConfig: the repository\'s OpenCode files from the run\'s folder up to the top of its worktree, nothing above', (t) => {
   const dir = tmp(t, 'docket-opencode-repo-');
   const repo = path.join(dir, 'repo');

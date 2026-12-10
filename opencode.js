@@ -81,6 +81,13 @@ function hiddenUserOpenCode(env = process.env, home = os.homedir()) {
   return [...new Set([...entries, user.cacheDir(env, home), user.stateDir(env, home)])];
 }
 
+// What every run can't read (workspace.js deniedPaths) but the user's OpenCode credentials, which no other run can read
+// and which are an OpenCode run's own
+function deniedForRun(appData, env = process.env, home = os.homedir()) {
+  const own = [user.authFile(env, home), user.authFile()].map((p) => jail.real(p, home));
+  return deniedPaths(appData).filter((p) => !own.includes(jail.real(p, home)));
+}
+
 // The repository's OpenCode files OpenCode would read in a run started in cwd: .opencode, opencode.json and
 // opencode.jsonc in cwd and each folder above it, up to the top of its git worktree (where OpenCode stops looking)
 function repoConfig(cwd) {
@@ -394,7 +401,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
       }
       const [cmd, cmdArgs] = !fence ? [cmd0, args0] : jail.wrap(cmd0, args0, {
-        denyRead: [...deniedPaths(appData), ...hiddenUserOpenCode(userEnv, userHome), ...userPlugins(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
+        denyRead: [...deniedForRun(appData, userEnv, userHome), ...hiddenUserOpenCode(userEnv, userHome), ...userPlugins(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
         allowWrite: [dirs.home, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
         denyWrite: [dirs.skills, ...(writesWorktree ? commitDenies(ws) : [])],
         ports: [...net.local, ...(proxy ? [proxy.port] : [])],
@@ -429,4 +436,4 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   }
 }
 
-module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, userPlugins, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };
+module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, deniedForRun, userPlugins, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };

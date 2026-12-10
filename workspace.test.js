@@ -381,17 +381,32 @@ test('denyPath: folders the user names for runs not to read are absolute or unde
 });
 
 test('deniedPaths: credentials and docket-gits\' data, plus what the workspace names; no other app by name', () => {
-  const { deniedPaths, SECRET_PATHS } = require('./workspace');
+  const { deniedPaths, SECRET_PATHS, agentKeyFiles } = require('./workspace');
   const { inWorkspace } = require('./context');
   const outside = deniedPaths('/data');
-  assert.deepEqual(outside, [...SECRET_PATHS, '/data']);
+  assert.deepEqual(outside, [...SECRET_PATHS, ...agentKeyFiles(), '/data']);
   assert.ok(!outside.some((p) => /docket(?!-gits)/.test(p.replace('/data', ''))), outside.join(' '));
   const inside = inWorkspace({ config: { runDenyRead: ['~/.config/example', 'relative'] } }, () => deniedPaths('/data'));
-  assert.deepEqual(inside, [...SECRET_PATHS, '/data', '~/.config/example']);
+  assert.deepEqual(inside, [...SECRET_PATHS, ...agentKeyFiles(), '/data', '~/.config/example']);
   // The files every open workspace's registry credentials are read from: no run or setup command reads them
   const creds = inWorkspace({ config: {}, registryFiles: ['/keys/work.npmrc', '/keys/pip.conf'] }, () => deniedPaths('/data'));
   assert.deepEqual(creds.slice(-2), ['/keys/work.npmrc', '/keys/pip.conf']);
   for (const p of ['~/.ssh', '~/.config/gh', '~/.aws', '~/.config/gcloud', '~/.azure']) assert.ok(SECRET_PATHS.includes(p), p);
+});
+
+test('agentKeyFiles: OpenCode\'s auth.json and the keys of every Hermes home, the one the settings name included', () => {
+  const { agentKeyFiles, deniedPaths } = require('./workspace');
+  const { inWorkspace } = require('./context');
+  const data = path.join(os.tmpdir(), 'xdg-data');
+  const hermesEnv = path.join(os.tmpdir(), 'hermes-env');
+  const keys = agentKeyFiles({ XDG_DATA_HOME: data, HERMES_HOME: hermesEnv }, { hermesHome: '~/work/hermes' });
+  for (const p of [path.join(data, 'opencode', 'auth.json'), '~/.hermes/.env', '~/.hermes/auth.json', '~/AppData/Local/hermes/.env',
+    path.join(hermesEnv, '.env'), path.join(hermesEnv, 'auth.json'), '~/work/hermes/.env', '~/work/hermes/auth.json']) assert.ok(keys.includes(p), p);
+  // Without XDG_DATA_HOME, OpenCode's data folder is ~/.local/share/opencode on every OS
+  assert.ok(agentKeyFiles({}, {}).includes(path.join(os.homedir(), '.local', 'share', 'opencode', 'auth.json')));
+  // Every run, setup command, test command and browser is denied them
+  const denied = inWorkspace({ config: { hermesHome: '~/work/hermes' } }, () => deniedPaths('/data'));
+  for (const p of ['~/.hermes/.env', '~/work/hermes/auth.json']) assert.ok(denied.includes(p), p);
 });
 
 test("prepareFlowBranch: the flow's own branch from the base, its commits kept until pushed, then on the pull request's head", async (t) => {
