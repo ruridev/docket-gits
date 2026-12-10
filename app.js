@@ -1549,7 +1549,7 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.hosting')}</label><select data-cfg="hosting">${['github', 'git'].map((h) => `<option value="${h}" ${(cfg.hosting || 'github') === h ? 'selected' : ''}>${tr(`s.hosting.${h}`)}</option>`).join('')}</select></div>
           <p class="muted">${tr('s.hosting.help')}</p>
           ${board.run?.sandbox ? '' : `<h4>${tr('s.runMode')}</h4>
-          <p class="muted">${tr('s.runMode.help')}</p>
+          <p class="muted">${tr('s.runMode.help')} <a href="${DOCKER_DOC}" target="_blank" rel="noopener noreferrer">${tr('sandbox.docker')}</a></p>
           <div class="form-row"><label>${tr('s.runMode')}</label><select data-cfg="runMode" data-run-mode>${['safe', 'easy'].map((m) => `<option value="${m}" ${(cfg.runMode || 'safe') === m ? 'selected' : ''}>${tr(`s.runMode.${m}`)}</option>`).join('')}</select></div>
           <div class="easy-warn" data-easy-warn ${cfg.runMode === 'easy' ? '' : 'hidden'}>
             <p><strong>${tr('easy.warn')}</strong></p>
