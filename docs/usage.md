@@ -215,6 +215,13 @@ Runs don't need the plugin installed: a Claude run loads it from this folder for
 /plugin install docket-gits@docket-gits
 ```
 
+OpenCode can't read the Claude Code plugin. To use the skills in OpenCode yourself, install the copies its runs get (named `docket-gits-<name>`, linking to each other) into your OpenCode skills folder. Run it again after updating docket-gits; `uninstall` removes them. The step pickers then list them with your own skills.
+
+```
+install-opencode-skills.bat              (Windows; or double-click it)
+node install-opencode-skills.js          (macOS, Linux)
+```
+
 ### Claude
 
 - Skills are read from `.claude/skills` in the working directories and your home directory.
