@@ -168,7 +168,7 @@ Count any other command (yarn, bundler, pip, ...) as running the pull request's 
 - They can't read what a run can't (credentials, docket-gits' data), write only their temp folder, can't open apps or send Apple events (macOS), and can't see or signal other processes.
 - They reach only loopback. Page traffic goes through a proxy that lets through only hosts resolving to loopback, loopback addresses included. On Linux that proxy's port is the only way out of the sandbox's own network, and docket-gits reaches the Playwright server through a Unix socket.
 - Chromium's own sandbox is off there; this outer sandbox is the fence.
-- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows) there is no browser, and runs are told so.
+- Without that sandbox (no `bubblewrap`, user namespaces turned off, Windows) the browser and its Playwright server run as you, without it ([Without an OS sandbox](#without-an-os-sandbox)); page traffic still goes through the proxy that reaches only loopback.
 
 ## OpenCode
 

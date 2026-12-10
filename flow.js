@@ -358,7 +358,7 @@ ${requirementBlock(req)}`,
  *   openIssues(req, tickets) → { issues, error }   the tickets as issues (settings().issues only)
  *   closeIssues(req, issues, text) → { issues, error }   the report on each, then closed
  */
-// A failure as a requirement keeps it: an error the page translates ({ code, params }, such as sandboxNeeded) as it
+// A failure as a requirement keeps it: an error the page translates ({ code, params }, such as workdirMissing) as it
 // is, anything else as text
 function failureOf(error, fallback = 'failed') {
   if (error && typeof error === 'object' && typeof error.code === 'string') return { code: error.code, ...(error.params && { params: error.params }) };

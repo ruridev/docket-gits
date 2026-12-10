@@ -288,7 +288,6 @@ function linkConfig(home, env = process.env, userHome = os.homedir()) {
  * (never rejects). How many run at once on the PC, and when, is the server's (localgate.js).
  */
 function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws, tests = false, schema = null, skillsDirs = [], dataDir: appData, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true, network = {}, userEnv = process.env, userHome = os.homedir() }) {
-  if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'OpenCode runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run.' });
   const settings = { opencodeBin: opencode.bin, opencodeBaseUrl: opencode.baseUrl, opencodeModel: opencode.model };
   const u = user.read(settings, userEnv, userHome);
   if (!u.bin) return Promise.resolve({ ok: false, error: `OpenCode was not found (${String(opencode.bin || 'opencode on PATH')}). Install it, or set its path in Settings → This workspace.` });

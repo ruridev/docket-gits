@@ -74,10 +74,8 @@ test('runs: the setup command is skipped only when asked to run fenced where the
   assert.equal(failed.ok, false);
 });
 
-test('runs: Hermes asked to run fenced needs the sandbox; unfenced it goes on', { skip: require('./jail').available() && 'this machine has an OS sandbox' }, async () => {
-  const fenced = await runHermes({ hermes: {}, prompt: 'x', ws: { cwd: tmp() } });
-  assert.match(fenced.error, /only inside an OS sandbox/);
-  // Unfenced it goes on to its own checks (here: no model server set), so nothing is started
+test('runs: Hermes without the sandbox goes on to its own checks', async () => {
+  // Here: no model server set, so nothing is started
   const unfenced = await runHermes({ hermes: {}, prompt: 'x', ws: { cwd: tmp() }, fence: false });
   assert.match(unfenced.error, /model server/);
 });

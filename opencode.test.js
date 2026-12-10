@@ -124,12 +124,6 @@ test('sanitizeConfig: the AI may be OpenCode, which calls only a model server on
   assert.deepEqual(sanitizeConfig({ opencodeRuns: '', opencodeBaseUrl: '' }), { opencodeRuns: '', opencodeBaseUrl: '' });
 });
 
-test('runOpenCode: without an OS sandbox OpenCode is not run at all', { skip: jail.available() && 'this machine has an OS sandbox' }, async () => {
-  const res = await runOpenCode({ opencode: { baseUrl: 'http://127.0.0.1:8080', model: 'm' }, prompt: 'hi', ws: { cwd: os.tmpdir() } });
-  assert.equal(res.ok, false);
-  assert.match(res.error, /only inside an OS sandbox/);
-});
-
 // What `opencode run --help` says in an older version (1.19.6: --command, no background service) and a newer one
 // (2.5.1: a background service, --standalone, no --command), as fakes answer it
 const HELP_OLD = `opencode run [message..]

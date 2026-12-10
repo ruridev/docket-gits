@@ -22,7 +22,7 @@ Everything runs on your machine. There are no dependencies to install, and state
 
 Needs Node.js 22+, macOS, Linux or Windows (without an OS sandbox there: see [Windows](docs/setup.md#windows)), a logged-in [GitHub CLI](https://cli.github.com/) (unless your repositories are on git only), and your AI agent:
 
-- **You already use OpenCode**: nothing to set up. docket-gits finds your `opencode` and runs it with your own config, provider, model and keys; it gives it only the skills and the work folder. Settings show which `opencode`, its version, the model it will use and the hosts its runs may reach.
+- **You already use OpenCode**: pick OpenCode in the settings, and there is nothing else to set up. docket-gits finds your `opencode` and runs it with your own config, provider, model and keys; it gives it only the skills and the work folder. Settings show which `opencode`, its version, the model it will use and the hosts its runs may reach.
 - **Claude Code**: logged in, as you use it.
 - **Hermes Agent**: with a model server on your PC.
 
@@ -36,7 +36,7 @@ Open http://127.0.0.1:4649, create your account, then set your working directory
 
 ## How AI runs are contained
 
-Anyone who can open a pull request or write a comment can put instructions in it for the AI. So only the server holds your `gh` login: AI runs work in a sandbox with no credentials and reach GitHub only with `docket-act`, which is pinned to the run's pull request, and nothing is posted or pushed to someone else's pull request until you approve it.
+Anyone who can open a pull request or write a comment can put instructions in it for the AI. So only the server holds your `gh` login: AI runs work in a sandbox with no credentials (where this PC has one: on Windows they run without it, as you, see [Windows](docs/setup.md#windows)) and reach GitHub only with `docket-act`, which is pinned to the run's pull request, and nothing is posted or pushed to someone else's pull request until you approve it.
 
 ```mermaid
 flowchart TB

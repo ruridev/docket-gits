@@ -247,7 +247,6 @@ function copySkill(from, to) {
  * How many Hermes and OpenCode runs go at once on the PC, and when, is the server's (localgate.js).
  */
 function runHermes({ hermes = {}, kind = 'read', prompt, ws, tests = false, schema = null, skillsDir = null, dataDir, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true, network = {} }) {
-  if (fence && !jail.available()) return Promise.resolve({ ok: false, error: 'Hermes runs only inside an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux). There is none here, so it was not run.' });
   const base = localBase(hermes.baseUrl);
   if (!base) return Promise.resolve({ ok: false, error: 'Set the model server of Hermes (an address on this PC) in Settings → This workspace.' });
   if (!hermes.model) return Promise.resolve({ ok: false, error: 'Choose the model Hermes uses in Settings → This workspace.' });

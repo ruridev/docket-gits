@@ -147,12 +147,6 @@ test('userHermes: the user\'s own Hermes folders, the one set included, are what
   assert.ok(list.includes(path.join(os.homedir(), 'elsewhere')), list.join(' '));
 });
 
-test('runHermes: without an OS sandbox Hermes is not run at all', { skip: jail.available() && 'this machine has an OS sandbox' }, async () => {
-  const res = await runHermes({ hermes: { baseUrl: 'http://127.0.0.1:8080', model: 'm' }, prompt: 'hi', ws: { cwd: os.tmpdir() } });
-  assert.equal(res.ok, false);
-  assert.match(res.error, /only inside an OS sandbox/);
-});
-
 test('runHermes: a fresh 0700 home without .env, the skill read-only, the answer\'s JSON, the home removed and the record kept', { skip: !jail.available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'docket-hermes-')));
   // A stand-in for hermes: reports what it sees and answers with JSON

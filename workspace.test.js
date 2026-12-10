@@ -403,6 +403,13 @@ test('workspaceNote: what the sandbox lets commands reach is what the settings g
   assert.match(line({ registries: false, localhost: true }), /reaches only local ports .*package registries are off for this repository/);
   assert.match(line({ registries: false, localhost: false }), /there is no network/);
   assert.match(workspaceNote(ws, pr, { fence: false }), /without a sandbox/);
+  // Without the sandbox nothing is said of one for browsers: the browser is there when the settings give it
+  const plain = workspaceNote(ws, pr, { fence: false });
+  assert.doesNotMatch(plain, /in this sandbox/);
+  assert.match(plain, /browser for Playwright is off in the settings/);
+  const given = workspaceNote(ws, pr, { fence: false, browser: true });
+  assert.match(given, /A Chromium for Playwright is started for this run: PW_TEST_CONNECT_WS_ENDPOINT is set/);
+  assert.doesNotMatch(given, /in this sandbox|runs outside it|runner itself is in the sandbox/);
 });
 
 test('runTests: in the sandbox the tests reach local ports only when the settings let runs use them', async (t) => {
