@@ -1,5 +1,6 @@
 # docket-gits in Docker (for Windows; see docs/setup.md#windows), with any Docker engine that has Compose v2:
-# `docker compose up -d --build`, then open http://127.0.0.1:4649. Settings come from the environment, or from a .env file next to this one (git ignores it):
+# `docker compose up -d --build`, then open http://127.0.0.1:4649. Settings come from the environment, or from a
+# .env file next to this one (git ignores it):
 #   DOCKET_GITS_AGENT        the image: base (Claude Code), opencode or hermes (default base)
 #   CLAUDE_CODE_OAUTH_TOKEN  Claude Code's sign-in, from `claude setup-token` on the host
 #   GH_TOKEN                 a GitHub token for the server (in the workspace's settings, use the token env var GH_TOKEN)
@@ -12,6 +13,8 @@
 #   DOCKET_GITS_OPENCODE_CONFIG  your OpenCode config folder on the host (default ~/.config/opencode)
 #   DOCKET_GITS_OPENCODE_DATA    your OpenCode data folder on the host, with its auth.json (default ~/.local/share/opencode)
 #   OPENCODE_VERSION         the OpenCode the opencode image installs (default: the latest when built)
+#   CLAUDE_CODE_VERSION      the Claude Code every image installs (default: the latest when built)
+#   HERMES_REF               the release tag of Hermes Agent the hermes image installs (default: the Dockerfile's)
 services:
   docket-gits:
     build:
@@ -19,6 +22,9 @@ services:
       target: ${DOCKET_GITS_AGENT:-base}
       args:
         OPENCODE_VERSION: ${OPENCODE_VERSION:-latest}
+        # Passed only when set, else the Dockerfile's defaults
+        CLAUDE_CODE_VERSION:
+        HERMES_REF:
     image: docket-gits:${DOCKET_GITS_AGENT:-base}
     ports:
       - "127.0.0.1:${DOCKET_GITS_PORT:-4649}:${DOCKET_GITS_PORT:-4649}"

@@ -30,3 +30,14 @@ test('compose.yaml and setup: any Docker engine with Compose v2; the host\'s nam
   // An engine with another name for the host can say so
   assert.match(compose, /DOCKET_RELAY_HOST: \$\{DOCKET_RELAY_HOST:-host\.docker\.internal\}/);
 });
+
+test('compose.yaml and setup: the versions the images install are build arguments, each passed by compose and documented', () => {
+  const dockerfile = fs.readFileSync(path.join(__dirname, 'Dockerfile'), 'utf8');
+  const args = [...dockerfile.matchAll(/^ARG (\w+)=/gm)].map((m) => m[1]);
+  assert.deepEqual(args.sort(), ['CLAUDE_CODE_VERSION', 'HERMES_REF', 'OPENCODE_VERSION']);
+  const build = compose.slice(compose.indexOf('    build:'), compose.indexOf('    image:'));
+  for (const a of args) {
+    assert.match(build, new RegExp(`^ {8}${a}:`, 'm'), a);
+    assert.match(setup, new RegExp(`\| \`${a}\` \|`), a);
+  }
+});

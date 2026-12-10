@@ -41,7 +41,7 @@ CMD ["node", "server.js"]
 FROM base AS opencode
 
 # The latest when built, or the version you name (OPENCODE_VERSION, for example the one you use on the host). Its own
-# updater is off; rebuild to update. docket-gits was checked with 1.19.6 and shows a notice for other versions
+# updater is off; rebuild to update. docket-gits reads what this version's `opencode run` offers (docs/setup.md)
 ARG OPENCODE_VERSION=latest
 USER root
 RUN npm install -g --no-audit --no-fund "opencode-ai@${OPENCODE_VERSION}" && npm cache clean --force
@@ -51,7 +51,7 @@ ENV OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISAB
 
 FROM base AS hermes
 
-# A release tag of Hermes Agent, installed from its own lockfile with a Python uv picks from its requires-python
+# A release tag of Hermes Agent (--build-arg HERMES_REF=<tag>, or HERMES_REF in compose's .env), installed from its own lockfile with a Python uv picks from its requires-python
 ARG HERMES_REF=v2026.9.24
 USER root
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /usr/local/bin/uv

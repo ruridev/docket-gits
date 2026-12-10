@@ -29,6 +29,14 @@ You need a Docker engine with Compose v2 (`docker compose version` prints v2 or 
 
    To use another agent later, change `DOCKET_GITS_AGENT` and start again with `--build`.
 
+   The versions the images install are build arguments, set in `.env` (or with `docker build --build-arg NAME=value` without compose); rebuild with `--build` after changing one:
+
+   | Build argument | Default | |
+   | --- | --- | --- |
+   | `OPENCODE_VERSION` | `latest` | The `opencode-ai` version of the `opencode` image. docket-gits reads what that version's `opencode run` offers (see [Requirements](#requirements)) |
+   | `CLAUDE_CODE_VERSION` | `latest` | The Claude Code version of every image |
+   | `HERMES_REF` | the release in the `Dockerfile` | A release tag of [Hermes Agent](https://github.com/NousResearch/hermes-agent) for the `hermes` image |
+
 2. Make a `.env` file next to `compose.yaml` (git ignores it). It holds your sign-ins, so keep it to yourself:
 
    ```
