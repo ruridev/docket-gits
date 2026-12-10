@@ -422,6 +422,13 @@ test('runTests: in the sandbox the tests reach local ports only when the setting
   assert.deepEqual(seen, [[5432], []]);
 });
 
+test('agentSettings: a Claude run never has Claude Code delete old sessions, fenced or not', () => {
+  for (const fence of [true, false]) {
+    const settings = agentSettings({ ws: { cwd: path.join(os.tmpdir(), 'w') }, dataDir: '/data', fence });
+    assert.ok(settings.cleanupPeriodDays >= 3650, String(fence));
+  }
+});
+
 test('agentKeyFiles: OpenCode\'s auth.json and the keys of every Hermes home, the one the settings name included', () => {
   const { agentKeyFiles, deniedPaths } = require('./workspace');
   const { inWorkspace } = require('./context');

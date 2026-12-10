@@ -164,9 +164,13 @@ const commitDenies = (ws) => (ws.gitDir ? [path.join(ws.cwd, '.git'), path.join(
 // The sandbox of a run in workspace ws ({ cwd, gitDir, adminDir }). allowLocal: localhost ports (databases for tests)
 // workdir: added to the run read-only (--add-dir would make it writable). act: the run's docket-act socket
 // fence: false for a run without the sandbox (runmode.js: there is none here)
+// Claude Code removes sessions older than cleanupPeriodDays when it starts; a run keeps them all: whether to delete
+// records is the user's call (their own Claude Code still cleans up as its settings say)
+const KEEP_RECORDS = { cleanupPeriodDays: 36500 };
 function agentSettings({ ws, workdir, dataDir, envPath, home = homeNow(), domains = REGISTRIES, allowLocal = true, act = null, fence = true }) {
-  if (!fence) return { ...(envPath && { env: { PATH: envPath } }), sandbox: { enabled: false } };
+  if (!fence) return { ...KEEP_RECORDS, ...(envPath && { env: { PATH: envPath } }), sandbox: { enabled: false } };
   return {
+    ...KEEP_RECORDS,
     ...(envPath && { env: { PATH: envPath } }),
     sandbox: {
       enabled: true,
