@@ -149,6 +149,9 @@ const DEFAULT_CONFIG = {
   opencodeBaseUrl: '',
   opencodeModel: '',
   opencodeRuns: '',
+  // Hosts OpenCode runs may reach besides those docket-gits can tell from the user's config (host or host:port, 443 by
+  // default): for a provider whose hosts it can't tell, which in the sandbox is refused without them
+  opencodeHosts: [],
   // The requirements flow (flow.js). flowGate: the gate for risky changes (CI settings, dependencies, migrations,
   // sign-in and permission files, and riskyPaths) stops a merge until the user approves it. On by default; off lets
   // whoever can edit a requirement change those files and have them merged once the checks pass.

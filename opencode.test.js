@@ -122,6 +122,8 @@ test('sanitizeConfig: the AI may be OpenCode, which calls only a model server on
   assert.deepEqual(sanitizeConfig({ opencodeBaseUrl: 'http://example.com:8080', opencodeModel: 'a\nb', opencodeBin: 'x\ny', opencodeRuns: 'relative' }), {});
   assert.deepEqual(sanitizeConfig({ opencodeRuns: ' ~/runs/ ' }), { opencodeRuns: '~/runs' });
   assert.deepEqual(sanitizeConfig({ opencodeRuns: '', opencodeBaseUrl: '' }), { opencodeRuns: '', opencodeBaseUrl: '' });
+  // Hosts the user lets runs reach: host or host:port only
+  assert.deepEqual(sanitizeConfig({ opencodeHosts: [' LLM.corp.example:8443 ', 'gw.corp.example', 'http://x', 'a b', 7, 'gw.corp.example'] }), { opencodeHosts: ['llm.corp.example:8443', 'gw.corp.example'] });
 });
 
 // What `opencode run --help` says in an older version (1.19.6: --command, no background service) and a newer one
@@ -270,9 +272,9 @@ test('runOpenCode: the user\'s OpenCode as it is: their config and credentials r
   // Their model as configured (docket-gits adds none); their MCP servers off
   assert.equal(seen.config.model, undefined);
   assert.equal(seen.config.mcp.tracker.enabled, false);
-  assert.deepEqual(seen.flags, ['OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS', 'OPENCODE_DISABLE_EXTERNAL_SKILLS', 'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_MODELS_FETCH', 'OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_PURE']);
-  // The user's plugins don't start: their plugin files are hidden from the run
-  assert.equal(seen.userPlugin, false);
+  assert.deepEqual(seen.flags, ['OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_CLAUDE_CODE_SKILLS', 'OPENCODE_DISABLE_EXTERNAL_SKILLS', 'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_MODELS_FETCH', 'OPENCODE_DISABLE_PROJECT_CONFIG']);
+  // The user's plugins run as in their own OpenCode (as Claude runs load the user's plugins), inside the sandbox
+  assert.equal(seen.userPlugin, true);
   // Their OpenCode, ~/.agents and Claude Code skills, and docket-gits' own (read-only)
   for (const n of ['oc-skill', 'agents-skill', 'sec', 'docket-gits-review']) assert.ok(seen.skillsSeen.includes(n), n);
   assert.ok(seen.config.skills.paths.includes(path.join(u.home, 'more-skills')));
@@ -318,6 +320,8 @@ test('runOpenCode: without the sandbox the same setup is used (and so without th
   assert.equal(seen.envKeyIsUsers, true);
   assert.deepEqual(seen.keysInEnv, ['ANTHROPIC_API_KEY']);
   assert.equal(seen.proxy, false);
+  // The user's plugins are not turned off
+  assert.ok(!seen.flags.includes('OPENCODE_PURE'), seen.flags.join(' '));
   // The browser for Playwright, as a Claude run gets it
   assert.equal(seen.browser, 'ws://127.0.0.1:9/token');
   for (const n of ['oc-skill', 'agents-skill', 'sec', 'docket-gits-review']) assert.ok(seen.skillsSeen.includes(n), n);

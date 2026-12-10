@@ -1581,6 +1581,8 @@ function sanitizeConfig(body) {
   if ('opencodeModel' in out && (/[\r\n]/.test(out.opencodeModel) || out.opencodeModel.length > 200)) delete out.opencodeModel;
   // What happened to the older model server and model settings (opencode-user.js migrateOld): written by the server
   delete out.opencodeMoved;
+  // Hosts the user lets OpenCode runs reach (opencode-user.js plan): host or host:port, nothing else
+  if ('opencodeHosts' in out) out.opencodeHosts = [...new Set(out.opencodeHosts.filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i.test(h.trim())).map((h) => h.trim().toLowerCase()))].slice(0, 50);
   if ('opencodeRuns' in out && out.opencodeRuns.trim() && !denyPath(out.opencodeRuns)) delete out.opencodeRuns;
   else if ('opencodeRuns' in out) out.opencodeRuns = denyPath(out.opencodeRuns) || '';
   if ('lanes' in out) {
@@ -1823,7 +1825,7 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
   // folders and Claude Code's. OpenCode runs the user's own setup (opencode-user.js): the override of older settings,
   // if kept, and a step's own model are all docket-gits gives it of the model
   const started = agent === 'opencode'
-    ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns }, stepModel: ai?.model || '',
+    ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns, hosts: config.opencodeHosts }, stepModel: ai?.model || '',
       skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] })
     : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: ai?.model || config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
       skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
@@ -3277,7 +3279,9 @@ async function handleWorkspace(req, res, url) {
   // where runs would connect. Read only; never a key. bin: the path being edited (unsaved) in the settings
   if (req.method === 'GET' && url.pathname === '/api/opencode') {
     const bin = url.searchParams.has('bin') ? url.searchParams.get('bin') : config.opencodeBin;
-    return send(res, 200, await opencodeUser.describe({ ...config, opencodeBin: bin }));
+    // hosts: the hosts being edited (unsaved), one per line
+    const hosts = url.searchParams.has('hosts') ? url.searchParams.get('hosts').split('\n').map((h) => h.trim()).filter(Boolean) : config.opencodeHosts;
+    return send(res, 200, await opencodeUser.describe({ ...config, opencodeBin: bin, opencodeHosts: hosts }));
   }
   if (req.method === 'GET' && url.pathname === '/api/skills') {
     // Hermes runs take their skills from the user's Hermes skills folder, Claude runs from Claude's. agent and

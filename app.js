@@ -1459,7 +1459,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
+    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'opencodeHosts', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'minFreeGB', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
@@ -1584,6 +1584,8 @@ async function openSettings() {
             <div class="form-row"><label>${tr('s.opencodeBin')}</label><input data-cfg="opencodeBin" spellcheck="false" placeholder="opencode" value="${esc(cfg.opencodeBin || '')}"></div>
             <div data-oc-info><p class="muted">${tr('s.oc.reading')}</p></div>
             <div data-oc-override>${ocOverride()}</div>
+            <div class="form-row"><label>${tr('s.opencodeHosts')}</label><textarea data-cfg="opencodeHosts" rows="2" spellcheck="false" placeholder="llm.example.com:8443">${esc((cfg.opencodeHosts || []).join('\n'))}</textarea></div>
+            <p class="muted">${tr('s.opencodeHosts.help')}</p>
             <div class="form-row"><label>${tr('s.opencodeRuns')}</label><input data-cfg="opencodeRuns" spellcheck="false" value="${esc(cfg.opencodeRuns || '')}"></div>
             <p class="muted">${tr('s.opencodeRuns.help')}</p>
           </div>
@@ -1721,7 +1723,7 @@ async function openSettings() {
     box.innerHTML = `<p class="muted">${tr('s.oc.reading')}</p>`;
     let d;
     try {
-      d = await api(`/api/opencode?${new URLSearchParams({ bin: cfg.opencodeBin || '' })}`);
+      d = await api(`/api/opencode?${new URLSearchParams({ bin: cfg.opencodeBin || '', hosts: (cfg.opencodeHosts || []).join('\n') })}`);
     } catch (err) {
       box.innerHTML = `<p class="oc-warn">${esc(err.message)}</p>`;
       return;
@@ -1797,7 +1799,7 @@ async function openSettings() {
     } else if (t.dataset.cfg === 'authorLangs') {
       // Pick only "login language" lines. Drop lines whose language is not ja / ko / en
       cfg.authorLangs = Object.fromEntries(t.value.split('\n').map((s) => s.trim().split(/\s+/)).filter(([a, l]) => a && LANGS[l]));
-    } else if (['authors', 'projects', 'runDomains', 'runDenyRead', 'riskyPaths'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    } else if (['authors', 'projects', 'runDomains', 'runDenyRead', 'riskyPaths', 'opencodeHosts'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
     else if (t.dataset.cfg) cfg[t.dataset.cfg] = t.type === 'number' ? Number(t.value) : t.type === 'checkbox' ? t.checked : t.value;
     if (t.dataset.cfg === 'logKeepDays') {
       const old = dlg.querySelector('[data-logs-clear="old"]');
@@ -1839,7 +1841,7 @@ async function openSettings() {
   };
   // Refetch skill candidates when the working directory changes
   dlg.onchange = async (ev) => {
-    if (ev.target.matches('[data-cfg="opencodeBin"]')) ocInfo();
+    if (ev.target.matches('[data-cfg="opencodeBin"], [data-cfg="opencodeHosts"]')) ocInfo();
     // A renamed lane shows its new name in the lists of where cards go
     if (ev.target.matches('input[data-lane-v]')) return redrawLanes();
     // Only loads another PC's settings into the inputs; "Save" applies them (the server also filters with sanitizeConfig)
@@ -1853,7 +1855,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'minFreeGB', 'localMax', 'localMinFreeGB'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'opencodeHosts', 'minFreeGB', 'localMax', 'localMinFreeGB'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;

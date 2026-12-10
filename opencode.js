@@ -21,11 +21,12 @@
 //     tools' skill folders are off (OPENCODE_DISABLE_PROJECT_CONFIG, ...), and since OpenCode (1.19.6) still imports
 //     a repository's plugins with those set, its .opencode/ and opencode.json are hidden from the run (repoConfig):
 //     it can't read them, so no code of theirs starts. This is the sandbox's, not OpenCode's, so any version is covered;
-//   - the user's MCP servers are off in runs; no update checks, model list downloads, LSP downloads, sharing or
+//   - the user's MCP servers are off in runs (as in Claude runs); their plugins run, inside the sandbox; no update checks, model list downloads, LSP downloads, sharing or
 //     title calls (--title: one model call at a time);
 //   - the network is exactly the endpoints of the providers the run's model needs: loopback ports of a model server
 //     on this PC as they are, any other host only through the run's allow-list proxy (hostproxy.js). A provider whose
-//     hosts can't be told is refused (fenced runs only: without the sandbox nothing is pinned). Plus the run's docket-act
+//     hosts can't be told is refused (fenced runs only: without the sandbox nothing is pinned), unless the user added hosts in
+//     the settings (opencodeHosts), which it then reaches. Plus the run's docket-act
 //     socket (act.js), its only way to the Git hosting, and what the settings give every run (network): the package
 //     registries (through the same proxy), the local ports and the browser for Playwright;
 //   - docket-gits data and other workspaces can't be read; only the run's home is writable, plus the worktree (and
@@ -245,18 +246,11 @@ function usedSkillsText(dir, ownDir) {
   return parts.length ? `\n\n## The skills it uses\n\nThis run can't read files, so the instructions of the skills it says to follow are here: follow them from this text.\n\n${parts.join('\n\n')}\n` : '';
 }
 
-// The plugin files of the user's OpenCode config folder (and the packages installed there): hidden from runs, so the
-// user's plugins don't start in them, whatever the version
-function userPlugins(env = process.env, home = os.homedir()) {
-  const dir = user.configDir(env, home);
-  return ['plugin', 'plugins', 'node_modules'].map((n) => path.join(dir, n));
-}
-
 // OpenCode's config folder for a fenced run: one in the run's home, linking to each entry of the user's (read where it
-// is, read-only in the sandbox) but their plugins. OpenCode writes beside its config (a .gitignore, and 1.19.6 stops
+// is, read-only in the sandbox), their plugins included. OpenCode writes beside its config (a .gitignore, and 1.19.6 stops
 // when it can't), so those writes land in the run's home, not in the user's folder. Returns what XDG_CONFIG_HOME is
 // set to, or null when the links can't be made: then the user's own folder is used, as without the sandbox
-const NOT_LINKED = ['plugin', 'plugins', 'node_modules', '.gitignore'];
+const NOT_LINKED = ['.gitignore'];
 function linkConfig(home, env = process.env, userHome = os.homedir()) {
   const from = user.configDir(env, userHome);
   const base = path.join(home, '.config');
@@ -276,7 +270,7 @@ function linkConfig(home, env = process.env, userHome = os.homedir()) {
 
 /**
  * One OpenCode run, with the user's OpenCode. opencode: the workspace's settings { bin, baseUrl, model (the override
- * kept from older settings), runs }. stepModel: a step's own model (provider/model of the user's config). kind:
+ * kept from older settings), runs, hosts (the user's own, opencode-user.js plan) }. stepModel: a step's own model (provider/model of the user's config). kind:
  * compose / read / apply. ws: the run's worktree ({ cwd, gitDir, adminDir }, or { cwd } for a folder without code);
  * tests: a read run that may run the tests (and so write its worktree). schema: asked for in the prompt, and its JSON
  * taken from the answer. skillsDirs: the user's Claude Code skills folders (the user's OpenCode ones are added here).
@@ -288,7 +282,7 @@ function linkConfig(home, env = process.env, userHome = os.homedir()) {
  * (never rejects). How many run at once on the PC, and when, is the server's (localgate.js).
  */
 function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws, tests = false, schema = null, skillsDirs = [], dataDir: appData, logBase, meta = {}, act = null, onSpawn = () => {}, timeoutMs = 30 * 60 * 1000, fence = true, network = {}, userEnv = process.env, userHome = os.homedir() }) {
-  const settings = { opencodeBin: opencode.bin, opencodeBaseUrl: opencode.baseUrl, opencodeModel: opencode.model };
+  const settings = { opencodeBin: opencode.bin, opencodeBaseUrl: opencode.baseUrl, opencodeModel: opencode.model, opencodeHosts: opencode.hosts };
   const u = user.read(settings, userEnv, userHome);
   if (!u.bin) return Promise.resolve({ ok: false, error: `OpenCode was not found (${String(opencode.bin || 'opencode on PATH')}). Install it, or set its path in Settings → This workspace.` });
   const net = user.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings, stepModel, env: userEnv });
@@ -353,9 +347,6 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
     OPENCODE_DISABLE_AUTOUPDATE: '1', OPENCODE_DISABLE_MODELS_FETCH: '1', OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
     // The names of these switches differ between OpenCode versions; each version reads the ones it knows
     OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_CLAUDE_CODE: '1', OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: '1', OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
-    // The user's plugins are off in runs: external ones by this switch where OpenCode has it, the plugin files of the
-    // config folder hidden by the sandbox (userPlugins)
-    OPENCODE_PURE: '1',
     ...gitEnv,
   };
   return new Promise((resolve) => {
@@ -408,7 +399,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, https_proxy: url, http_proxy: url, NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1' });
       }
       const [cmd, cmdArgs] = !fence ? [cmd0, args0] : jail.wrap(cmd0, args0, {
-        denyRead: [...deniedForRun(appData, userEnv, userHome), ...hiddenUserOpenCode(userEnv, userHome), ...userPlugins(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
+        denyRead: [...deniedForRun(appData, userEnv, userHome), ...hiddenUserOpenCode(userEnv, userHome), recordsDir(opencode, userEnv, userHome), ...repoConfig(cwd)],
         allowWrite: [dirs.home, dirs.tmp, dirs.work, ...(writesWorktree ? [ws.cwd, ...commitWrites(ws)] : [])],
         denyWrite: [dirs.skills, ...(writesWorktree ? commitDenies(ws) : [])],
         ports: jail.mergePorts(net.local, proxy ? [proxy.port] : [], network.localhost ? jail.localPorts() : [], network.browser ? [portOf(network.browser)] : []),
@@ -443,4 +434,4 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   }
 }
 
-module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, deniedForRun, userPlugins, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };
+module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, deniedForRun, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };

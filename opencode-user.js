@@ -170,6 +170,10 @@ function endpointOf(url) {
 
 const MODEL_REF = /^[\w.@-]+\/\S{1,200}$/;
 
+// The hosts the user added in the settings (opencodeHosts: host or host:port, 443 by default) as endpoints
+const HOST_ENTRY = /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i;
+const extraHosts = (list) => (Array.isArray(list) ? list : []).map((h) => String(h).trim()).filter((h) => HOST_ENTRY.test(h)).map((h) => endpointOf(`https://${h}`)).filter(Boolean);
+
 // Where provider id connects, from the user's config or what docket-gits knows of it: { endpoints, env, problem }
 function providerEndpoints(id, config = {}, auth = {}, env = process.env) {
   const own = isObj(config.provider?.[id]) ? config.provider[id] : {};
@@ -209,6 +213,8 @@ function defaultProviders(config = {}, auth = {}, env = process.env) {
  * What a run uses: the model and where its providers connect, from the user's config. settings: the workspace's
  * ({ opencodeBaseUrl, opencodeModel }: the override kept from older settings, used instead when both are set).
  * stepModel: a step's own model (provider/model in the user's config, or a model of the override's server).
+ * settings.opencodeHosts: hosts the user allows runs to reach besides those docket-gits can tell (host or host:port):
+ * with any, a provider whose hosts docket-gits can't tell is not refused, and reaches those hosts only.
  * Returns { model, defaultModel, providers, override, local: [ports], remote: [{ host, port }], env: [names], problem }.
  * model null with defaultModel: the config names none, and OpenCode picks its own default among providers.
  */
@@ -222,6 +228,8 @@ function plan({ config = {}, auth = {}, wellknown = [], settings = {}, stepModel
     else remote.set(`${e.host}:${e.port}`, { host: e.host, port: e.port });
   };
   const override = Boolean(settings.opencodeBaseUrl && settings.opencodeModel);
+  const extra = extraHosts(settings.opencodeHosts);
+  for (const e of extra) add(e);
   let model = String(stepModel || '').trim();
   if (override && (!model || !model.includes('/'))) {
     const e = endpointOf(settings.opencodeBaseUrl);
@@ -236,14 +244,15 @@ function plan({ config = {}, auth = {}, wellknown = [], settings = {}, stepModel
   if (model) ids = [...new Set([model, ...(small ? [small] : [])].map((ref) => ref.slice(0, ref.indexOf('/'))))];
   else {
     // No model in the config: whichever of the possible defaults' providers can be pinned to hosts
-    ids = defaultProviders(config, auth, env).filter((id) => !providerEndpoints(id, config, auth, env).problem);
+    ids = defaultProviders(config, auth, env).filter((id) => extra.length || !providerEndpoints(id, config, auth, env).problem);
     if (!ids.length) return out({ model: null, defaultModel: true, problem: 'Your OpenCode config names no model and has no provider docket-gits can pin to hosts; set "model": "provider/model" in it.' });
   }
   for (const id of ids) {
     const p = providerEndpoints(id, config, auth, env);
     // Its keys still go to a run without the sandbox, which needs no hosts (runmode.js)
     for (const n of p.env) names.add(n);
-    if (p.problem) return out({ model, problem: p.problem });
+    // With hosts of the user's own, a provider docket-gits can't place reaches those
+    if (p.problem && !extra.length) return out({ model, problem: p.problem });
     for (const e of p.endpoints) add(e);
   }
   // An organization's remote config, which OpenCode fetches when it starts
@@ -409,4 +418,4 @@ function migrateOld(saved, u) {
   return { saved: { ...saved, opencodeMoved: 'kept' }, moved: 'kept' };
 }
 
-module.exports = { CHECKED, desktopBins, parseRunHelp, capabilityProblem, capabilities, mcpServers, pluginsOf, defaultProviders, providerEndpoints, PROVIDERS, configBase, configDir, dataDir, cacheDir, stateDir, authFile, parseJsonc, userConfig, authKinds, wellknownHosts, endpointOf, plan, findBin, version, skillDirs, read, describe, migrateOld };
+module.exports = { extraHosts, CHECKED, desktopBins, parseRunHelp, capabilityProblem, capabilities, mcpServers, pluginsOf, defaultProviders, providerEndpoints, PROVIDERS, configBase, configDir, dataDir, cacheDir, stateDir, authFile, parseJsonc, userConfig, authKinds, wellknownHosts, endpointOf, plan, findBin, version, skillDirs, read, describe, migrateOld };

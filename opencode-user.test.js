@@ -67,6 +67,11 @@ test('plan: an address in the config wins, with {env:} filled in; one read from 
   assert.deepEqual(u.plan({ config: { model: 'openai/gpt', provider: { openai: { options: { baseURL: 'https://proxy.example/v1' } } } } }).remote, [{ host: 'proxy.example', port: 443 }]);
   assert.match(u.plan({ config: { model: 'corp/m', provider: { corp: { options: { baseURL: '{file:~/url.txt}' } } } } }).problem, /read from a file/);
   assert.match(u.plan({ config: { model: 'mystery/m' } }).problem, /provider "mystery"/);
+  // Hosts the user added in the settings: reached as well, and a provider docket-gits can't place reaches only those
+  const own = u.plan({ config: { model: 'mystery/m' }, settings: { opencodeHosts: ['llm.corp.example:8443', 'bad host', 'gw.corp.example'] } });
+  assert.equal(own.problem, undefined);
+  assert.deepEqual(own.remote, [{ host: 'llm.corp.example', port: 8443 }, { host: 'gw.corp.example', port: 443 }]);
+  assert.deepEqual(u.plan({ config: { model: 'anthropic/x' }, settings: { opencodeHosts: ['127.0.0.1:9000'] } }).local, [9000]);
   // The key an unknown provider takes is still known, for a run without the sandbox
   assert.deepEqual(u.plan({ config: { model: 'mystery/m', provider: { mystery: { env: ['MYSTERY_KEY'] } } } }).env, ['MYSTERY_KEY']);
   assert.match(u.plan({ config: {}, env: { OPENCODE_DISABLE_FREE_MODELS: '1' } }).problem, /names no model/);
