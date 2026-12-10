@@ -2260,6 +2260,13 @@ function takeOver(key) {
 const requirementsFile = () => wsFile('requirements.json');
 const saveRequirements = () => writeJson(requirementsFile(), W().requirements);
 const requirementOf = (id) => W().requirements.find((r) => r.id === id) || null;
+// The requirement whose flow opened pull request pr ({ repo, number }), or null: its own steps review and fix it
+const flowOfPr = (pr) => (pr?.repo && pr.number ? W().requirements.find((r) => flow.partsOf(r).some((p) => p.repo === pr.repo && p.job?.pr?.number === pr.number)) || null : null);
+// A board card of such a pull request says so and starts no run of its own
+const withFlow = (entry) => {
+  const r = flowOfPr(entry.pr);
+  return r ? { ...entry, flow: { id: r.id, title: r.title } } : entry;
+};
 function putRequirement(next) {
   const w = W();
   w.requirements = w.requirements.some((r) => r.id === next.id) ? w.requirements.map((r) => (r.id === next.id ? next : r)) : [...w.requirements, next];
@@ -2678,8 +2685,8 @@ function boardPayload() {
     fetchError: state.fetchError,
     truncated: state.truncated,
     consentVersion: CONSENT_VERSION,
-    prs: Object.entries(state.prs).map(([key, e]) => boardEntry(key, e)),
-    mine: Object.entries(state.mine).map(([key, e]) => boardEntry(key, e)),
+    prs: Object.entries(state.prs).map(([key, e]) => withFlow(boardEntry(key, e))),
+    mine: Object.entries(state.mine).map(([key, e]) => withFlow(boardEntry(key, e))),
     auto: state.auto || {},
     // docket-act: what runs left for the user to approve, and the latest writes, approvals and refusals
     pending: W().pending.map(pendingView),
@@ -3173,6 +3180,8 @@ async function handleWorkspace(req, res, url) {
     const mine = state.mine[body.key];
     if (url.pathname === '/api/mine/run') {
       if (!['self', 'fix'].includes(body.mode)) return send(res, 400, { error: 'bad mode' });
+      // The requirement flow that opened it reviews and fixes it in the same worktree
+      if (flowOfPr(mine.pr)) return send(res, 409, { error: E('running') });
       if (!['idle', 'planned'].includes(mine.status) || suggesting(mine)) return send(res, 409, { error: E('running') });
       let triage = null;
       if (body.mode === 'fix') {

@@ -499,7 +499,10 @@ document.addEventListener('click', (ev) => {
 function mineCardHtml(e) {
   const cancel = `<button data-mine-cancel="${esc(e.key)}">${armedLabel(`cancel:${e.key}`, tr('cancel'), tr('confirmCancel'))}</button>`;
   let action = '';
-  if (e.status === 'idle') {
+  // A pull request a requirement's flow opened: its steps review and fix it, the card only leads there
+  if (e.flow && ['idle', 'planned'].includes(e.status)) {
+    action = `<span class="muted">${tr('rf.inFlow', { title: esc(e.flow.title) })}</span><button data-req-open="${esc(e.flow.id)}">${tr('rf.openReq')}</button>`;
+  } else if (e.status === 'idle') {
     action = `<span class="btns">${runButton(tr('selfReview'), e, 'self')}${runButton(tr('fixComments'), e, 'fix')}</span>`;
   } else if (e.status === 'queued') {
     action = `<span class="muted"><span class="spin"></span> ${tr('queued')}</span>${cancel}`;
