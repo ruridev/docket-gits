@@ -346,7 +346,7 @@ const I18N = {
 // params may come from AI output (error objects), so anything that is not an object counts as none
 const tr = (key, params) => {
   const p = params && typeof params === 'object' ? params : {};
-  return (I18N[lang][key] ?? I18N.ja[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(p, k) ? p[k] : m));
+  return (I18N[lang][key] ?? I18N.en[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(p, k) ? p[k] : m));
 };
 // Server errors are { code, params } (plain strings for old data or errors from GitHub / claude)
 const errText = (err) => (err && typeof err === 'object' ? tr(`err.${err.code}`, err.params) : err || '');
