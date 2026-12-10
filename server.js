@@ -2470,8 +2470,8 @@ function checkRequirement(id) {
     const res = blocked ? { ok: false, error: layers.problemText(blocked) } : await runForTag(CHECK_TAG, flow.prompts.check(head, req, ask), { key: null, ws: emptyDir(), pr: { repo: req.repo }, readOnly: true, mode: 'ask', checks: false, logName: name, flow: id, ai, cancelled: () => requirementOf(id)?.check?.runId !== runId });
     const now = requirementOf(id);
     if (!now || now.pinned || now.check?.runId !== runId) return;
-    const fail = (error) => putRequirement({ ...now, check: { ...now.check, status: 'failed', error: String(error).slice(0, 500), log: blocked ? null : name, runId: null } });
-    if (!res.ok) return fail(typeof res.error === 'string' ? res.error : res.error?.params?.message || res.error?.code || 'the check step failed');
+    const fail = (error) => putRequirement({ ...now, check: { ...now.check, status: 'failed', error: flow.failureOf(error), log: blocked ? null : name, runId: null } });
+    if (!res.ok) return fail(res.error || 'the check step failed');
     const answer = extractTagJson(res.result, CHECK_TAG);
     const broken = layers.checkAnswer(layers.SLOTS.check.output, answer);
     if (broken) return fail(`the check step's answer: ${broken}`);
@@ -2572,7 +2572,7 @@ End the answer with this block:
     });
     const now = requirementOf(id);
     if (!now || now.pinned) return;
-    if (!res.ok) return putRequirement({ ...now, reading: { status: 'failed', error: typeof res.error === 'string' ? res.error.slice(0, 500) : res.error?.code || 'the MCP step failed' } });
+    if (!res.ok) return putRequirement({ ...now, reading: { status: 'failed', error: flow.failureOf(res.error, 'the MCP step failed') } });
     putRequirement({ ...requirements.fromReading(now, extractTagJson(res.result, MCP_READ_TAG)), readLog: name });
     checkRequirement(id);
   } });

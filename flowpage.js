@@ -20,6 +20,10 @@ const reqDrafts = {}; // Draft text being edited, by requirement id (kept across
 const reqAnswers = {}; // Answers being written, by requirement id: { [question id]: text }
 const reqSkips = {}; // Questions the user skips, by requirement id: Set of question ids
 
+// A failure as the server keeps it (flow.js failureOf): an error to translate, with the Docker link where the OS
+// sandbox is missing, or text
+const reqErrHtml = (error) => (error && typeof error === 'object' ? errHtml(error) : esc(error || ''));
+
 // Every repository of a requirement with its job, its own first ({ repo, base, job, index })
 const reqParts = (r) => [r, ...(r.more || [])].map((p, index) => ({ repo: p.repo, base: p.base, job: p.job, index }));
 // The part the card stands for: the first that waits, fails or runs, else the first not done, else the last
@@ -153,7 +157,7 @@ function reqIntakeBody(r) {
   if (reading || !r.draft.trim()) side = `<p class="muted">${tr('rf.noText')}</p>`;
   else if (edited || !c) side = `<p class="muted">${tr('rf.saveToCheck')}</p>`;
   else if (c.status === 'running') side = `<p class="muted"><span class="spin"></span> ${tr('rf.checking')}</p>`;
-  else if (c.status === 'failed') side = `<div class="banner" style="margin:0 0 8px">${tr('rf.checkFailedMsg', { msg: esc(c.error || '') })}</div>`;
+  else if (c.status === 'failed') side = `<div class="banner" style="margin:0 0 8px">${tr('rf.checkFailedMsg', { msg: reqErrHtml(c.error) })}</div>`;
   else {
     const qs = current ? c.questions : [];
     side = `${qs.length ? `<p>${tr('rf.questionsHelp', { n: qs.length })}</p>${qs.map((q) => reqQuestion(r, q)).join('')}` : `<p>${tr('rf.noQuestions')}</p>`}
@@ -162,7 +166,7 @@ function reqIntakeBody(r) {
   const src = r.source.kind === 'mcp' ? `MCP: ${esc(r.source.ref)}` : r.source.kind === 'file' ? `${tr('req.kind.file')}: ${esc(r.source.name)}` : tr('req.kind.paste');
   const canStart = !reading && current && c.status === 'done' && r.draft.trim();
   return {
-    body: `${r.reading?.status === 'failed' ? `<div class="banner" style="margin:0 0 8px">${tr('req.readFailed', { msg: esc(r.reading.error || '') })} <button data-req-read="${esc(r.id)}">${tr('req.readAgain')}</button></div>` : ''}
+    body: `${r.reading?.status === 'failed' ? `<div class="banner" style="margin:0 0 8px">${tr('req.readFailed', { msg: reqErrHtml(r.reading.error) })} <button data-req-read="${esc(r.id)}">${tr('req.readAgain')}</button></div>` : ''}
       <div class="req-split">
         <div><div class="muted">${src}</div>${reading ? `<p class="muted"><span class="spin"></span> ${tr('req.reading')}</p>` : `<textarea class="req-draft" data-req-draft="${esc(r.id)}" rows="20" spellcheck="false">${esc(reqDrafts[r.id] ?? r.draft)}</textarea>`}</div>
         <div class="req-qs">${side}</div>
@@ -181,7 +185,7 @@ function reqDecision(r) {
   return reqParts(r).map(({ repo, job: j, index }) => {
     if (!j) return '';
     const where = many ? `<b>${esc(repo)}</b>: ` : '';
-    if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: esc(j.error || '') })}</p><div class="pending-actions"><button class="primary" data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
+    if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: reqErrHtml(j.error) })}</p><div class="pending-actions"><button class="primary" data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
     if (j.state !== 'held') return '';
     const risky = j.gate?.risky?.length && ['gate', 'risky_push'].includes(j.hold) ? `<p class="muted">${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}</p>` : '';
     const approve = ['gate', 'risky_push', 'human'].includes(j.hold);

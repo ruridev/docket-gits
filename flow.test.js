@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { newJob, runFlow, mergeOpen, decideHeld, gateClear } = require('./flow');
+const { newJob, runFlow, mergeOpen, decideHeld, gateClear, failureOf } = require('./flow');
 const requirements = require('./requirements');
 const { mergeChecked } = require('./act');
 
@@ -76,6 +76,22 @@ function world(req, { tests = [true], findings = [[]], risky = [], pushRisky = [
   };
   return { deps, log, records, prompts };
 }
+
+test('failureOf: an error the page translates is kept as its code and params, anything else as short text', () => {
+  assert.deepEqual(failureOf({ code: 'sandboxNeeded' }), { code: 'sandboxNeeded' });
+  assert.deepEqual(failureOf({ code: 'runFailed', params: { message: 'x' }, stack: 'at ...' }), { code: 'runFailed', params: { message: 'x' } });
+  assert.equal(failureOf('boom'), 'boom');
+  assert.equal(failureOf('x'.repeat(600)).length, 500);
+  assert.equal(failureOf(null, 'the MCP step failed'), 'the MCP step failed');
+});
+
+test('runFlow: a step blocked for want of the OS sandbox fails with that error, not its text', async () => {
+  const req = pinnedReq();
+  const { deps } = world(req);
+  const job = await runFlow(req, { ...deps, run: async () => ({ ok: false, error: { code: 'sandboxNeeded' } }) });
+  assert.equal(job.state, 'failed');
+  assert.deepEqual(job.error, { code: 'sandboxNeeded' });
+});
 
 test('requirements: the start gate pins exactly the text the user saw, and nothing changes it afterwards', () => {
   const text = '# Export\nUsers can export their orders as CSV.';

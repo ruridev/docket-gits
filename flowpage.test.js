@@ -23,6 +23,8 @@ function page(boardData) {
   };
   vm.createContext(ctx);
   for (const f of ['i18n.js', 'flowsteps.js', 'flowpage.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, f), 'utf8'), ctx, { filename: f });
+  // app.js' errHtml: the translated error, and a link where the OS sandbox is missing
+  vm.runInContext("globalThis.errHtml = (e) => esc(errText(e)) + (e?.code === 'sandboxNeeded' ? ' <a data-docker>Docker</a>' : '')", ctx);
   return { ctx, el, run: (code) => vm.runInContext(code, ctx) };
 }
 
@@ -92,6 +94,8 @@ test('a card that waits for the user: what to decide comes first, with the butto
     req('h', { pinned, job: job({ step: 'code', state: 'held', hold: 'human', after: 'plan', plan: 'Add /export', tickets: [{ title: 'Route', body: 'Add it' }] }) }),
     req('g', { pinned, job: job({ step: 'gate', state: 'held', hold: 'gate', gate: { sha: 'c'.repeat(40), risky: ['package.json'], approved: false, off: false } }) }),
     req('x', { pinned, job: job({ step: 'code', state: 'failed', error: '<b>boom</b>' }) }),
+    req('n', { pinned, job: job({ step: 'plan', state: 'failed', error: { code: 'sandboxNeeded' } }) }),
+    req('c', { check: { status: 'failed', error: { code: 'sandboxNeeded' }, questions: [], passed: [] } }),
     req('d', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'b'.repeat(40) }, report: { title: 'Exported', body: 'All good' } }) }),
     req('s', { pinned, job: job({ step: 'done', state: 'done', merged: { sha: 'e'.repeat(40) }, report: { title: 'Shown', body: 'ok' }, evidence: { sha: 'e'.repeat(40), items: [{ title: 'Export <works>', how: 'API log', result: 'GET /export 200', files: ['logs/a.txt'] }] } }) }),
   ];
@@ -109,6 +113,13 @@ test('a card that waits for the user: what to decide comes first, with the butto
   const x = open('x');
   assert.match(x, /&lt;b&gt;boom/);
   assert.match(x, /data-req-restart="x"/);
+  // A step that needs the OS sandbox says why, in words, with the way to Docker, in the job and in the check
+  for (const id of ['n', 'c']) {
+    const n = open(id);
+    assert.match(n, /needs the OS sandbox/);
+    assert.match(n, /data-docker/);
+    assert.doesNotMatch(n, /sandboxNeeded|\[object Object\]/);
+  }
   // A finished card opens on its report; the plan tab lists the tickets
   assert.match(open('d'), /<h4>Exported<\/h4>/);
   assert.doesNotMatch(open('d'), /What was shown/);

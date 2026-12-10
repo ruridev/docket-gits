@@ -283,6 +283,13 @@ ${requirementBlock(req)}`,
  *   openIssues(req, tickets) → { issues, error }   the tickets as issues (settings().issues only)
  *   closeIssues(req, issues, text) → { issues, error }   the report on each, then closed
  */
+// A failure as a requirement keeps it: an error the page translates ({ code, params }, such as sandboxNeeded) as it
+// is, anything else as text
+function failureOf(error, fallback = 'failed') {
+  if (error && typeof error === 'object' && typeof error.code === 'string') return { code: error.code, ...(error.params && { params: error.params }) };
+  return String(error || fallback).slice(0, 500);
+}
+
 // until: a step to stop before (state 'ready'), for runRequirement's merge mode together
 async function runFlow(req, deps, now = () => Date.now(), { until = null } = {}) {
   const job = req.job;
@@ -293,7 +300,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
     deps.save();
   };
   const hold = (reason, patch = {}) => (set({ state: 'held', hold: reason, endedAt: now(), ...patch }), job);
-  const fail = (error) => (set({ state: 'failed', error: String(error || 'failed').slice(0, 500), endedAt: now() }), job);
+  const fail = (error) => (set({ state: 'failed', error: failureOf(error), endedAt: now() }), job);
   if (!req.pinned?.text) return fail('the requirement is not pinned');
   // The steps it was started with, checked again before each run: a list that breaks the chain never runs
   const kept = flowsteps.cleanSteps(stepsOfJob(job));
@@ -523,4 +530,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { STEPS, HOLDS, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld };
+module.exports = { STEPS, HOLDS, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
