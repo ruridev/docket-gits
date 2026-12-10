@@ -104,7 +104,7 @@ test('GET /api/board: says whether runs are sandboxed here; a run mode sent with
     const headers = { 'X-Docket': (await signup.json()).token, Cookie: signup.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
     const board = () => fetch(`http://localhost:${port}/api/board`, { headers }).then((r) => r.json());
     let b = await board();
-    assert.deepEqual(b.run, { sandbox: require('./jail').available() });
+    assert.equal(b.run.sandbox, require('./jail').available());
     assert.equal((await fetch(`http://localhost:${port}/api/config`, { method: 'PUT', headers, body: JSON.stringify({ runMode: 'easy', model: 'opus' }) })).status, 200);
     b = await board();
     assert.equal('runMode' in b.config, false);

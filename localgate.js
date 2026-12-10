@@ -47,13 +47,14 @@ const minFreeOf = (n) => Math.max(0, Number(n) || 0);
  */
 /**
  * kind: what a run waits for when no memory is short ({ kind, limit }). startGB: the memory a run takes in its first
- * settleMs (0: none). A run that just started hasn't taken it yet, so free memory read then still looks like before;
+ * settleMs, a number or a function read at each look (0: none; runmemory.js measures it). A run that just started hasn't taken it yet, so free memory read then still looks like before;
  * each run started that recently counts as that much more needed, so a burst of starts can't all pass one reading.
  */
 function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => {}, recheckMs = RECHECK_MS, later = setTimeout, cancelLater = clearTimeout, kind = 'local', startGB = 0, settleMs = 60 * 1000, now = Date.now }) {
   const waiting = [];
   // When each run of the last settleMs started (only kept when startGB is set)
   let started = [];
+  const perStart = () => Math.max(0, Number(typeof startGB === 'function' ? startGB() : startGB) || 0);
   let active = 0;
   let busy = false;
   let again = false;
@@ -67,7 +68,7 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
     if (!startGB) return 0;
     const t = now();
     started = started.filter((s) => t - s < settleMs);
-    return Math.round(started.length * startGB * 10) / 10;
+    return Math.round(started.length * perStart() * 10) / 10;
   };
 
   function release() {

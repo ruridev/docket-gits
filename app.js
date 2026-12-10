@@ -1590,6 +1590,7 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.concurrent')}${allWs}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
           <div class="form-row"><label>${tr('s.minFree')}${allWs}</label><input data-cfg="minFreeGB" type="number" min="0" step="0.5" value="${esc(cfg.minFreeGB ?? 2)}"></div>
           <p class="muted">${tr('s.minFree.help')}</p>
+          ${board.run?.memoryGB ? `<p class="muted">${esc(board.run.measured ? tr('s.minFree.now', { gb: board.run.memoryGB, n: board.run.measured }) : tr('s.minFree.default', { gb: board.run.memoryGB }))}</p>` : ''}
           <div class="form-row"><label>${tr('s.localMax')}${allWs}</label><input data-cfg="localMax" type="number" min="1" max="32" value="${esc(cfg.localMax ?? 1)}"></div>
           <div class="form-row"><label>${tr('s.localMinFree')}${allWs}</label><input data-cfg="localMinFreeGB" type="number" min="0" step="0.5" value="${esc(cfg.localMinFreeGB ?? 2)}"></div>
           <p class="muted">${tr('s.local.help')}</p>

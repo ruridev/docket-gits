@@ -173,3 +173,18 @@ test('take: a run already running gets its place at once, past the limit, and th
   (await next)();
   assert.equal(gate.active, 0);
 });
+
+test('run gate: the memory counted for a run that just started is read at each look', async () => {
+  let per = 3;
+  const got = [];
+  const gate = createGate({ kind: 'run', limit: () => Infinity, minFreeGB: () => 1, startGB: () => per, now: () => 0, freeGB: async () => 5, later: () => 0, cancelLater: () => {} });
+  for (let i = 0; i < 3; i++) gate.acquire().then((r) => got.push(r));
+  await tick();
+  // 5 free: the first needs 1, the second 4, the third 7
+  assert.equal(got.length, 2);
+  per = 0.5;
+  gate.poke();
+  await tick();
+  assert.equal(got.length, 3);
+  gate.close();
+});

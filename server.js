@@ -38,6 +38,7 @@ const hermes = require('./hermes');
 const opencode = require('./opencode');
 const opencodeUser = require('./opencode-user');
 const localgate = require('./localgate');
+const { createRunMemory } = require('./runmemory');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
 const { createLiveRuns, killTree } = require('./liveruns');
@@ -1611,13 +1612,14 @@ const localGate = localgate.createGate({
 });
 // Every other run (Claude, OpenCode on a cloud provider) waits for the free memory the PC-wide setting
 // minFreeGB asks for. Its places are the run queue's (maxConcurrent), so this gate has no limit of its own. A run takes
-// its memory over its first minute, so each started in the last minute counts as RUN_START_GB more needed
-const RUN_START_GB = 1;
+// its memory over its first minute, so each started in the last minute counts as the memory recent runs took
+// (runmemory.js measures each of these runs' process tree)
+const runMemory = createRunMemory({ file: path.join(DATA_DIR, 'run-memory.json') });
 const runGate = localgate.createGate({
   kind: 'run',
   limit: () => Infinity,
   minFreeGB: () => app.minFreeGB ?? DEFAULT_CONFIG.minFreeGB,
-  startGB: RUN_START_GB,
+  startGB: () => runMemory.estimateGB(),
   recheckMs: 10 * 1000,
   onChange: () => pump(),
   later: (fn, ms) => setTimeout(fn, ms).unref(),
@@ -1765,11 +1767,14 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
     ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
     onSpawn: (pid, more = {}) => {
+      // A run on a cloud provider waits at the memory gate, so what it takes is measured for the gate
+      if (!usesLocalModel(agent, ai?.model)) runMemory.watch((measured = pid));
       if (!key) return liveRuns.add((spawned = pid), logName, takeUpOf({ ...more, agent, logBase: base, ws, take, mode, channel, actRead }));
       updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, [agent]: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) });
     },
   };
   let spawned = 0;
+  let measured = 0;
   // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from the user's OpenCode skill
   // folders and Claude Code's. OpenCode runs the user's own setup (opencode-user.js): the override of older settings,
   // if kept, and a step's own model are all docket-gits gives it of the model
@@ -1780,6 +1785,7 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
       skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
   return started.then(async (res) => {
     if (spawned) liveRuns.remove(spawned);
+    if (measured) runMemory.done(measured);
     // Servers it left in its worktree are stopped, as after a Claude run (where the OS shows a process's folder)
     await reapWorktree(ws.gitDir && ws.cwd);
     return localAnswer(base, res);
@@ -1813,7 +1819,9 @@ const survivorKey = (wsId, flowId, part) => `${wsId}:${flowId}:${part}`;
 // Takes up s, a run an earlier server started for a flow step: its place on this PC (it runs already), its docket-act
 // socket opened again where the run reaches it, then its answer once it ends, as startAgentNow gives one
 async function attachRun(s, opts) {
+  const local = ['hermes', 'opencode'].includes(s.agent) && usesLocalModel(s.agent);
   const release = (['hermes', 'opencode'].includes(s.agent) ? localGate : runGate).take();
+  if (!local) runMemory.watch(s.pid);
   let channel = null;
   try {
     if (s.act) channel = await openAct({ ...opts, ws: s.ws, again: s.act }).catch((e) => (console.error(`take up ${s.log}: docket-act: ${e.message}`), null));
@@ -1836,6 +1844,7 @@ async function attachRun(s, opts) {
   } finally {
     await channel?.close();
     release();
+    runMemory.done(s.pid);
     liveRuns.remove(s.pid);
   }
 }
@@ -1873,6 +1882,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       child = spawn('claude', args, { cwd: ws.cwd, env: { ...env, ...(channel && { ...channel.env, PATH: actPath(channel, env.PATH) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
       fs.closeSync(out);
       fs.closeSync(err);
+      if (child.pid) runMemory.watch(child.pid);
       // The time limit of the settings (runMaxMinutes, 0: none): past it the run is stopped like a cancel
       const minutes = Math.floor(Number(config.runMaxMinutes));
       // Its output goes to files, so a later server can take it up; not one that uses this server's browser gateway
@@ -1887,6 +1897,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       }, minutes * 60 * 1000);
       child.on('close', async (code) => {
         if (!key) liveRuns.remove(child.pid);
+        runMemory.done(child.pid);
         clearInterval(reaper);
         clearTimeout(limit);
         // Finish before resolving: the next run in this worktree must not start while leftovers are being stopped
@@ -2940,7 +2951,7 @@ function boardPayload() {
     workspace: { id: W().id, name: W().name },
     workspaces: workspaces.list(DATA_DIR),
     // sandbox: whether runs are fenced here (runmode.js); without it the page says they run as the user
-    run: { sandbox: runmode.sandboxHere() },
+    run: { sandbox: runmode.sandboxHere(), memoryGB: runMemory.estimateGB(), measured: runMemory.measured() },
     config: W().config,
     // For "Reset all to defaults" in settings
     defaults: DEFAULT_CONFIG,
