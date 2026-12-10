@@ -41,6 +41,7 @@ const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv 
 const { KINDS: TURNS, localBase, jsonIn, openRecord, skillOf } = require('./hermes');
 const user = require('./opencode-user');
 const { startHostProxy } = require('./hostproxy');
+const { follow, takeUp, readText } = require('./runfollow');
 
 // What a kind of run may do: compose writes text only; read may run commands but not edit files (the sandbox keeps
 // the worktree read-only unless it runs tests); apply may change the worktree. The web stays off: the sandbox has no
@@ -111,6 +112,34 @@ function eventsResult(stdout) {
   const text = (texts(events.slice(lastTool + 1)).join('\n\n') || texts(events).join('\n\n')).trim();
   const err = events.findLast((ev) => ev.type === 'error')?.error;
   return { text, error: err ? String(err.data?.message || err.message || err.name || 'error') : null };
+}
+
+// Whether OpenCode finished its answer: its last step ended on its own (stop), not cut off in a tool call
+function finished(stdout) {
+  const ends = String(stdout || '').split('\n').filter((l) => l.includes('"step_finish"'));
+  try {
+    return JSON.parse(ends.at(-1) || 'null')?.part?.reason === 'stop';
+  } catch {
+    return false;
+  }
+}
+
+// A run's result from its output. code: its exit code; null for a run taken up after a restart, whose code no one saw:
+// it counts as ended well only when it finished its answer
+function outcome(stdout, stderr, code, schema) {
+  const { text, error } = eventsResult(stdout);
+  const ended = code === null ? (finished(stdout) ? 0 : null) : code;
+  if (ended === null && !error) return { ok: false, result: text, error: 'The run ended before it finished its answer.' };
+  // OpenCode can end with 0 after an error event (a provider that can't be reached)
+  if (ended !== 0 || (error && !text)) return { ok: false, result: text, error: (error || stderr || text || `exit ${ended}`).trim().split('\n').slice(-5).join('\n') };
+  return { ok: true, result: text, structured: schema ? jsonIn(text, Object.keys(schema.properties || {})) : null, error: null };
+}
+
+// Takes up a run an earlier server started (runfollow.js takeUp), answering as runOpenCode would. run: what its
+// onSpawn told, with its pid and logBase. kill(pid): how to stop it at its deadline
+async function attachOpenCode(run, { schema = null, kill, wait } = {}) {
+  const res = await takeUp(run, { kill, wait, outcome: (stdout, stderr) => outcome(stdout, stderr, null, schema) });
+  return res.late ? { ok: false, error: 'OpenCode gave no answer in time (taken up after docket-gits restarted)' } : res;
 }
 
 // The skill a prompt starts with (/name ...), when one of the folders has it, or null
@@ -325,6 +354,8 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
     let timer = null;
     const outFile = logBase && fs.openSync(`${logBase}.out`, 'w', 0o600);
     const errFile = logBase && fs.openSync(`${logBase}.err`, 'w', 0o600);
+    const toFiles = Boolean(outFile && errFile);
+    let tail = null;
     const note = (line) => {
       try {
         if (errFile) fs.writeSync(errFile, `docket-gits: ${line}\n`);
@@ -348,6 +379,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
       if (done) return;
       done = true;
       clearTimeout(timer);
+      tail?.stop();
       await proxy?.close().catch(() => {});
       for (const f of [outFile, errFile]) if (f) fs.closeSync(f);
       try { record?.close(); } catch { /* already gone */ }
@@ -370,7 +402,8 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
       });
       let child;
       try {
-        child = spawn(cmd, cmdArgs, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true });
+        // With log files the run writes its output there itself, so it goes on if the server stops (runfollow.js)
+        child = spawn(cmd, cmdArgs, { cwd, env, stdio: ['ignore', toFiles ? outFile : 'pipe', toFiles ? errFile : 'pipe'], detached: true, windowsHide: true });
       } catch (e) {
         return finish({ ok: false, error: `OpenCode could not start: ${e.message}` });
       }
@@ -378,15 +411,17 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
         try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         finish({ ok: false, error: `OpenCode gave no answer in ${Math.round(timeoutMs / 60000)} minutes` });
       }, timeoutMs);
-      if (child.pid) onSpawn(child.pid);
-      child.stdout.on('data', (c) => { out.push(c); if (outFile) fs.writeSync(outFile, c); toRecord(c); });
-      child.stderr.on('data', (c) => { err.push(c); if (errFile) fs.writeSync(errFile, c); });
+      // What a later server needs to take the run up: none through a proxy of this one (it would be gone)
+      if (child.pid) onSpawn(child.pid, { resumable: toFiles && !proxy, runDir: run, record: record?.file || null, deadline: Date.now() + timeoutMs });
+      if (toFiles) tail = follow(`${logBase}.out`, (c) => { out.push(c); toRecord(c); });
+      else {
+        child.stdout.on('data', (c) => { out.push(c); toRecord(c); });
+        child.stderr.on('data', (c) => err.push(c));
+      }
       child.on('error', (e) => finish({ ok: false, error: e.code === 'ENOENT' ? `OpenCode was not found (${bin})` : e.message }));
       child.on('close', (code) => {
-        const { text, error } = eventsResult(Buffer.concat(out).toString('utf8'));
-        // OpenCode can end with 0 after an error event (a provider that can't be reached)
-        if (code !== 0 || (error && !text)) return finish({ ok: false, result: text, error: (error || Buffer.concat(err).toString('utf8') || text || `exit ${code}`).trim().split('\n').slice(-5).join('\n') });
-        finish({ ok: true, result: text, structured: schema ? jsonIn(text, Object.keys(schema.properties || {})) : null, error: null });
+        tail?.stop();
+        finish(outcome(Buffer.concat(out).toString('utf8'), toFiles ? readText(`${logBase}.err`) : Buffer.concat(err).toString('utf8'), code, schema));
       });
     };
     launch().catch((e) => finish({ ok: false, error: `OpenCode could not start: ${e.message}` }));
@@ -394,4 +429,4 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   }
 }
 
-module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, userPlugins, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode };
+module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, userPlugins, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };

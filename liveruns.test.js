@@ -31,17 +31,34 @@ test('liveRuns: reap stops the runs left behind, but not a process that took a l
   runs.add(21, 'left');
   runs.add(22, 'pid reused');
   runs.add(23, 'gone');
-  assert.deepEqual(runs.reap().map((r) => r.pid), [21]);
+  assert.deepEqual(runs.reap().stopped.map((r) => r.pid), [21]);
   assert.deepEqual(killed, [21]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), []);
+});
+
+test('liveRuns: reap keeps the runs that can be taken up, listed with what taking them up needs, and stops the rest', (t) => {
+  const file = tmpFile(t);
+  const killed = [];
+  const runs = createLiveRuns(file, { now: () => 5000, start: () => 5000, kill: (pid) => killed.push(pid) });
+  runs.add(31, 'req-a-code', { resumable: true, take: { flow: 'a' } });
+  runs.add(32, 'req-b-plan', { resumable: false });
+  const { kept, stopped } = runs.reap((r) => r.resumable === true);
+  assert.deepEqual(kept.map((r) => [r.pid, r.take.flow]), [[31, 'a']]);
+  assert.deepEqual(stopped.map((r) => r.pid), [32]);
+  assert.deepEqual(killed, [32]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).map((r) => r.pid), [31]);
+  // Not taken up after all: stopped and gone from the list
+  runs.stop(31);
+  assert.deepEqual(killed, [32, 31]);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), []);
 });
 
 test('liveRuns: no file or a broken one is an empty list', (t) => {
   const file = tmpFile(t);
   const runs = createLiveRuns(file, { start: () => { throw new Error('not called'); } });
-  assert.deepEqual(runs.reap(), []);
+  assert.deepEqual(runs.reap(), { kept: [], stopped: [] });
   fs.writeFileSync(file, '{broken');
-  assert.deepEqual(runs.reap(), []);
+  assert.deepEqual(runs.reap(), { kept: [], stopped: [] });
 });
 
 test('killTree: stops a detached process together with the processes it started', { timeout: 60000 }, async (t) => {

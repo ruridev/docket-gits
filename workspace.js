@@ -332,7 +332,16 @@ function adminDirOf(gitDir, worktree) {
 // browser: a Chromium for Playwright runs outside the sandbox (browser.js), its address in PW_TEST_CONNECT_WS_ENDPOINT
 // checks: false for a review, which only reads the code (the author has run the tests), so the note leaves out
 // how to install, test, start servers and use browsers
-function workspaceNote(ws, pr, { browser = false, checks = true } = {}) {
+// How a run starts and stops the servers it needs. fence: it runs in the OS sandbox; without one (runmode.js) it runs on
+// this PC as the user, beside docket-gits and the user's other programs, which it must leave alone
+function serversNote(fence, platform) {
+  const own = 'Stop only the processes you started, by the PID you noted when you started them. Never pick processes to stop by name, start time, port or command line: docket-gits itself and the user\'s other programs run on this PC too, and stopping one of them stops their work.';
+  if (fence) return `- Start servers (dev servers, test databases) in the background with plain "command &" (nohup fails here), note their PID ($!), and stop them with kill <PID> before your final answer: ps, pkill and lsof can't see processes in this sandbox, and if kill is refused, servers left in this worktree are stopped for you when the run ends. ${own}`;
+  if (platform === 'win32') return `- Commands run in PowerShell, where "command &" doesn't start a background process. Start a server (dev server, test database) with $p = Start-Process -PassThru -NoNewWindow ... (redirect its output to files outside the worktree, or remove them after), note $p.Id, and stop it with Stop-Process -Id <that Id> before your final answer. ${own}`;
+  return `- Start servers (dev servers, test databases) in the background with "command &", note their PID ($!), and stop them with kill <PID> before your final answer. ${own}`;
+}
+
+function workspaceNote(ws, pr, { browser = false, checks = true, fence = true, platform = process.platform } = {}) {
   const head = `## The folder of this run
 - The current directory is a git worktree of the pull request at its head, on branch ${ws.branch}${ws.base ? `; the base branch is at origin/${ws.base}` : ''}.
 - Files that are not in git (local settings such as .env files, installed dependencies, build output) are not here. ${ws.sourceClone ? `The user's own clone of this repository is at ${ws.sourceClone} (read-only)${checks ? ': copy from it what you need to build or test, only files that are not in git (the tracked ones are already here, at this pull request\'s version).' : '.'}` : 'There is no local clone of this repository to copy them from.'}`;
@@ -343,8 +352,8 @@ function workspaceNote(ws, pr, { browser = false, checks = true } = {}) {
 - If a check fails because of this folder or sandbox rather than the pull request (a file that is not in git, a denied command, a service that is not running, an app that won't start here), spend no more than a few minutes on it: don't debug the environment, and don't edit tracked files to work around it. Put a time limit on commands that may hang (tests, servers), and say in the summary which checks the user should run themselves.
 - Before running tests, find out how this project runs them and what they connect to (README, bin/ and scripts, config files, and the local settings in the user's clone). Services such as databases may already be running on local ports. Check, don't guess; if something still can't run, say exactly what you tried and what failed.
 - Use the project's usual test setup (for example its usual test database) rather than creating new ones. If you do create anything outside this worktree (a database, files elsewhere), remove it before you finish; if you can't, list what is left in the summary.
-- Commands run in a sandbox: the network reaches only package registries and local ports (for example a database the tests use), and only this worktree is writable.
-- Start servers (dev servers, test databases) in the background with plain "command &" (nohup fails here), note their PID ($!), and stop them with kill <PID> before your final answer: ps, pkill and lsof can't see processes in this sandbox, and if kill is refused, servers left in this worktree are stopped for you when the run ends.
+${fence ? '- Commands run in a sandbox: the network reaches only package registries and local ports (for example a database the tests use), and only this worktree is writable.' : '- Commands run on this PC as the user, without a sandbox: write only in this worktree all the same.'}
+${serversNote(fence, platform)}
 - A dev server already answering on the project's usual port is the user's, running their clone, not this pull request: don't test against it (turn off any reuse of an existing server). Start this worktree's own on a free port and point the tests at that port.
 - Reach local servers by 127.0.0.1, not by a hostname: names don't resolve in the sandbox, and names that point to 127.0.0.1 (such as a dev server's local.* host) are refused. Start servers on 127.0.0.1 (curl --resolve maps a name if a Host header matters).
 ${browser

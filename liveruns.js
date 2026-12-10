@@ -1,9 +1,10 @@
 'use strict';
 
 // The AI runs nothing else keeps track of: those started for no card (requirement flow steps, requirement checks and
-// readings). A run starts detached and outlives a server that stops, and the next server starts that work again from
-// the step it was at, so a run the earlier server left would go on beside the new one in the same worktree.
-// The file lists each such run while it runs; the next server stops what is left in it (reap) before going on.
+// readings). A run starts detached and outlives a server that stops. The file lists each such run while it runs, with
+// what a later server needs to take it up (server.js attachRun). The next server keeps the runs it can take up (a
+// flow step still at that step) and stops the rest (reap): it starts their work again, and a run left going would go
+// on beside the new one in the same worktree.
 // A PID can be reused once its process has ended: a listed one is stopped only if its process started when the run did
 
 const fs = require('node:fs');
@@ -60,25 +61,33 @@ function createLiveRuns(file, { now = Date.now, start = startOf, kill = killTree
     fs.renameSync(tmp, file);
   };
   return {
-    // A run that started; log: its log's name, to tell runs apart when reading the file
-    add(pid, log = '') {
+    // A run that started; log: its log's name, to tell runs apart when reading the file. more: what taking it up needs
+    add(pid, log = '', more = {}) {
       if (!Number.isInteger(pid) || pid <= 0) return;
-      write([...read().filter((r) => r.pid !== pid), { pid, at: now(), log: String(log) }]);
+      write([...read().filter((r) => r.pid !== pid), { ...more, pid, at: now(), log: String(log) }]);
     },
     // A run that ended
     remove(pid) {
       const list = read();
       if (list.some((r) => r.pid === pid)) write(list.filter((r) => r.pid !== pid));
     },
-    // At start, before any run: stops the runs an earlier server left. Returns those stopped
-    reap() {
+    // At start, before any run: the runs an earlier server left that are still going, those keep(run) keeps listed and
+    // the rest stopped. Returns { kept, stopped }
+    reap(keep = () => false) {
       const left = read().filter((r) => {
         const started = start(r.pid);
         return started !== null && Math.abs(started - r.at) <= SAME_START_MS;
       });
-      for (const r of left) kill(r.pid);
-      write([]);
-      return left;
+      const kept = left.filter((r) => keep(r));
+      const stopped = left.filter((r) => !kept.includes(r));
+      for (const r of stopped) kill(r.pid);
+      write(kept);
+      return { kept, stopped };
+    },
+    // A run kept at start that is not taken up after all: stopped, and no longer listed
+    stop(pid) {
+      kill(pid);
+      this.remove(pid);
     },
   };
 }

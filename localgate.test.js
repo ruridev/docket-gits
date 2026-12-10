@@ -159,3 +159,17 @@ test('run gate: each run started in the last minute counts as more memory needed
   assert.equal(gate.full(), false);
   gate.close();
 });
+
+test('take: a run already running gets its place at once, past the limit, and the next waits for it', async () => {
+  const gate = createGate({ limit: () => 1, minFreeGB: () => 0 });
+  const release = gate.take();
+  assert.equal(gate.active, 1);
+  let started = false;
+  const next = gate.acquire().then((r) => (started = true, r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(started, false);
+  release();
+  release();
+  (await next)();
+  assert.equal(gate.active, 0);
+});

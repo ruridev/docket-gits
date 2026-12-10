@@ -40,7 +40,8 @@ const opencodeUser = require('./opencode-user');
 const localgate = require('./localgate');
 const { lanesOf, cleanLanes } = require('./lanes');
 const { parseLines, logLines, readTail, logStats, pruneLogs } = require('./logs');
-const { createLiveRuns } = require('./liveruns');
+const { createLiveRuns, killTree } = require('./liveruns');
+const { waitGone } = require('./runfollow');
 const { againstBase } = require('./testfail');
 const { isAgentRun, reapLeftovers, reapWorktree, killRun, waitForExit } = require('./procs');
 
@@ -1187,7 +1188,8 @@ async function actTarget(pr, ws, flowId = null) {
 
 // Opens the docket-act socket of a run on a pull request's worktree; null for runs with no worktree (a post's text).
 // readOnly: check steps, which only read
-async function openAct({ pr, ws, key, logName: log, actRead = false, flow: flowId = null }) {
+// again: the socket of a run an earlier server started ({ id, secret, target, readOnly }), opened again for it (attachRun)
+async function openAct({ pr, ws, key, logName: log, actRead = false, flow: flowId = null, again = null }) {
   // A pull request; with git only, the flow's own branch once it is pushed
   if (!ws?.gitDir || !(pr?.number || (gitOnlyNow() && flowId && pr?.head))) return null;
   const w = W();
@@ -1195,7 +1197,8 @@ async function openAct({ pr, ws, key, logName: log, actRead = false, flow: flowI
   // uses that workspace's login, settings and lists only
   const inW = (fn) => (...a) => inWorkspace(w, () => fn(...a));
   const hosting = Object.fromEntries(Object.entries(hostingNow()).map(([k, v]) => [k, typeof v === 'function' ? inW(v) : v]));
-  const channel = await act.openRun({ target: await actTarget(pr, ws, flowId), readOnly: actRead, key, log,
+  const channel = await act.openRun({ target: again?.target || await actTarget(pr, ws, flowId), readOnly: again ? again.readOnly === true : actRead, key, log,
+    again: again && { id: again.id, secret: again.secret },
     hosting, git: inW(git), settings: inW(actSettings), mergeOpen: inW(mergeOpen),
     queue: inW((item) => { w.pending.push(item); savePending(); }), record: inW(recordAct) });
   act.writeShim(actBinOf());
@@ -1748,10 +1751,11 @@ function postedByRun(wrote) {
 }
 
 // The same run with the workspace's local-model AI: Hermes Agent (hermes.js) or OpenCode (opencode.js). Its output goes
-// to the same log files. It isn't carried over a restart: the card goes back like an interrupted run (startWorkspace)
-function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null, fence = true, ai = null }) {
+// to the same log files. A flow step's run (take) is taken up after a restart (attachRun); a card's goes back like an
+// interrupted run (startWorkspace)
+function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, checks = true, act: channel = null, fence = true, ai = null, take = null, actRead = false }) {
   const mode = forced || (readOnly ? 'read' : 'apply');
-  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
+  const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: false, checks, fence })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
   fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
   const base = path.join(logDir(), logName);
   const common = {
@@ -1760,8 +1764,8 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
     dataDir: DATA_DIR, logBase: base,
     ...(Math.floor(Number(config.runMaxMinutes)) > 0 && { timeoutMs: Math.floor(Number(config.runMaxMinutes)) * 60 * 1000 }),
     meta: { log: logName, ...(pr && { repo: pr.repo, number: pr.number }) },
-    onSpawn: (pid) => {
-      if (!key) return liveRuns.add((spawned = pid), logName);
+    onSpawn: (pid, more = {}) => {
+      if (!key) return liveRuns.add((spawned = pid), logName, takeUpOf({ ...more, agent, logBase: base, ws, take, mode, channel, actRead }));
       updateEntry(key, { run: { pid, logName, cwd: ws.cwd, workdir: ws.workdir, clone: ws.clone, headSha: ws.headSha, [agent]: true }, ...(!logName.endsWith('-retag') && { lastLog: logName }) });
     },
   };
@@ -1774,18 +1778,81 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
       skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] })
     : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: ai?.model || config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns },
       skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
-  return started.then((res) => {
+  return started.then(async (res) => {
     if (spawned) liveRuns.remove(spawned);
-    try {
-      const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
-      fs.writeFileSync(`${base}.log`, `exit=${res.ok ? 0 : 1}\n--- stdout\n${read(`${base}.out`)}\n--- stderr\n${read(`${base}.err`)}`, { mode: 0o600 });
-      for (const f of [`${base}.out`, `${base}.err`]) fs.rmSync(f, { force: true });
-    } catch { /* the log is for reading; the result is what counts */ }
-    return { ...res, result: res.result || '', sessionId: null, usage: null, error: res.ok ? null : res.error };
+    // Servers it left in its worktree are stopped, as after a Claude run (where the OS shows a process's folder)
+    await reapWorktree(ws.gitDir && ws.cwd);
+    return localAnswer(base, res);
   });
 }
 
-function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null, plugin = null, fence = true, ai = null }) {
+// A local-model run's answer once it ended, its .out and .err put together in its .log
+function localAnswer(base, res) {
+  try {
+    const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+    fs.writeFileSync(`${base}.log`, `exit=${res.ok ? 0 : 1}\n--- stdout\n${read(`${base}.out`)}\n--- stderr\n${read(`${base}.err`)}`, { mode: 0o600 });
+    for (const f of [`${base}.out`, `${base}.err`]) fs.rmSync(f, { force: true });
+  } catch { /* the log is for reading; the result is what counts */ }
+  return { ...res, result: res.result || '', sessionId: null, usage: null, error: res.ok ? null : res.error };
+}
+
+// What a later server needs to take up a flow step's run (take: { ws, flow, part, role }; attachRun): its process,
+// where it writes, the worktree it works in, and its docket-act socket. A run of no flow step is only listed, to be
+// stopped. more: what the runner told (resumable: false for one that needs this server, such as its proxy)
+function takeUpOf({ resumable = true, agent, logBase, ws, take, mode, channel, actRead, ...more }) {
+  if (!take) return {};
+  return { ...more, resumable: resumable !== false, agent, logBase, mode, take, ws: JSON.parse(JSON.stringify(ws || {})),
+    ...(channel?.again && { act: { ...channel.again, target: channel.target, readOnly: actRead === true } }) };
+}
+
+// The runs of flow steps an earlier server left going, kept to be taken up (main: liveRuns.reap), by
+// survivorKey(workspace, requirement, part). The flow's step takes its run up instead of starting it again
+const survivors = new Map();
+const survivorKey = (wsId, flowId, part) => `${wsId}:${flowId}:${part}`;
+
+// Takes up s, a run an earlier server started for a flow step: its place on this PC (it runs already), its docket-act
+// socket opened again where the run reaches it, then its answer once it ends, as startAgentNow gives one
+async function attachRun(s, opts) {
+  const release = (['hermes', 'opencode'].includes(s.agent) ? localGate : runGate).take();
+  let channel = null;
+  try {
+    if (s.act) channel = await openAct({ ...opts, ws: s.ws, again: s.act }).catch((e) => (console.error(`take up ${s.log}: docket-act: ${e.message}`), null));
+    const run = { pid: s.pid, logBase: s.logBase, record: s.record || null, runDir: s.runDir || null, deadline: s.deadline || 0 };
+    const schema = s.mode === 'compose' ? POST_SCHEMA : s.mode === 'apply' ? APPLY_SCHEMA : null;
+    let res;
+    if (s.agent === 'opencode' || s.agent === 'hermes') {
+      const answer = await (s.agent === 'opencode' ? opencode.attachOpenCode : hermes.attachHermes)(run, { schema, kill: killTree });
+      await reapWorktree(s.ws?.gitDir && s.ws.cwd);
+      res = localAnswer(s.logBase, answer);
+    } else {
+      const how = await waitGone(s.pid, { deadline: run.deadline });
+      if (how === 'late') killTree(s.pid);
+      await reapWorktree(s.ws?.gitDir && s.ws.cwd);
+      // Its exit code is not known here: an answer counts by its result event (readRun)
+      res = readRun(path.dirname(s.logBase), path.basename(s.logBase), how === 'late' ? 1 : 0);
+      if (how === 'late') res = { ...res, ok: false, error: 'The run was stopped after the time limit in the settings.' };
+    }
+    return channel ? { ...res, wrote: [...channel.wrote], queued: channel.queued.map((i) => ({ id: i.id, action: i.action })) } : res;
+  } finally {
+    await channel?.close();
+    release();
+    liveRuns.remove(s.pid);
+  }
+}
+
+// A kept run whose flow is no longer at its step (started over, removed, or past it) is stopped
+function stopStaleSurvivors() {
+  for (const [k, s] of survivors) {
+    const w = openWs.get(s.take.ws);
+    const r = w?.requirements.find((x) => x.id === s.take.flow);
+    const p = r?.job && flow.partsOf(r).find((x) => x.index === s.take.part);
+    if (p?.job && ['queued', 'running'].includes(p.job.state) && p.job.step === s.take.role) continue;
+    survivors.delete(k);
+    liveRuns.stop(s.pid);
+  }
+}
+
+function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser, checks = true, act: channel = null, plugin = null, fence = true, ai = null, take = null, actRead = false }) {
   return new Promise((resolve) => {
     // Throwing (e.g. log file can't be opened) would leave the caller's card stuck running, so return a failure
     // If it throws after starting (e.g. saving state fails), claude is running, so return the result on close
@@ -1795,7 +1862,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       // Only fix runs may edit skills, and only when turned on: review and post runs read other people's PRs
       const mode = forced || (readOnly ? 'read' : 'apply');
       // Runs in a worktree are told what it lacks and where the user's clone is (a post's text needs no folder)
-      const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
+      const instruction = withOutputLang(ws.gitDir ? `${prompt}\n\n${workspaceNote(ws, pr, { browser: Boolean(browser), checks, fence })}${channel ? `\n\n${actNote(channel.target)}` : ''}` : prompt, lang);
       const args = ['-p', instruction, '--output-format', 'stream-json', '--verbose', ...model.args, ...(mode === 'apply' && config.skillEdits ? permissionArgs(ws.cwd) : []), ...claudeArgs(mode, ws, config, pr?.repo, channel, plugin, fence)];
       if (resume) args.push('--resume', resume);
       fs.mkdirSync(logDir(), { recursive: true, mode: 0o700 });
@@ -1806,12 +1873,13 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
       child = spawn('claude', args, { cwd: ws.cwd, env: { ...env, ...(channel && { ...channel.env, PATH: actPath(channel, env.PATH) }), CLAUDE_CODE_TMPDIR: runTmpOf(ws), ...(browser && { PW_TEST_CONNECT_WS_ENDPOINT: browser }), ...model.env }, detached: true, stdio: ['ignore', out, err] });
       fs.closeSync(out);
       fs.closeSync(err);
-      if (!key && child.pid) liveRuns.add(child.pid, logName);
+      // The time limit of the settings (runMaxMinutes, 0: none): past it the run is stopped like a cancel
+      const minutes = Math.floor(Number(config.runMaxMinutes));
+      // Its output goes to files, so a later server can take it up; not one that uses this server's browser gateway
+      if (!key && child.pid) liveRuns.add(child.pid, logName, takeUpOf({ resumable: !browser, agent: 'claude', logBase: base, ws, take, mode, channel, actRead, ...(minutes > 0 && { deadline: Date.now() + minutes * 60 * 1000 }) }));
       child.on('error', (e) => resolve({ ok: false, error: e.message }));
       const seen = {};
       const reaper = setInterval(() => reapLeftovers(child.pid, `${base}.out`, seen), 10 * 1000);
-      // The time limit of the settings (runMaxMinutes, 0: none): past it the run is stopped like a cancel
-      const minutes = Math.floor(Number(config.runMaxMinutes));
       let overtime = false;
       const limit = minutes > 0 && setTimeout(() => {
         overtime = true;
@@ -2420,13 +2488,17 @@ function flowDeps(whole, index = 0) {
   const req = flow.partView(whole, index);
   const workdir = repoCwd(req.repo);
   const unsafe = cwdError(workdir);
+  // A run of this part an earlier server left going (attachRun): its step works in the worktree as the run left it
+  const survivor = () => survivors.get(survivorKey(W().id, req.id, index));
   const ownWorktree = async (r, branch, pr, { keep = false } = {}) => {
+    if (survivor()?.ws?.cwd) return survivor().ws;
     if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
     const ws = { ...(await prepareFlowBranch(r, branch, pr, { workdir, keep })), workdir };
     if (!keep) await setupIn(ws, r.repo);
     return ws;
   };
   const prWorktree = async (pr) => {
+    if (survivor()?.ws?.cwd) return survivor().ws;
     if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
     // Git only: no pull request; the flow's own branch at its head on the remote
     if (gitOnlyNow()) return ownWorktree(req, req.job.branch, pr);
@@ -2456,15 +2528,27 @@ function flowDeps(whole, index = 0) {
     // verify: it reads, runs no tests, and its docket-act only reads (a review by a run that can't change the change)
     // step: a step the user added (flowsteps.js), run with its own skill as the step of its slot (role)
     run: async (role, prompt, { ws, pr, mode, tag, step, onLog }) => {
-      const name = logName(`req-${req.id}${index ? `-${index}` : ''}`, step?.id || role);
+      // The run of this step an earlier server left going is taken up, not started again; one of another step is stopped
+      let left = survivor();
+      if (left) {
+        survivors.delete(survivorKey(W().id, req.id, index));
+        if (left.take.role !== (step?.id || role)) left = (liveRuns.stop(left.pid), null);
+      }
+      const name = left ? left.log : logName(`req-${req.id}${index ? `-${index}` : ''}`, step?.id || role);
       // Its skill is checked again just before it runs: it may have changed or gone since it was picked
       const blocked = step ? addedStepProblem(config, step) : layers.stepProblem(config, role, req.repo);
-      if (blocked) return { ok: false, error: layers.problemText(blocked) };
+      if (blocked) {
+        if (left) liveRuns.stop(left.pid);
+        return { ok: false, error: layers.problemText(blocked) };
+      }
       onLog?.(name);
       // A question-and-answer step reads no code and so has no worktree: it starts in an empty folder
       const at = mode === 'ask' ? emptyDir() : ws;
       // Before its pull request is open a step still runs for the repository (its registries, if turned on), with no docket-act
-      const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code' || mode === 'show', actRead: mode === 'show' || mode === 'verify', logName: name, flow: req.id, ai: flowsettings.methodFor(config, role, req.repo) });
+      const take = { ws: W().id, flow: req.id, part: index, role: step?.id || role };
+      // The first run is the one taken up, if any; a second (runForTag's retag) starts as usual
+      const run = left ? (p, o) => (left ? ((t) => (left = null, attachRun(t, o)))(left) : runAgent(p, o)) : runAgent;
+      const res = await runForTag(tag, prompt, { key: null, ws: at, pr: pr ? flowPr(req) : { repo: req.repo }, readOnly: mode !== 'code', mode: mode === 'code' || mode === 'ask' ? mode : undefined, checks: mode === 'code' || mode === 'show', actRead: mode === 'show' || mode === 'verify', logName: name, flow: req.id, take, ai: flowsettings.methodFor(config, role, req.repo) }, run);
       if (!res.ok) return { ok: false, error: res.error || 'the run failed', logName: name };
       const answer = extractTagJson(res.result, tag);
       // The step's output (layers.js SLOTS), with the function answers in it
@@ -3540,7 +3624,13 @@ function startWorkspace() {
   // Jobs of the requirements flow go on from the step they were at; an MCP reading step that was running is read again
   for (const r of w.requirements) {
     const parts = r.job ? flow.partsOf(r) : [];
-    for (const p of parts) if (p.job?.state === 'running') Object.assign(p.job, { state: 'queued', live: null });
+    for (const p of parts) {
+      if (p.job?.state !== 'running') continue;
+      // Its run still going (kept at start): taken up when the step runs again, its log still the one shown
+      const s = survivors.get(survivorKey(w.id, r.id, p.index));
+      if (s && s.take.role === p.job.step) s.matched = true;
+      Object.assign(p.job, { state: 'queued', ...(!s?.matched && { live: null }) });
+    }
     if (parts.some((p) => ['queued', 'ready'].includes(p.job?.state))) enqueueFlow(r.id);
     if (r.reading?.status === 'running') readByMcp(r.id);
     if (r.check?.status === 'running' && !r.pinned) checkRequirement(r.id);
@@ -3564,12 +3654,18 @@ function main() {
   // Settings, state and logs are private to this user
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   fs.chmodSync(DATA_DIR, 0o700);
-  // Before any run starts: the runs an earlier server left would go on beside the ones started again here
-  const left = liveRuns.reap();
-  if (left.length) console.log(`docket-gits: stopped ${left.length} run(s) an earlier server left running`);
+  // Before any run starts: the runs an earlier server left would go on beside the ones started again here. A flow
+  // step's run that can be taken up is kept (attachRun); the rest are stopped
+  const { kept, stopped } = liveRuns.reap((r) => r.resumable === true && Boolean(r.take?.flow && r.logBase));
+  if (stopped.length) console.log(`docket-gits: stopped ${stopped.length} run(s) an earlier server left running`);
+  for (const r of kept) survivors.set(survivorKey(r.take.ws, r.take.flow, r.take.part), r);
   const migrated = workspaces.migrate(DATA_DIR);
   app = readJson(workspaces.appFile(DATA_DIR), {});
   for (const item of workspaces.list(DATA_DIR)) openWorkspace(item);
+  // Kept runs no flow step waits for are stopped; those it does are taken up as their flows reach them
+  for (const [k, s] of survivors) if (!s.matched) (survivors.delete(k), liveRuns.stop(s.pid));
+  if (survivors.size) console.log(`docket-gits: taking up ${survivors.size} run(s) an earlier server left running`);
+  setInterval(stopStaleSurvivors, 60 * 1000).unref();
   if (migrated) pinGitHubUser(openWs.get(workspaces.DEFAULT_ID));
 
   http

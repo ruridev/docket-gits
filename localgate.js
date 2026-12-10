@@ -139,6 +139,19 @@ function createGate({ limit, minFreeGB, freeGB = freeMemoryGB, onChange = () => 
         grant();
       });
     },
+    /**
+     * A place for a run that is already running (one an earlier server started, taken up after a restart): taken at once,
+     * past the limit and the memory check, since the run uses the PC either way. Returns its release.
+     */
+    take() {
+      active++;
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        release();
+      };
+    },
     /** True when a new run would have to wait: every place taken, or runs already waiting (they go first). */
     full: () => active >= limitOf(limit()) || waiting.length > 0,
     /** Why a run waits now: { kind: 'local', limit } or { kind: 'memory', free, need }. */

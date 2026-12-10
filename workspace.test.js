@@ -574,3 +574,20 @@ test('git only: the flow merges exactly the checked head (a merge commit by defa
   assert.equal((await merge(atMerge(sha), sha)).ok, false);
   assert.equal(sh(origin, 'rev-parse', 'main'), moved);
 });
+
+test('workspaceNote: a run stops only the processes it started, by PID, and starts them the way its shell can', () => {
+  const ws = { branch: 'docket/pr-3', base: 'main', sourceClone: null };
+  const pr = { repo: 'alice/shop', number: 3 };
+  const fenced = workspaceNote(ws, pr);
+  assert.match(fenced, /Commands run in a sandbox/);
+  assert.match(fenced, /stop them with kill <PID>/);
+  assert.match(fenced, /Never pick processes to stop by name, start time, port or command line: docket-gits itself/);
+  // Without the sandbox on Windows: PowerShell, beside docket-gits and the user's programs
+  const bare = workspaceNote(ws, pr, { fence: false, platform: 'win32' });
+  assert.match(bare, /without a sandbox/);
+  assert.match(bare, /Start-Process -PassThru/);
+  assert.match(bare, /Stop-Process -Id/);
+  assert.match(bare, /Never pick processes to stop by name/);
+  assert.doesNotMatch(bare, /Commands run in a sandbox|nohup/);
+  assert.match(workspaceNote(ws, pr, { fence: false, platform: 'linux' }), /"command &", note their PID/);
+});

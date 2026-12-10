@@ -195,12 +195,16 @@ async function handle(run, req, deps) {
 
 /**
  * Opens the docket-act socket of one run. target: the pinned target. readOnly: the run may only read.
+ * again: { id, secret } of a run an earlier server opened the socket for, opened again at the same place with the same
+ * key so the run, still going, reaches it (the server keeps them while the run runs: liveruns.js).
  * Resolves to { socket, env (for the run: where to connect and its key), target, queued (items it queued),
- * wrote (the comments, line comments and replies it sent or queued: [{ action, status: 'sent' | 'queued', url | id }]), close() }.
+ * wrote (the comments, line comments and replies it sent or queued: [{ action, status: 'sent' | 'queued', url | id }]),
+ * again ({ id, secret }), close() }.
  */
-function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
-  const id = crypto.randomBytes(8).toString('hex');
-  const secret = crypto.randomBytes(24).toString('hex');
+function openRun({ target, readOnly = false, key = null, log = '', again = null, ...deps }) {
+  if (again && !(/^[0-9a-f]{16}$/.test(again.id) && /^[0-9a-f]{48}$/.test(again.secret))) return Promise.reject(new Error('not a docket-act socket of a run'));
+  const id = again?.id || crypto.randomBytes(8).toString('hex');
+  const secret = again?.secret || crypto.randomBytes(24).toString('hex');
   const socket = socketPath(id);
   const run = { id, target: { ...target }, readOnly, key, log, sent: 0, queued: [], wrote: [], headSha: null };
   const pipe = socket.startsWith(PIPE_PREFIX);
@@ -245,6 +249,7 @@ function openRun({ target, readOnly = false, key = null, log = '', ...deps }) {
         queued: run.queued,
         wrote: run.wrote,
         target: run.target,
+        again: { id, secret },
         close: () => new Promise((done) => {
           server.close(() => done());
           server.closeAllConnections?.();
