@@ -2645,8 +2645,10 @@ function flowDeps(whole, index = 0) {
       if (pr) return null;
       // Git only: the pushed branch is all there is (no pull request)
       if (gitOnlyNow()) return { repo: req.repo, number: null, url: null, head: branch, base: req.base, author: { login: null } };
-      const refs = (req.job.issues || []).map((i) => `#${i.number}`).join(', ');
-      const body = `${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
+      const issues = req.job.issues || [];
+      const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
+      const closes = issues.filter((i) => i.source).map((i) => `Closes #${i.number}`).join('\n');
+      const body = `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
       const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.title, head: branch, base: req.base, body });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
       return { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };

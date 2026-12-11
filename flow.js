@@ -435,10 +435,14 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const res = await run('plan', prompts.plan(head(), req, s.rules), { ws, mode: 'read', tag: 'docket-plan' });
           if (!res.ok) return fail(res.error || 'the plan step failed');
           set({ done: donechecks.withPlan(job.done.filter((c) => c.from === 'requirement'), res.answer.done, Boolean(req.span)), plan: res.answer.plan, tickets: res.answer.tickets.map((t) => ({ title: String(t.title), body: String(t.body) })), open: (Array.isArray(res.answer.open) ? res.answer.open : []).map(String) });
+          // A requirement docket-gits made for failures it met (server.js reportUnrelated) works the issue it opened for
+          // them: its pull request closes it, and the report goes on it like on the tickets' issues
+          const from = req.from?.issue;
+          if (from?.number && !(job.issues || []).some((i) => i.source)) set({ issues: [{ number: from.number, url: from.url || null, title: req.title, source: true }, ...(job.issues || [])] });
           // A start over that already has its issues keeps them
-          if (s.issues && !(job.issues || []).length && job.tickets.length) {
+          if (s.issues && !(job.issues || []).some((i) => !i.source) && job.tickets.length) {
             const made = await deps.openIssues(req, job.tickets);
-            set({ issues: made.issues || [], issueError: made.error || null });
+            set({ issues: [...(job.issues || []), ...(made.issues || [])], issueError: made.error || null });
           }
           if (next(entry.id, after(entry.id))) return job;
           break;

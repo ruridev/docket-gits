@@ -691,6 +691,23 @@ test('runFlow: with issues on, the tickets become issues after the plan; the rep
   assert.equal(f.log.some((l) => l[0] === 'close'), false);
 });
 
+test('runFlow: a fix docket-gits made for failures it met works their issue: the report goes on it and closes it', async () => {
+  const issue = { number: 8, url: 'https://github.com/alice/shop/issues/8' };
+  // Issues off: only the failures' issue
+  const req = { ...pinnedReq(), from: { requirement: 'a', names: ['x'], issue } };
+  const w = world(req);
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.find((l) => l[0] === 'close')[1], [8]);
+  assert.deepEqual(job.issues.map((i) => [i.number, i.source, i.closed]), [[8, true, true]]);
+  // Issues on: the tickets' issues too, the failures' issue first
+  const on = { ...pinnedReq(), from: { requirement: 'a', names: ['x'], issue } };
+  const w2 = world(on, { issues: true });
+  const j2 = await runFlow(on, w2.deps);
+  assert.equal(j2.state, 'done', j2.error);
+  assert.deepEqual(w2.log.find((l) => l[0] === 'close')[1], [8, 40]);
+});
+
 // A requirement over alice/api then alice/web, each part in a world of its own; order records every part's runs and merges
 function twoRepos(mergeMode, opts = [{}, {}]) {
   const { partView } = require('./flow');
