@@ -353,6 +353,13 @@ test('mergeMine: keeps state, updates pending count, keeps closed PRs only while
   assert.equal(mine['mine:acme/api#4'], undefined);
 });
 
+test('mergeMine: a pull request the search still finds after it merged or closed leaves the board, unless a run holds it', () => {
+  const prev = { 'mine:acme/api#1': { status: 'idle' }, 'mine:acme/api#2': { status: 'running' } };
+  const mine = mergeMine(prev, [{ ...node(1), state: 'MERGED' }, { ...node(2), state: 'CLOSED' }, { ...node(3), state: 'OPEN' }], 'me');
+  assert.deepEqual(Object.keys(mine).sort(), ['mine:acme/api#2', 'mine:acme/api#3']);
+  assert.equal(mine['mine:acme/api#2'].status, 'running');
+});
+
 const triage = [
   { no: 1, author: 'bob', url: 'u1', path: 'a.rb', line: 3, comment: 'Fix this', verdict: 'agree', reason: '' },
   { no: 2, author: 'amy', url: 'u2', path: null, line: null, comment: 'Why?', verdict: 'disagree', reason: 'As specified' },

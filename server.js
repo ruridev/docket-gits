@@ -1198,6 +1198,9 @@ function recordAct(entry) {
     console.error(`docket-act record (${w.id}): ${e.code || e.message}`);
   }
   if (entry.outcome === 'refused' || entry.outcome === 'failed') console.log(`docket-act (${w.id}): ${entry.outcome} ${entry.action} on ${entry.repo}#${entry.number}: ${entry.reason}`);
+  // A pull request docket-gits opened or merged changes the boards: read GitHub now, not at the next poll, which
+  // may be hours away outside the poll hours
+  if (['open', 'merge'].includes(entry.action) && ['sent', 'approved'].includes(entry.outcome)) refreshFromGitHub().catch((e) => { state.fetchError = e.message; });
 }
 
 // Whether the user's own pull request may be merged: only one the requirements flow opened, at its merge step, on
