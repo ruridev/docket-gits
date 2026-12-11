@@ -1198,9 +1198,9 @@ function recordAct(entry) {
     console.error(`docket-act record (${w.id}): ${e.code || e.message}`);
   }
   if (entry.outcome === 'refused' || entry.outcome === 'failed') console.log(`docket-act (${w.id}): ${entry.outcome} ${entry.action} on ${entry.repo}#${entry.number}: ${entry.reason}`);
-  // A pull request docket-gits opened or merged changes the boards: read GitHub now, not at the next poll, which
+  // A pull request docket-gits opened, merged or closed changes the boards: read GitHub now, not at the next poll, which
   // may be hours away outside the poll hours
-  if (['open', 'merge'].includes(entry.action) && ['sent', 'approved'].includes(entry.outcome)) refreshFromGitHub().catch((e) => { state.fetchError = e.message; });
+  if (['open', 'merge', 'close'].includes(entry.action) && ['sent', 'approved'].includes(entry.outcome)) refreshFromGitHub().catch((e) => { state.fetchError = e.message; });
 }
 
 // Whether the user's own pull request may be merged: only one the requirements flow opened, at its merge step, on
@@ -2547,6 +2547,30 @@ function openFixFor(r, names, list = W().requirements) {
     && (!Array.isArray(x.from.names) || names.every((n) => x.from.names.includes(n)))) || null;
 }
 
+// Closes what a replaced attempt of a requirement's part left open (flow.leftOpen), each with a note, so only the new
+// attempt's stay open on the hosting and on the boards. A close that fails is recorded and doesn't hold the new attempt
+async function closeAttempt(part, job) {
+  const { pr, issues } = flow.leftOpen(job);
+  const hosting = hostingNow();
+  const note = `docket-gits started the requirement "${part.title}" over from the plan, on a new branch; this attempt is closed.`;
+  if (pr != null && hosting.closePull) {
+    const base = { run: 'flow', repo: part.repo, number: pr, action: 'close', mine: true };
+    try {
+      await hosting.comment({ repo: part.repo, number: pr }, note);
+      await hosting.closePull(part.repo, pr);
+      recordAct({ ...base, outcome: 'sent' });
+    } catch (e) {
+      recordAct({ ...base, outcome: 'failed', reason: String(e.message || e).trim().split('\n').pop().slice(0, 500) });
+    }
+  }
+  const own = { repo: part.repo, flow: part.id, flowRepo: part.repo, issues };
+  for (const number of issues) {
+    for (const [action, input] of [['issue-comment', { body: note }], ['issue-close', {}]]) {
+      if (!(await act.issueChecked(action, { ...own, number }, input, { hosting, record: recordAct })).ok) break;
+    }
+  }
+}
+
 // A new attempt of requirement r from the plan, on a branch of its own, for every repository not merged yet; the pinned
 // text stays. Resolves to null once queued, 'state' when r has no stopped part (or is running), or the steps' error
 async function restartFlow(r) {
@@ -2558,6 +2582,7 @@ async function restartFlow(r) {
   if (broken) return E('flowStepsBroken', { what: flowStepsText(broken) });
   let next = r;
   for (const p of parts.filter((x) => x.job?.state !== 'done')) {
+    await closeAttempt(flow.partView(r, p.index), p.job);
     await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
     next = flow.withPartJob(next, p.index, flow.newJob(p.job, Date.now(), steps));
   }

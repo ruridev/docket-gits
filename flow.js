@@ -121,6 +121,12 @@ function newJob(prev = null, now = Date.now(), steps = flowsteps.DEFAULT_STEPS) 
     feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, evidence: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
 }
 
+// What an attempt of a requirement's flow left open on the hosting, to close when the requirement starts over (a new
+// attempt forgets it): its pull request unless it merged, and its tickets' issues not closed yet
+function leftOpen(job) {
+  return { pr: job?.pr?.number != null && !job.merged ? job.pr.number : null, issues: (job?.issues || []).filter((i) => !i.closed).map((i) => i.number) };
+}
+
 // The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed.
 // pattern: the repository's (commitrules.js branchPattern)
 const branchOf = (req, attempt = 1, pattern = '') => commitrules.branchName(pattern, req, attempt);
@@ -698,4 +704,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

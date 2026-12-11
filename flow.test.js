@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { newJob, runFlow, mergeOpen, decideHeld, gateClear, failureOf, passing, RETRY_WAITS } = require('./flow');
+const { newJob, leftOpen, runFlow, mergeOpen, decideHeld, gateClear, failureOf, passing, RETRY_WAITS } = require('./flow');
 const requirements = require('./requirements');
 const { mergeChecked } = require('./act');
 
@@ -914,4 +914,13 @@ test('runFlow: the merge rule holds with the user\'s steps: nothing merges befor
   assert.equal(job.state, 'done', job.error);
   assert.deepEqual(w.log.slice(-3).map((l) => l[0]), ['merge', 'show', 'report']);
   assert.deepEqual(job.evidence.items.map((e) => e.title), ['Demo']);
+});
+
+test('leftOpen: a replaced attempt closes its pull request unless it merged, and its tickets not closed yet', () => {
+  const job = { ...newJob(), pr: { number: 17 }, issues: [{ number: 3, closed: true }, { number: 4 }] };
+  assert.deepEqual(leftOpen(job), { pr: 17, issues: [4] });
+  assert.deepEqual(leftOpen({ ...job, merged: { url: null, sha: 'abc1234' } }), { pr: null, issues: [4] });
+  // An attempt that stopped before it opened anything leaves nothing; the new attempt starts with nothing open
+  assert.deepEqual(leftOpen(newJob()), { pr: null, issues: [] });
+  assert.deepEqual(leftOpen(newJob(job)), { pr: null, issues: [] });
 });

@@ -6,7 +6,9 @@
 //     lineComment(target, { path, line, body }), reply(target, { id, body }), merge(target, { sha }) (by the
 //     repository's merge method: target.merge = { method, title, who }, merging.js, never anything but the tested files),
 //     and where can has 'issues': openIssue(repo, { title, body }) → { number, url }, commentIssue(repo, number, body),
-//     closeIssue(repo, number) (the requirements flow's tickets, written by the server only: act.issueChecked) }
+//     closeIssue(repo, number) (the requirements flow's tickets, written by the server only: act.issueChecked),
+//     and where it has pull requests: closePull(repo, number) (the pull request of a requirement's attempt that was
+//     started over, by the server only) }
 // target: a run's pinned target (see act.js). Pushing is plain git and the same everywhere, so it is not here.
 // GitHub works through gh with the workspace's own login, outside every sandbox: runs never hold the token.
 // "git only" has no pull requests: no comments or reviews, only what git itself can tell and do.
@@ -93,6 +95,7 @@ function github({ gh, git = null, login = () => '' }) {
     openIssue: (repo, { title, body }) => post(`repos/${repo}/issues`, { title, body }).then((r) => ({ number: r.number, url: r.html_url || null })),
     commentIssue: (repo, number, body) => post(`repos/${repo}/issues/${number}/comments`, { body }).then((r) => r.html_url || null),
     closeIssue: (repo, number) => api(['-X', 'PATCH', `repos/${repo}/issues/${number}`, '--input', '-'], JSON.stringify({ state: 'closed', state_reason: 'completed' })).then(() => null),
+    closePull: (repo, number) => api(['-X', 'PATCH', `repos/${repo}/pulls/${number}`, '--input', '-'], JSON.stringify({ state: 'closed' })).then(() => null),
   };
 }
 
