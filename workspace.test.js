@@ -268,6 +268,15 @@ test('prepareWorkspace: a worktree per pull request at its head, reset each run,
   assert.equal(staleWs.base, null);
   assert.doesNotMatch(workspaceNote(staleWs, stale), /base branch is at/);
 
+  // The flow's own pull request: a push to its branch shows in pull/7/head only later, and the run starts at the branch
+  sh(seed, 'commit', '-q', '--allow-empty', '-m', 'pushed by the flow');
+  sh(seed, 'push', '-q', origin, 'feature');
+  assert.notEqual(sh(origin, 'rev-parse', 'refs/pull/7/head'), sh(origin, 'rev-parse', 'feature'));
+  assert.equal((await prepareWorkspace(pr, { workdir, home })).headSha, again.headSha);
+  const own = await prepareWorkspace({ ...pr, head: 'feature', ownBranch: true }, { workdir, home });
+  assert.equal(own.headSha, sh(origin, 'rev-parse', 'feature'));
+  assert.equal(sh(own.cwd, 'rev-parse', 'HEAD'), own.headSha);
+
   await removeWorkspace(pr, { workdir, home });
   assert.ok(!fs.existsSync(ws.cwd));
   assert.equal(sh(clone, 'branch', '--list', 'docket/*'), '');

@@ -2433,8 +2433,9 @@ function putRequirement(next) {
   return next;
 }
 
-// The flow's pull request as docket-gits' runs know a pull request
-const flowPr = (req) => req.job?.pr && { repo: req.repo, number: req.job.pr.number, url: req.job.pr.url, head: req.job.pr.head, base: req.base, author: req.job.pr.author };
+// The flow's pull request as docket-gits' runs know a pull request. ownBranch: its head is the flow's own branch, which
+// the server pushes (prepareWorkspace reads the head from it)
+const flowPr = (req) => req.job?.pr && { repo: req.repo, number: req.job.pr.number, url: req.job.pr.url, head: req.job.pr.head, base: req.base, author: req.job.pr.author, ownBranch: true };
 
 // A worktree's setup step (the repository's, through setup-proxy for its registries), as withWorkspace runs it
 async function setupIn(ws, repo) {

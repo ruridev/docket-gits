@@ -395,14 +395,17 @@ const worktreeOf = (pr, home = homeNow()) => path.join(home, 'worktrees', `${pr.
 const branchOf = (pr) => `docket/pr-${pr.number}`;
 
 // The workspace of a run on pr: its worktree at the pull request head (headSha), on branch docket/pr-<n>.
-// The base branch is fetched too, so the run can diff against it
+// The base branch is fetched too, so the run can diff against it. pr.ownBranch: the head is a branch of pr.repo that
+// docket-gits pushes itself (the requirements flow's), read from that branch: the hosting's pull/<n>/head ref follows
+// a push only after a while, and a run started at the old head would build on commits the branch has left behind
 async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
   const clone = await ensureClone(pr.repo, { workdir, home });
   const gitDir = path.join(clone, '.git');
   const cwd = worktreeOf(pr, home);
   return withLock(clone, async () => {
     const pull = `refs/docket/pull/${pr.number}`;
-    await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:${pull}`]);
+    const head = pr.ownBranch && pr.head ? `refs/heads/${pr.head}` : `refs/pull/${pr.number}/head`;
+    await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+${head}:${pull}`]);
     // Separate fetch: the cached base may be gone on GitHub (a stacked pull request whose parent merged)
     const base = pr.base && await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${pr.base}:refs/remotes/origin/${pr.base}`])
       .then(() => pr.base, () => null);
