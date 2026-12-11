@@ -2511,7 +2511,14 @@ async function reportUnrelated(r, job, names, t) {
     const said = await act.issueChecked('issue-comment', { ...own, number: job.pr.number, issues: [job.pr.number] }, { body: `${what}\n\nThey are not this pull request's doing and are fixed apart${issue ? ` (#${issue.number})` : ''}.\n\n---\ndocket-gits' requirements flow.` }, { hosting: hostingNow(), record: recordAct });
     if (!said.ok) error = error || said.error;
   }
-  if (fix) return { issue, requirement: fix.id, ...(error && { error }) };
+  if (fix) {
+    // The fix stopped (a failed run, the user's stop): it is started over, not made again beside it
+    if (fix.job?.state === 'failed') {
+      const problem = await restartFlow(fix).catch((e) => e.message);
+      if (problem && problem !== 'state') error = error || (typeof problem === 'string' ? problem : problem.code);
+    }
+    return { issue, requirement: fix.id, ...(error && { error }) };
+  }
   // The parts the workspace's checks look for (the sections it names), each saying when it is done
   const doneText = `The test command \`${t.command}\` passes on ${r.base}.`;
   const titles = flowsettings.viewsOf(config).filter((v) => v.how === 'section').map((v) => v.check);
@@ -2529,10 +2536,30 @@ async function reportUnrelated(r, job, names, t) {
 }
 
 // The requirement docket-gits already made to fix failing tests names (reportUnrelated) of r's repository and base, when
-// it is still to be merged and covers them all (one made before it kept the names: any of that repository and base)
+// it is not merged yet, stopped or not (a stopped one is started over: reportUnrelated), and covers them all (one made
+// before it kept the names: any of that repository and base)
 function openFixFor(r, names, list = W().requirements) {
-  return list.find((x) => x.from?.requirement && x.id !== r.id && x.repo === r.repo && x.base === r.base && !['done', 'failed'].includes(x.job?.state)
+  return list.find((x) => x.from?.requirement && x.id !== r.id && x.repo === r.repo && x.base === r.base && x.job?.state !== 'done'
     && (!Array.isArray(x.from.names) || names.every((n) => x.from.names.includes(n)))) || null;
+}
+
+// A new attempt of requirement r from the plan, on a branch of its own, for every repository not merged yet; the pinned
+// text stays. Resolves to null once queued, 'state' when r has no stopped part (or is running), or the steps' error
+async function restartFlow(r) {
+  const parts = flow.partsOf(r);
+  if (!r.job || flowBusy(r) || !parts.some((p) => ['failed', 'held'].includes(p.job?.state))) return 'state';
+  // A new attempt runs the workspace's steps as they are now
+  const steps = flowsteps.stepsOf(config);
+  const broken = flowStepsProblem(config, steps);
+  if (broken) return E('flowStepsBroken', { what: flowStepsText(broken) });
+  let next = r;
+  for (const p of parts.filter((x) => x.job?.state !== 'done')) {
+    await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
+    next = flow.withPartJob(next, p.index, flow.newJob(p.job, Date.now(), steps));
+  }
+  putRequirement(next);
+  enqueueFlow(r.id);
+  return null;
 }
 
 // Starts requirement r's flow on its pinned text (the start gate: pinned is the text the user, or the auto start, saw)
@@ -3074,19 +3101,9 @@ async function handleRequirements(req, res, url, body) {
       enqueueFlow(r.id);
     } else if (url.pathname === '/api/requirements/restart') {
       // A new attempt from the plan, on a branch of its own, for every repository not merged yet; the pinned text stays
-      const parts = flow.partsOf(r);
-      if (!r.job || flowBusy(r) || !parts.some((p) => ['failed', 'held'].includes(p.job?.state))) return fail(409, 'requirementState');
-      // A new attempt runs the workspace's steps as they are now
-      const steps = flowsteps.stepsOf(config);
-      const broken = flowStepsProblem(config, steps);
-      if (broken) return send(res, 409, { error: E('flowStepsBroken', { what: flowStepsText(broken) }) });
-      let next = r;
-      for (const p of parts.filter((x) => x.job?.state !== 'done')) {
-        await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
-        next = flow.withPartJob(next, p.index, flow.newJob(p.job, Date.now(), steps));
-      }
-      putRequirement(next);
-      enqueueFlow(r.id);
+      const problem = await restartFlow(r);
+      if (problem === 'state') return fail(409, 'requirementState');
+      if (problem) return send(res, 409, { error: problem });
     } else if (url.pathname === '/api/requirements/delete') {
       // The runs' records stay where they are; only the card goes
       if (flowBusy(r) || r.reading?.status === 'running') return fail(409, 'running');

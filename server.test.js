@@ -2505,12 +2505,14 @@ test('openFixFor: a flow meeting failures another already reported waits for tha
   const fix = (o) => ({ id: 'f', repo: 'alice/shop', base: 'main', from: { requirement: 'a', names: ['x', 'y'], issue: { number: 8 } }, job: null, ...o });
   assert.equal(openFixFor(r, ['x'], [fix()]).id, 'f');
   assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'running' } })]).id, 'f');
-  // Not one for other failures, another base or repository, nor one merged or stopped
+  // One that stopped is still the fix of those failures: it is started over, not made a second time
+  assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'failed' } })]).id, 'f');
+  assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'held' } })]).id, 'f');
+  // Not one for other failures, another base or repository, nor one merged
   assert.equal(openFixFor(r, ['x', 'z'], [fix()]), null);
   assert.equal(openFixFor(r, ['x'], [fix({ base: 'develop' })]), null);
   assert.equal(openFixFor(r, ['x'], [fix({ repo: 'alice/web' })]), null);
   assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'done' } })]), null);
-  assert.equal(openFixFor(r, ['x'], [fix({ job: { state: 'failed' } })]), null);
   // A user's own requirement is no fix of docket-gits'; one made before names were kept still counts
   assert.equal(openFixFor(r, ['x'], [{ id: 'u', repo: 'alice/shop', base: 'main' }]), null);
   assert.equal(openFixFor(r, ['x'], [fix({ from: { requirement: 'a' } })]).id, 'f');
