@@ -23,13 +23,13 @@ Please report security problems privately through [GitHub's private vulnerabilit
 | GitHub | A run reaches it only with `docket-act`, over a socket of its own, pinned to the pull request the run started on: any other repository or pull request is refused. Runs hold no token; `gh` in a run has no login. |
 | Writes from runs | Comments, replies and pushes on someone else's pull request wait in **Approvals** and are sent exactly as stored once you approve them; docket-gits never merges them. On your own pull requests the settings decide (off by default: they wait too). Every write, approval and refusal is recorded. |
 | Publishing | Posts, pushes, replies, issues and pull requests are made by docket-gits itself, after you approve them on the board. It pushes exactly the commits you saw, never forced. |
-| AI run | Claude Code's sandbox: no credentials, no docket-gits data, no internet, writes only its worktree and the package cache. Registries and local ports are off by default. |
+| AI run | Claude runs in Claude Code's sandbox, OpenCode and Hermes runs in docket-gits' own (`sandbox-exec` on macOS, `bubblewrap` on Linux): no `gh` login or other credentials, no docket-gits data, writes only its worktree and the package cache. Claude reaches no internet; OpenCode and Hermes get your model provider's key and reach only its hosts. Registries and local ports are off by default. |
 | The pull request's `.claude/` | Not loaded. Its settings, hooks, skills and plugins can't widen the sandbox. |
 | Comments | Read only by runs that commit and publish nothing (review, self-review, fix plan). A fix run gets only the plan you approved. |
 | Setup command | Its own sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux). Network only through a proxy that passes reads and adds your registry token itself. |
 | Browser for Playwright | Its own sandbox (`sandbox-exec` on macOS, `bubblewrap` on Linux), off by default. Reaches loopback only. Turning it on also lets runs use local ports. |
 
-`npm run check:sandbox` checks all this with one short real run.
+`npm run check:sandbox` checks all this with one short real run. Where this PC has no OS sandbox (Windows), the sandbox rows don't hold: see [Without an OS sandbox](#without-an-os-sandbox).
 
 ## What a run can still do
 
@@ -105,6 +105,17 @@ On macOS, and on Linux with a working `bubblewrap`, everything above holds. Wher
 - Use docket-gits there only for your own requirements and repositories: what happens is your responsibility.
 - The header marks such a PC with **No sandbox**, and **Settings → This workspace** says what that opens.
 - docket-gits' own rules don't change: writes to others' pull requests still wait in **Approvals**, and docket-gits never merges them. Only the sandbox that kept runs from going around those rules is gone.
+
+What each part keeps and loses there:
+
+| Part | With the OS sandbox | Without it |
+|---|---|---|
+| Claude runs | [Claude Code's sandbox](#claude-codes-sandbox) | Run as you |
+| OpenCode and Hermes runs | docket-gits' sandbox; the provider's hosts only, through the allow-list proxy ([OpenCode](#opencode), [Hermes Agent](#hermes-agent)) | Run as you, with no proxy: any host. They also read the repository's own OpenCode setup |
+| Setup command | Its own sandbox; registries only, through the setup proxy ([The setup step](#the-setup-step)) | Runs as you. It still goes through the setup proxy, but nothing holds it there |
+| The repository's tests | The sandbox, local ports only ([The requirements flow](#the-requirements-flow)) | Run as you |
+| Browser for Playwright | Its own sandbox; loopback only ([The browser for Playwright](#the-browser-for-playwright)) | Runs as you. Page traffic still goes through the loopback-only proxy |
+| `docket-act`, approvals, merging | Pinned to the run's pull request; writes to others' wait for you | The same rules, but a run can read your `gh` login and go around them |
 
 ## Claude Code's sandbox
 
