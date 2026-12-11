@@ -23,4 +23,4 @@ It holds the tickets in order, the requirement, the plan, the repository's rules
 
 ## Output (code)
 
-End the answer with the `<docket-code>` block the implement skill writes, with the commits of both parts. When you checked a premise (step 1), add `"premise": { "assumed": "...", "check": "...", "result": "...", "held": true or false }` to its JSON. When a done condition's test ended up with another name, or you wrote a test for a condition without one, add `"done": [{ "n": 1, "tests": ["its name"] }]`.
+End the answer with the `<docket-code>` block the implement skill writes, covering both parts. When you checked a premise (step 1), add `"premise": { "assumed": "...", "check": "...", "result": "...", "held": true or false }` to its JSON. When a done condition's test ended up with another name, or you wrote a test for a condition without one, add `"done": [{ "n": 1, "tests": ["its name"] }]`.

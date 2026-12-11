@@ -113,10 +113,10 @@ test('outputs: each step\'s answer keeps its shape, and the function answers in 
   assert.match(check('plan', { plan: 'x', tickets: [] }), /at least one ticket/);
   assert.match(check('plan', { tickets: [{ title: 't', body: '' }] }), /plan is missing/);
   assert.match(check('plan', { plan: 'x', tickets: [{ body: 'b' }] }), /no title/);
-  // code: the implement-ticket answers' commits come back in it
+  // code: only the summary is read; the commits come from git, so other fields in any shape don't stop the flow
   assert.equal(check('code', { summary: 'done' }), null);
-  assert.equal(check('code', { summary: 'done', commits: ['abc1234'], left: [] }), null);
-  assert.match(check('code', { summary: 'done', commits: ['HEAD~1'] }), /commits is not a list of commit SHAs/);
+  assert.equal(check('code', { summary: 'done', commits: [{ sha: '1281baa', subject: 'Fix' }], left: [{ ticket: 2 }] }), null);
+  assert.match(check('code', { commits: ['abc1234'] }), /summary is not text/);
   assert.match(check('code', null), /no <docket-code>/);
   // handback: what an apply step hands back for docket-gits to publish
   const handback = { done: true, summary: 's', branches: [], issues: [], replies: [{ to: 'finding:1', body: 'Fixed' }], review: null, prBody: null };

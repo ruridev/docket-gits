@@ -19,8 +19,8 @@ The work: $ARGUMENTS
 
 ## Answer
 
-End the answer with this block, built from each ticket's answer:
+End the answer with this block, built from each ticket's answer. docket-gits reads the commits from the branch itself:
 
 <docket-code>
-{"summary":"What was done, ticket by ticket (Markdown)","commits":["The SHA of each commit made"],"left":["What could not be done, and why"]}
+{"summary":"What was done, ticket by ticket, and what could not be done and why (Markdown)"}
 </docket-code>

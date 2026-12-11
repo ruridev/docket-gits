@@ -80,12 +80,11 @@ const OUTPUTS = {
     }
     return null;
   },
-  // The answers of the function skills it is made of come back in it: each commit is one function's commit
+  // Only the summary, premise and done are read from it: the commits the step made come from git (server.js newCommits),
+  // so other fields an answer adds, in any shape, never stop the flow
   code(a) {
     if (!a || typeof a !== 'object') return 'no <docket-code> block with a JSON object';
     if (!isText(a.summary)) return 'summary is not text';
-    if (a.commits !== undefined && !(Array.isArray(a.commits) && a.commits.every((c) => isText(c) && SHA.test(c)))) return 'commits is not a list of commit SHAs';
-    if (a.left !== undefined && !(Array.isArray(a.left) && a.left.every(isText))) return 'left is not a list of text';
     // premise (when the input asked to check one) is not checked here: one that is missing or malformed doesn't fail
     // the step, the flow only records that it wasn't given (flow.js)
     return null;
