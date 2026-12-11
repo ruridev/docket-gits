@@ -370,16 +370,23 @@ function postLang(login, cfg) {
 }
 
 // Extract <tag>JSON</tag> from the final answer (last occurrence wins)
+// The JSON of the last <tag> block that holds one. An answer may name the tag in its text before the block
+// ("writing the <tag> block"), so each closing tag is read from the opening tag nearest before it, then from earlier ones
 function extractTagJson(text, tag) {
-  const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g');
-  const matches = [...(text || '').matchAll(re)];
-  if (matches.length === 0) return null;
-  const body = matches.at(-1)[1].trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '');
-  try {
-    return JSON.parse(body);
-  } catch {
-    return null;
+  const s = String(text || '');
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  for (let end = s.lastIndexOf(close); end >= 0; end = end > 0 ? s.lastIndexOf(close, end - 1) : -1) {
+    for (let start = s.lastIndexOf(open, end); start >= 0; start = start > 0 ? s.lastIndexOf(open, start - 1) : -1) {
+      const body = s.slice(start + open.length, end).trim().replace(/^```(?:json)?\s*/, '').replace(/\s*```$/, '');
+      try {
+        return JSON.parse(body);
+      } catch {
+        // an earlier opening tag, then an earlier block
+      }
+    }
   }
+  return null;
 }
 
 module.exports = {

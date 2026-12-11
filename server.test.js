@@ -190,6 +190,13 @@ test('extractTagJson: takes JSON from the last tag, allowing code fences', () =>
   assert.equal(extractTagJson('<x>壊れた</x>', 'x'), null);
 });
 
+test('extractTagJson: an answer that names the tag before its block still gives the block', () => {
+  const text = 'Writing the `<docket-code>` block.\n\nTicket 1 done.\n<docket-code>\n{"summary":"done <b>"}\n</docket-code>';
+  assert.deepEqual(extractTagJson(text, 'docket-code'), { summary: 'done <b>' });
+  // A later block that is broken doesn't hide an earlier good one
+  assert.deepEqual(extractTagJson('<x>{"a":1}</x> then <x>{oops</x>', 'x'), { a: 1 });
+});
+
 test('canDecideAll: false unless every comment is agree/disagree', () => {
   const findings = [{ no: 1 }, { no: 2 }];
   assert.equal(canDecideAll(findings, { 1: { verdict: 'agree' } }), false);
@@ -483,6 +490,35 @@ test('buildCommentApplyPrompt: treats my own PR comments as instructions; fixes 
   assert.match(prompt, /approval/);
   assert.match(prompt, /write the replies/);
   assert.doesNotMatch(prompt, /push/i);
+});
+
+test('runForTag: a run with no session to resume has its block written again by a run with no tools', async () => {
+  const usage = { tokens: 1, costUsd: 0.1 };
+  const calls = [];
+  const fake = (results) => async (prompt, opts) => (calls.push({ prompt, opts }), results.shift());
+  const broken = 'All done.\n<docket-code>{"summary": "done",}</docket-code>';
+  const fixed = '<docket-code>{"summary":"done"}</docket-code>';
+  let res = await runForTag('docket-code', 'p', { logName: 'a', mode: 'code', take: { flow: 'r' }, askWs: { cwd: '/empty' } }, fake([{ ok: true, sessionId: null, result: broken, usage }, { ok: true, sessionId: null, result: fixed, usage }]));
+  assert.equal(calls.length, 2);
+  assert.deepEqual([calls[1].opts.mode, calls[1].opts.take, calls[1].opts.logName, calls[1].opts.ws.cwd], ['ask', null, 'a-retag', '/empty']);
+  assert.match(calls[1].prompt, /"summary": "done",/);
+  assert.deepEqual(extractTagJson(res.result, 'docket-code'), { summary: 'done' });
+  // A run that never tried the block is not asked again: there is nothing to write it from
+  calls.length = 0;
+  res = await runForTag('docket-code', 'p', { logName: 'a' }, fake([{ ok: true, sessionId: null, result: 'I could not finish.', usage }]));
+  assert.equal(calls.length, 1);
+});
+
+test('runForTag: an answer of the wrong shape is asked for again, with what is wrong', async () => {
+  const usage = { tokens: 1, costUsd: 0.1 };
+  const calls = [];
+  const fake = (results) => async (prompt, opts) => (calls.push({ prompt, opts }), results.shift());
+  const problem = (a) => (typeof a.summary === 'string' ? null : 'no summary');
+  const res = await runForTag('docket-code', 'p', { logName: 'a' }, fake([{ ok: true, sessionId: 's', result: '<docket-code>{"text":"x"}</docket-code>', usage }, { ok: true, sessionId: 's', result: '<docket-code>{"summary":"x"}</docket-code>', usage }]), problem);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].opts.resume, 's');
+  assert.match(calls[1].prompt, /no summary/);
+  assert.deepEqual(extractTagJson(res.result, 'docket-code'), { summary: 'x' });
 });
 
 test('runForTag: if the last message has no tag, resumes the same session once to output it again', async () => {
