@@ -243,6 +243,8 @@ test('applyHandback: tells the run to commit on docket/pr-<n> and that it cannot
   assert.match(text, /git switch -c docket\/pr-4-<short-name> origin\/<base>/);
   assert.match(text, /not with docket-act either: docket-gits does them after the user checks your work/);
   assert.match(text, /name "feat", local "docket\/pr-4"/);
+  // Work left for the user must not read as done in a reply
+  assert.match(text, /do not write it as done/);
 });
 
 test('collectResult / publish: a new pull request body replaces the body read after the run, unless someone changed it since', async (t) => {

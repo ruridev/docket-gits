@@ -63,6 +63,7 @@ ${lines.map((l) => `  ${l}`).join('\n')}` : ''}
 - prBody: the whole new body of ${pr.url} when a comment asks to change it (read the current one with \`docket-act view\`), otherwise null.
 - replies: one per reply. to: the URL of the comment you answer (a review thread comment or a pull request comment of ${pr.url}), or "finding:<no>" for a finding of the self-review above.
 - In replies and bodies, use your commit SHAs as they are, "{pull:<key>}" for the URL of a split's pull request and "{issue:<key>}" for an issue's URL. docket-gits fills them in after publishing.
+- Replies and bodies state only what this run did or what docket-gits publishes with them. If part of the work is left for the user (for example attaching a file to the pull request body), do not write it as done; say it is not done yet, and list it in summary.
 - summary: what you did, for the user. done: false with error when you could not do the work.`;
 }
 
