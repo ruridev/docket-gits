@@ -64,7 +64,7 @@ Read [the rules](SECURITY.md#the-rules) before you turn it on.
 
 ## Requirements
 
-The **Requirements** tab takes a finished requirements document and turns it into a merged pull request and a report, with no human step unless something needs you.
+The **Requirements** tab takes a finished requirements document and turns it into a draft pull request and a report, with no human step unless something needs you (the flow merges it only when the settings let it).
 
 1. **+ Requirement** adds one: the repository, the branch to merge into, and the text.
 2. The workspace's checks read the text and may ask questions. Answer them and press **Start**. The text is pinned from then on.
@@ -77,7 +77,7 @@ The **Requirements** tab takes a finished requirements document and turns it int
    - **Show** (off until you pick a skill for it in the settings) shows what the change does; the images and videos it makes (inside the worktree, within GitHub's size limits) are uploaded to the pull request.
    - When the repository has a pull request template, an AI then rewrites the pull request's description in it from the plan, tickets, rounds, tests and what was shown, with the uploaded videos in place (once per tested head).
    - **Gate**: changes to CI, dependencies, migrations, sign-in or permission files wait for you.
-   - **Merge** of exactly the tested head (the draft is marked ready for review just before), then a **report** of each done condition and what confirmed it.
+   - **Merge**, only when the settings turn it on (off by default: the pull request stays a draft for a person to review and merge): exactly the tested head, the draft marked ready for review just before. Then a **report** of each done condition and what confirmed it.
 4. When a job needs you, the card says **Waiting for you** and names the button to press. When a step fails, **Retry from** runs that step again and keeps what the steps before it made; **Start over** plans again on a new branch.
 
 To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:

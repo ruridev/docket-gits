@@ -2763,7 +2763,7 @@ function flowDeps(whole, index = 0) {
   return {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
-    settings: () => ({ gate: config.flowGate !== false, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+    settings: () => ({ gate: config.flowGate !== false, merge: config.flowMerge === true, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
       unrelated: repoOf(req.repo).unrelatedFailures,
       commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)

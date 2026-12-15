@@ -1,7 +1,8 @@
 'use strict';
 
-// docket-gits' second flow: from a pinned requirement (requirements.js) to a merged pull request and a report. The
-// steps an AI runs use the step skill the settings pick for them (layers.js SLOTS; the plugin's by default).
+// docket-gits' second flow: from a pinned requirement (requirements.js) to a pull request and a report (a draft for
+// a person to review and merge, unless the settings let the flow merge it). The steps an AI runs use the step skill
+// the settings pick for them (layers.js SLOTS; the plugin's by default).
 //   plan    the plan step reads the repository and plans the work in tickets (no edits)
 //   code    the code step carries out the tickets, with tests, in the flow's own branch (a worktree the server
 //           keeps); from the second round on it fixes what the last round found first
@@ -892,6 +893,11 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           break;
         }
         case 'merge': {
+          // Off unless the settings turn it on: the pull request stays a draft for a person to review and merge
+          if (s.merge !== true) {
+            set({ step: after('merge') });
+            break;
+          }
           const sha = job.checks.sha;
           const m = await deps.merge(job.pr, sha, req);
           // The base moved after the update: that head was never tested with it, so it goes in first
@@ -913,7 +919,9 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             const text = job.report ? `## ${job.report.title}\n\n${job.report.body}` : `Merged ${job.merged?.sha || ''} ${job.merged?.url || ''}`.trim();
             // The tracked issue gets every part's report; only the last part closes it
             const last = !req.span || req.part === req.span.length - 1;
-            const done = await deps.closeIssues(req, job.issues, text, last ? [] : job.issues.filter((i) => i.tracked).map((i) => i.number));
+            // Not merged (the flow doesn't merge): every issue only gets the report; GitHub closes them on the merge
+            const keep = !job.merged ? job.issues.map((i) => i.number) : last ? [] : job.issues.filter((i) => i.tracked).map((i) => i.number);
+            const done = await deps.closeIssues(req, job.issues, text, keep);
             set({ issues: done.issues || job.issues, issueError: done.error || job.issueError || null });
           }
           if (next(entry.id, after(entry.id))) return job;

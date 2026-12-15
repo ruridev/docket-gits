@@ -697,6 +697,8 @@ const FlowSettings = {
       <h4>${tr('rf.s.waits')}</h4>
       <p class="muted">${tr('rf.s.waitsHelp')}</p>
       ${FLOW_HUMAN_STEPS.map((s) => `<div class="form-row"><label><input type="checkbox" data-fh="${s}" ${cfg.flowHuman?.[s] ? 'checked' : ''}> ${tr(`rf.s.wait.${s}`)}</label></div>`).join('')}
+      <div class="form-row"><label><input type="checkbox" data-cfg="flowMerge" ${cfg.flowMerge === true ? 'checked' : ''}> ${tr('s.flowMerge')}</label></div>
+      <p class="muted">${tr('s.flowMerge.help')}</p>
       <div class="form-row"><label><input type="checkbox" data-cfg="flowGate" ${cfg.flowGate !== false ? 'checked' : ''}> ${tr('s.flowGate')}</label></div>
       <p class="muted">${tr('s.flowGate.help')}</p>
       <div class="form-row"><label><input type="checkbox" data-cfg="flowIssues" ${cfg.flowIssues === true ? 'checked' : ''} ${cfg.hosting === 'git' ? 'disabled' : ''}> ${tr('s.flowIssues')}</label></div>

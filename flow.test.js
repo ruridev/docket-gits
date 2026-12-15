@@ -20,7 +20,7 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
 // refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
 // { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
-function world(req, { tests = [true], findings = [[]], verified = [], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait', drafts = undefined, draftFail = false, linkError = null } = {}) {
+function world(req, { tests = [true], findings = [[]], verified = [], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait', drafts = undefined, draftFail = false, linkError = null, merge = true } = {}) {
   const log = [];
   const records = [];
   const prompts = [];
@@ -30,7 +30,7 @@ function world(req, { tests = [true], findings = [[]], verified = [], risky = []
   const hosting = { merge: async (t, { sha: s }) => (log.push(['merge', t.number, s]), `${t.url}`) };
   const deps = {
     save: () => {},
-    settings: () => ({ gate, stop, issues, unrelated, head: (role) => `/docket-gits:${role}` }),
+    settings: () => ({ gate, stop, issues, unrelated, merge, head: (role) => `/docket-gits:${role}` }),
     ownWorktree: async (r, branch, p) => ({ cwd: '/w', branch, startSha: p ? sha : 'base' }),
     prWorktree: async (p) => ({ cwd: '/pr', headSha: sha, pr: p }),
     run: async (role, prompt, opts) => {
@@ -222,6 +222,19 @@ test('runFlow: with no template, or when describing fails, the pull request keep
     assert.ok(!w.log.some((l) => l[0] === 'describe'));
     assert.equal(w.log.some((l) => l[0] === 'describe-run'), template !== null);
   }
+});
+
+test('runFlow: unless the settings let it merge, the flow leaves its pull request a draft: no merge, and its issues stay open', async () => {
+  const req = pinnedReq();
+  const w = world(req, { merge: false, issues: true });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.ok(!w.log.some((l) => l[0] === 'merge'), 'nothing merged');
+  assert.equal(job.merged, null);
+  assert.equal(job.report.title, 'Merged');
+  // The report goes to the issues as a comment; GitHub closes them when a person merges the pull request
+  const close = w.log.find((l) => l[0] === 'close');
+  assert.deepEqual(close[3], close[1]);
 });
 
 test('runFlow: the log of the run going on is the job\'s live one, and joins its logs once the run ended', async () => {
