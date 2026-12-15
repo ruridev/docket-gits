@@ -1447,16 +1447,16 @@ test('claudeArgs: each kind of run gets only the tools its step needs, never the
     return args[args.indexOf('--tools') + 1];
   };
   // Reviews, self-reviews, fix plans, check steps, setup suggestions, the flow's plan and show: read the code, run
-  // commands (tests, docket-act reads) in the sandbox, edit nothing
-  assert.equal(toolsOf('read'), 'Read,Glob,Grep,Bash');
+  // commands (tests, docket-act reads) in the sandbox, edit nothing. Skill: a step may be the user's own skill
+  assert.equal(toolsOf('read'), 'Read,Glob,Grep,Bash,Skill');
   // Fix runs and the flow's code and review loop: also edit
-  assert.equal(toolsOf('apply'), 'Read,Edit,Write,Glob,Grep,Bash');
-  assert.equal(toolsOf('code'), 'Read,Edit,Write,Glob,Grep,Bash');
+  assert.equal(toolsOf('apply'), 'Read,Edit,Write,Glob,Grep,Bash,Skill');
+  assert.equal(toolsOf('code'), 'Read,Edit,Write,Glob,Grep,Bash,Skill');
   // A question-and-answer step reads its skills' files; a post's text has no tools at all
   assert.equal(toolsOf('ask'), 'Read');
   assert.equal(toolsOf('compose'), '');
   // Anything else gets the read list, never the default (every tool)
-  assert.equal(toolsOf('other'), 'Read,Glob,Grep,Bash');
+  assert.equal(toolsOf('other'), 'Read,Glob,Grep,Bash,Skill');
 });
 
 test('postable: agreed findings and disagreed ones with a reason go out; out-of-scope and bare disagreements stay', () => {

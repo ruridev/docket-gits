@@ -111,8 +111,9 @@ function modelOptions(cfg) {
 // The built-in tools of each kind of run (claudeArgs). read: reviews, self-reviews, fix plans, check steps, setup
 // suggestions and the flow's plan and show steps (Bash for tests and docket-act's reads, in the sandbox); apply and code:
 // fix runs and the flow's code and review loop, which also edit; ask: a step skill reading its skills' files; compose:
-// none. Missing on purpose: subagents, the web, schedules, messages, other shells and the rest of the user's tools
-const RUN_TOOLS = { read: ['Read', 'Glob', 'Grep', 'Bash'], apply: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'], code: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash'], ask: ['Read'], compose: [] };
+// none. Skill: a step may be one of the user's own skills, called by name, and it may call others. Missing on purpose:
+// subagents, the web, schedules, messages, other shells and the rest of the user's tools
+const RUN_TOOLS = { read: ['Read', 'Glob', 'Grep', 'Bash', 'Skill'], apply: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'Skill'], code: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash', 'Skill'], ask: ['Read'], compose: [] };
 
 // Claude args for a run, on top of the sandbox, the token and the rules of its workspace (see workspace.js):
 // read: review / self-review / fix plan, which edit no files; apply: a fix run, which edits and commits in its
