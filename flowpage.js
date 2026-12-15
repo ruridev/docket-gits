@@ -251,7 +251,9 @@ function reqDecision(r) {
     const approve = ['gate', 'risky_push', 'human', 'roadmap'].includes(j.hold);
     const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : ['human', 'roadmap'].includes(j.hold) ? 'rf.goOn' : 'req.resume';
     // The issues the plan drafted: open their plan on the roadmap to review and apply them
-    const roadmap = j.hold === 'roadmap' && j.draft ? `<button data-req-roadmap="${esc(j.draft.file)}" data-req-project="${esc(j.draft.project)}">${tr('rf.openRoadmap')}</button>` : '';
+    // Several repositories wait on the last part, whichever part drafted
+    const draft = j.hold === 'roadmap' && (j.draft || reqParts(r).map((p) => p.job?.draft).find(Boolean));
+    const roadmap = draft ? `<button data-req-roadmap="${esc(draft.file)}" data-req-project="${esc(draft.project)}">${tr('rf.openRoadmap')}</button>` : '';
     const stuck = j.hold === 'repeat' && j.stuck?.length ? `<ul>${j.stuck.map((s) => `<li>${failureHtml(s)}</li>`).join('')}</ul>` : '';
     return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}${stuck}
       <div class="pending-actions">${roadmap}<button class="primary" data-req-held="${approve ? 'approve' : 'resume'}" data-req="${esc(r.id)}" data-req-part="${index}">${tr(label)}</button>

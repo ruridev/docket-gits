@@ -62,7 +62,8 @@
 //     issues: [{ number, url, title, closed, repo, source, tracked }] the tickets' issues (source: the issue the
 //     requirement came from; tracked: one the user gave), issueError: why writing them failed,
 //     draft: null | { project, file, count, shown } the issues the plan drafted on the roadmap (kept when it starts
-//     over; shown: the user was asked to review them),
+//     over; shown: the user was asked to review them), planShown: the plans of a requirement over several
+//     repositories were looked at together (runRequirement),
 //     rounds: [{ round, code, findings: [{ severity, title, path, line, by: 'loop' | 'verify' (none: loop) }],
 //       verify: undefined | 'skipped' | { by: the AI's name or null (the workspace's), same: the code or loop step's AI too },
 //       tests: { pass, command, output, sha,
@@ -189,7 +190,8 @@ const withPartJob = (req, index, job) => (index === 0 ? { ...req, job } : { ...r
  * merge (state 'ready' while it waits for the others), then each merges and reports, in order. Each: every part runs
  * to its end before the next one starts. In both, every part plans first (up to its first code step), so the plans are
  * made, and the issues they drafted on the roadmap reviewed, together: when any part drafted issues not shown yet, the
- * last such part waits for the user (hold 'roadmap') before any code. Stops at the first part that is held or failed;
+ * last part waits for the user (hold 'roadmap') before any code, as it does (hold 'human') when the settings ask to wait
+ * after the plan. Stops at the first part that is held or failed;
  * resuming goes on from there. Resolves to that part's job, or the last one's.
  */
 async function runRequirement(req, depsOf, now = () => Date.now()) {
@@ -206,14 +208,20 @@ async function runRequirement(req, depsOf, now = () => Date.now()) {
       const out = await runFlow(partView(req, p.index), depsOf(p.index), now, { until });
       if (out.state !== 'ready' && out.state !== 'done') return out;
     }
-    // Every part planned: the drafts not shown yet are reviewed together, once
-    const fresh = until === firstCode ? parts.filter((p) => p.job?.draft && !p.job.draft.shown) : [];
+    // Every part planned and none coded yet: their plans are looked at together, once, on the last part. On the
+    // roadmap when a part drafted issues not shown yet, else when the settings ask to wait after the plan
+    const fresh = until === firstCode && parts.every((p) => p.job?.step === firstCode) ? parts.filter((p) => p.job.plan && !p.job.planShown) : [];
     if (fresh.length) {
-      for (const p of fresh) p.job.draft = { ...p.job.draft, shown: true };
-      const last = fresh[fresh.length - 1];
-      Object.assign(last.job, { state: 'held', hold: 'roadmap', endedAt: now() });
+      const drafted = fresh.some((p) => p.job.draft && !p.job.draft.shown);
+      for (const p of fresh) Object.assign(p.job, { planShown: true, ...(p.job.draft && { draft: { ...p.job.draft, shown: true } }) });
+      const planId = stepsOfJob(parts[0].job).find((x) => flowsteps.kindOf(x) === 'plan')?.id;
+      const last = parts[parts.length - 1];
+      if (drafted || fresh.some((p) => depsOf(p.index).settings().human?.[planId] === true)) {
+        Object.assign(last.job, { state: 'held', hold: drafted ? 'roadmap' : 'human', ...(!drafted && { after: planId }), endedAt: now() });
+        depsOf(last.index).save();
+        return last.job;
+      }
       depsOf(last.index).save();
-      return last.job;
     }
   }
   return parts[parts.length - 1].job;
@@ -522,7 +530,9 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
             const made = await deps.openIssues(req, job.tickets);
             set({ issues: [...(job.issues || []), ...(made.issues || [])], issueError: made.error || null });
           }
-          if (next(entry.id, after(entry.id))) return job;
+          // Several repositories: the wait after the plan comes once every part planned (runRequirement)
+          if (req.span) set({ step: after(entry.id) });
+          else if (next(entry.id, after(entry.id))) return job;
           break;
         }
         case 'code': {

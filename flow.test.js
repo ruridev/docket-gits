@@ -1082,3 +1082,22 @@ test('runFlow: the plan learns the issues around the tracked one, and leaves the
   assert.match(plan, /- alice\/shop#7 \(sibling\): Add the &lt;flag&gt;/);
   assert.match(plan, /leave it out/);
 });
+
+test('runRequirement: a wait after the plan comes once, after every repository planned, with or without drafts', async () => {
+  const { runRequirement } = require('./flow');
+  for (const drafts of [[[{ title: 'API', body: '' }], []], [[], []]]) {
+    const w = trackedTwo('together', [{ drafts: drafts[0] }, { drafts: drafts[1] }]);
+    for (const i of [0, 1]) {
+      const base = w.worlds[i].deps.settings;
+      w.worlds[i].deps.settings = () => ({ ...base(), human: { plan: true } });
+    }
+    let job = await runRequirement(w.req, w.depsOf);
+    assert.deepEqual(w.order, ['0:plan', '1:plan']);
+    assert.deepEqual([w.req.job.state, job, job.state, job.hold], ['ready', w.req.more[0].job, 'held', drafts[0].length ? 'roadmap' : 'human']);
+    if (job.hold === 'human') assert.equal(job.after, 'plan');
+    w.req.more[0].job = decideHeld(job, 'approve');
+    job = await runRequirement(w.req, w.depsOf);
+    assert.equal(job.state, 'done', job.error);
+    assert.equal(w.order.filter((s) => s.endsWith(':plan')).length, 2);
+  }
+});
