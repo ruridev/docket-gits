@@ -678,10 +678,10 @@ const FlowSettings = {
       return s ? '' : `<div><button data-frm-ask="${esc(r)}">${tr('rf.s.askAi')}</button></div>`;
     };
     const field = (r, k, label, ph, width) => `<input data-frm="${k}" data-frm-repo="${esc(r)}" value="${esc(cfg.repos[r]?.[k] || '')}" placeholder="${esc(ph)}" spellcheck="false" style="width:${width}" aria-label="${esc(`${r} ${tr(label)}`)}">`;
-    const repoMerge = repos.length ? `<table class="repos"><thead><tr><th>${tr('repo')}</th><th>${tr('rf.s.base')}</th><th>${tr('rf.s.method')}</th><th>${tr('rf.s.pattern')}</th><th>${tr('rf.s.prefix')}</th><th title="${esc(tr('rf.s.branchHelp'))}">${tr('rf.s.branch')}</th></tr></thead><tbody>${repos.map((r) => `<tr><td>${esc(r)}</td>
+    const repoMerge = repos.length ? `<table class="repos"><thead><tr><th>${tr('repo')}</th><th>${tr('rf.s.base')}</th><th>${tr('rf.s.method')}</th><th>${tr('rf.s.pattern')}</th><th>${tr('rf.s.prefix')}</th><th title="${esc(tr('rf.s.branchHelp'))}">${tr('rf.s.branch')}</th><th title="${esc(tr('rf.s.prTitleHelp'))}">${tr('rf.s.prTitle')}</th></tr></thead><tbody>${repos.map((r) => `<tr><td>${esc(r)}</td>
         <td>${field(r, 'base', 'rf.s.base', 'main', '8em')}${suggestion(r)}</td>
         <td><select data-frm="mergeMethod" data-frm-repo="${esc(r)}" aria-label="${esc(`${r} ${tr('rf.s.method')}`)}">${['merge', 'squash', 'rebase'].map((m) => opt(m, tr(`rf.method.${m}`), cfg.repos[r]?.mergeMethod || 'merge')).join('')}</select></td>
-        <td>${field(r, 'commitPattern', 'rf.s.pattern', '^(feat|fix): ', '12em')}</td><td>${field(r, 'commitPrefix', 'rf.s.prefix', 'chore: ', '7em')}</td><td>${field(r, 'branchPattern', 'rf.s.branch', 'docket/req-{id}', '12em')}</td></tr>`).join('')}</tbody></table>
+        <td>${field(r, 'commitPattern', 'rf.s.pattern', '^(feat|fix): ', '12em')}</td><td>${field(r, 'commitPrefix', 'rf.s.prefix', 'chore: ', '7em')}</td><td>${field(r, 'branchPattern', 'rf.s.branch', 'docket/req-{id}', '12em')}</td><td>${field(r, 'prTitle', 'rf.s.prTitle', '{title}', '12em')}</td></tr>`).join('')}</tbody></table>
       <p class="muted">${tr('rf.s.branchHelp')}</p>` : `<p class="muted">${tr('req.noRepos')}</p>`;
     return `<h3>${tr('req.flow')}</h3>
       <h4>${tr('rf.s.merge')}</h4>

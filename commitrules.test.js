@@ -154,3 +154,14 @@ test("docket-act: a push to the flow's branch is refused while a subject breaks 
   sh(tmp, 'commit', '-q', '--amend', '-m', 'Anything');
   assert.equal((await act.preparePush({ ...target, commitPattern: undefined }, git)).commits.length, 1);
 });
+
+test('prTitle: a pull request title from the repository\'s form, kept only with its {title}', () => {
+  const { clean, prTitleOf } = require('./commitrules');
+  assert.equal(clean.prTitle('[Roadmap]{title}'), '[Roadmap]{title}');
+  assert.equal(clean.prTitle('  '), '');
+  assert.equal(clean.prTitle('[Roadmap]'), undefined);
+  assert.equal(clean.prTitle('a\n{title}'), undefined);
+  assert.equal(prTitleOf('[Roadmap]{title}', '[Export] API'), '[Roadmap][Export] API');
+  assert.equal(prTitleOf('', 'API'), 'API');
+  assert.equal(prTitleOf(undefined, 'API'), 'API');
+});

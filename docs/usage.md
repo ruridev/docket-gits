@@ -86,7 +86,7 @@ To track a requirement in an issue you already have, give its URL in **+ Require
 
 Each repository needs a **test command** (**Settings → Claude settings**). Without one, nothing is merged. The command gets `DOCKET_BASE`, the branch the change goes into (for a stacked pull request, the one below it), so it can test only what the change touched, for example the specs in `git diff --name-only origin/$DOCKET_BASE...HEAD`.
 
-You can add or reorder steps, wait for yourself after any step, pick the AI per step, and set the merge method under **Settings → Requirements flow**. A requirement can also span several repositories; every repository plans first, then each gets its own branch, pull request and checks.
+You can add or reorder steps, wait for yourself after any step, pick the AI per step, and set the merge method and the form of the pull request titles (such as a prefix your repository's checks ask for: `[Roadmap]{title}`) under **Settings → Requirements flow**. A requirement can also span several repositories; every repository plans first, then each gets its own branch, pull request and checks.
 
 **Git only.** If your repositories aren't on GitHub, set **Git hosting** to **Git only** in **Settings → This workspace** and give each repository a **Remote**. The flow then pushes and merges branches without pull requests or issues.
 

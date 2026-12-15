@@ -37,7 +37,17 @@ const clean = {
     if (!p) return '';
     return p.includes('{id}') && !/\{(?!id\}|slug\})/.test(p) && branchOk(p.replace(/\{id\}/g, 'abc123').replace(/\{slug\}/g, 'some-title')) ? p : undefined;
   },
+  // The form of the flow's pull request titles, such as a prefix the repository's checks ask for: {title} is the
+  // requirement's (or the part's issue's) title
+  prTitle: (v) => {
+    if (typeof v !== 'string' || v.length > MAX_PATTERN || /[\r\n]/.test(v)) return undefined;
+    const p = v.trim();
+    return !p || p.includes('{title}') ? p : undefined;
+  },
 };
+
+// A pull request's title by the repository's form (clean.prTitle), or the title itself
+const prTitleOf = (form, title) => (clean.prTitle(form) ? clean.prTitle(form).replace(/\{title\}/g, () => title) : title);
 
 // A repository's rules as the flow uses them: { pattern, prefix, branch }
 const rulesOf = (repoSettings) => {
@@ -79,4 +89,4 @@ function promptBlock(rules) {
   return lines.length ? `\n\n## Commit rules of this repository\n${lines.join('\n')}` : '';
 }
 
-module.exports = { DEFAULT_BRANCH, clean, rulesOf, branchName, slugOf, subjectsOff, serverMessage, mergeTitle, promptBlock };
+module.exports = { DEFAULT_BRANCH, clean, prTitleOf, rulesOf, branchName, slugOf, subjectsOff, serverMessage, mergeTitle, promptBlock };

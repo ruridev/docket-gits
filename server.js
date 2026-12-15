@@ -2821,12 +2821,10 @@ function flowDeps(whole, index = 0) {
       if (pr) return null;
       // Git only: the pushed branch is all there is (no pull request)
       if (gitOnlyNow()) return { repo: req.repo, number: null, url: null, head: branch, base: req.base, author: { login: null } };
-      const issues = req.job.issues || [];
-      const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
-      const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
-      const body = `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
+      const body = flow.pullBody(req);
+      const title = commitrules.prTitleOf(repoOf(req.repo).prTitle, req.track?.issue.title || req.title);
       // A draft until the flow merges it (merge below): no one is asked to review what the flow is still working on
-      const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.track?.issue.title || req.title, head: branch, base: req.base, body, draft: true });
+      const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title, head: branch, base: req.base, body, draft: true });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
       const opened = { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
       // The tracked issue's Development links the pull request whatever branch it targets (a closing keyword alone links

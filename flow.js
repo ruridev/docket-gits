@@ -326,6 +326,21 @@ Written by people and pinned when the user started this flow (SHA-256 ${req.pinn
 <requirement title="${escapeXml(req.title)}">
 ${escapeXml(req.pinned.text)}
 </requirement>`;
+// The body of the flow's pull request: the issues it closes, then the plan; a part that does one issue says only its
+// issue, what it is stacked on and its tickets (numbered as in the repository's plan), not the rest of the plan
+function pullBody(req) {
+  const issues = req.job.issues || [];
+  const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
+  const foot = `\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
+  if (req.track) {
+    const stacked = req.track.on != null && req.base !== req.track.root ? `\n\nStacked on ${req.base}: the pull request of that branch merges first.` : '';
+    const tickets = (req.job.tickets || []).map((t, i) => `### ${req.track.tickets?.[i] ?? i + 1}. ${t.title}\n\n${t.body}`).join('\n\n');
+    return `${closes}${stacked}\n\n## Tickets\n\n${tickets}${foot}`;
+  }
+  const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
+  return `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}${foot}`;
+}
+
 // A part that does one issue: what this pull request is for, and that the rest is done in others
 const scopeBlock = (req) => (req.track ? `
 
@@ -892,4 +907,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, splitParts, joinParts, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, splitParts, joinParts, pullBody, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

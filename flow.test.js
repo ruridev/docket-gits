@@ -1208,3 +1208,17 @@ test('joinParts: a start over puts a repository\'s issue parts back together, fr
   assert.deepEqual(partsOf(joined).map((p) => [p.repo, p.base, p.track || null]), [['alice/api', 'main', null], ['alice/web', 'develop', null]]);
   assert.deepEqual(joined.job.draft, { file: 'f' });
 });
+
+test('pullBody: an issue part\'s pull request says only its issue and tickets, and what it is stacked on', () => {
+  const { pullBody } = require('./flow');
+  const base = { pinned: { hash: 'h' }, job: { plan: 'Whole plan', tickets: [{ title: 'Route', body: 'b' }, { title: 'Docs', body: 'c' }],
+    issues: [{ number: 52, repo: 'alice/api', source: true, own: true }, { number: 8, repo: 'alice/api', tracked: true, source: false }] } };
+  const part = { ...base, base: 'docket/req-r-51', track: { issue: { number: 52 }, root: 'main', tickets: [2, 3], on: 0 } };
+  const body = pullBody(part);
+  assert.match(body, /^Closes alice\/api#52\n\nStacked on docket\/req-r-51/);
+  assert.match(body, /## Tickets\n\n### 2\. Route\n\nb\n\n### 3\. Docs\n\nc/);
+  assert.doesNotMatch(body, /Whole plan|#8/);
+  assert.doesNotMatch(pullBody({ ...part, base: 'main' }), /Stacked/);
+  // A repository that is one part: the whole plan, as before
+  assert.match(pullBody({ ...base, job: { ...base.job, issues: [{ number: 8, repo: 'alice/api', source: true }] } }), /^Closes alice\/api#8\n\nWhole plan/);
+});
