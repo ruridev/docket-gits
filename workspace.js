@@ -681,4 +681,21 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { gitError, pushArgs, setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+// An image or video a run made, to upload to its pull request: a file inside root (after links are resolved), of a
+// type GitHub shows, within its size limit (MB). Its absolute path, or null. A # would be read by gh as alt text
+const MEDIA_MB = { '.png': 10, '.jpg': 10, '.jpeg': 10, '.gif': 10, '.webm': 100, '.mp4': 100, '.mov': 100 };
+function mediaFile(root, rel) {
+  const limit = MEDIA_MB[path.extname(String(rel)).toLowerCase()];
+  if (!limit || String(rel).includes('#') || path.isAbsolute(String(rel))) return null;
+  try {
+    const base = fs.realpathSync(root);
+    const file = fs.realpathSync(path.resolve(base, String(rel)));
+    if (!file.startsWith(base + path.sep)) return null;
+    const st = fs.statSync(file);
+    return st.isFile() && st.size > 0 && st.size <= limit * 1024 * 1024 ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { mediaFile, gitError, pushArgs, setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

@@ -729,3 +729,23 @@ test('runTests: the command gets the extra environment, such as the branch the c
   assert.equal(r.ok, true);
   assert.match(r.output, /base=release_x/);
 });
+
+test('mediaFile: only an image or video inside the worktree, within GitHub\'s size limits, is uploaded', () => {
+  const { mediaFile } = require('./workspace');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-media-'));
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-out-'));
+  try {
+    fs.mkdirSync(path.join(root, 'rec'));
+    fs.writeFileSync(path.join(root, 'rec', 'after.webm'), 'x');
+    fs.writeFileSync(path.join(root, 'notes.txt'), 'x');
+    fs.writeFileSync(path.join(root, 'empty.png'), '');
+    fs.writeFileSync(path.join(out, 'secret.png'), 'x');
+    fs.symlinkSync(path.join(out, 'secret.png'), path.join(root, 'link.png'));
+    fs.writeFileSync(path.join(root, 'big.png'), Buffer.alloc(10 * 1024 * 1024 + 1));
+    assert.equal(mediaFile(root, 'rec/after.webm'), path.join(fs.realpathSync(root), 'rec', 'after.webm'));
+    for (const bad of ['notes.txt', 'empty.png', 'link.png', 'big.png', '../' + path.basename(out) + '/secret.png', 'rec/a#b.webm', 'missing.mp4', path.join(out, 'secret.png')]) assert.equal(mediaFile(root, bad), null, bad);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});

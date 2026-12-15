@@ -13,7 +13,7 @@ const runmode = require('./runmode');
 const { GITHUB_HOSTS, startSetupProxy } = require('./setup-proxy');
 const registries = require('./registries');
 const { runSetupStep, commandNote } = require('./setupstep');
-const { commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
+const { mediaFile, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, ensureClone, runTests, HOME: DOCKET_HOME, ghEnvNow, actBinOf, REGISTRIES, deniedPaths, denyPath, denyPaths, workspaceNote, agentArgs, agentEnv, runEnv, runTmpOf, prepareWorkspace, removeWorkspace, runSetup, withLock, git } = require('./workspace');
 const { APPLY_SCHEMA, applyHandback, collectResult, branchPatch, publish, moveOntoNewHead, changedFiles } = require('./publish');
 const requirements = require('./requirements');
 const flow = require('./flow');
@@ -2880,6 +2880,26 @@ function flowDeps(whole, index = 0) {
         if (text.trim()) return text.slice(0, 20000);
       }
       return null;
+    },
+    // The show step's images and videos, uploaded to the pull request with the user's gh (which appends each to the
+    // body; the description written after the show step puts them in place): { file: address, or null when it failed }
+    attachEvidence: async (r, pr, ws, items) => {
+      const out = {};
+      for (const f of [...new Set(items.flatMap((e) => e.files))]) {
+        if (Object.keys(out).length >= 10) break;
+        const file = mediaFile(ws.cwd, f);
+        if (!file) continue;
+        try {
+          const before = (await ghRest('GET', `repos/${pr.repo}/pulls/${pr.number}`)).body || '';
+          await gh(['pr', 'edit', String(pr.number), '-R', pr.repo, '--attach', file]);
+          const after = (await ghRest('GET', `repos/${pr.repo}/pulls/${pr.number}`)).body || '';
+          out[f] = (after.match(/https:\/\/github\.com\/user-attachments\/[^\s)"'<>]+/g) || []).find((u) => !before.includes(u)) || null;
+          recordAct({ run: 'flow', repo: pr.repo, number: pr.number, action: 'attach', mine: true, outcome: 'sent', url: pr.url });
+        } catch {
+          out[f] = null;
+        }
+      }
+      return out;
     },
     describePull: async (r, pr, body) => {
       await ghRest('PATCH', `repos/${pr.repo}/pulls/${pr.number}`, { body });

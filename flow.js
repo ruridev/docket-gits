@@ -494,6 +494,7 @@ ${String(template).replace(/<\/template>/gi, '')}
 ## The rules
 - Keep the template's headings as they are and fill each section, in the language the template is written in. Leave out its HTML comments, and a section it says to delete when it doesn't apply.
 - Write only what the record below says. A section it says nothing for: write that there is none, or what could not be checked.
+- An uploaded image or video goes on its own line, as its bare address, under the template's section for screenshots or recordings, after a bold label naming it (for example **before** and **after**): a player only shows for an address alone on its line. One whose upload failed: say so there.
 - Don't write closing keywords (Closes #n) or the note that this pull request is stacked on another: docket-gits adds them.${req.track ? `
 - This pull request does one issue of the requirement, ${req.track.issue.repo}#${req.track.issue.number} "${escapeXml(req.track.issue.title)}": describe its tickets only. The plan covers the whole requirement.` : ''}
 
@@ -512,6 +513,9 @@ ${job.tickets?.length ? ticketsText(job) : 'none'}
 
 ### What each round did
 ${job.rounds.map((r) => `Round ${r.round}:\n${r.code || 'no summary'}`).join('\n\n') || 'none'}
+
+### What the show step showed
+${job.evidence?.sha === job.checks?.sha && job.evidence.items.length ? job.evidence.items.map((e) => `- ${e.title} (${e.how}): ${e.result.replace(/\s+/g, ' ').slice(0, 500)}${Object.entries(e.media || {}).map(([f, url]) => `\n  - ${f}: ${url || 'the upload failed'}`).join('')}`).join('\n') : 'nothing'}
 
 ## Answer
 Post nothing. End the answer with this block, the description as Markdown in body:
@@ -842,14 +846,6 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             set({ refreshes: (job.refreshes || 0) + 1, checks: null, gate: carry ? { ...job.gate, sha: u.sha } : job.gate, step: 'test' });
             break;
           }
-          // The tested head's pull request, described in the repository's template by an AI that only answers; without
-          // a template, or when it fails, the body stays as it is
-          if (job.pr?.number && deps.prTemplate && job.described !== job.checks?.sha) {
-            const template = await deps.prTemplate(req, job).catch(() => null);
-            const res = template ? await run('report', prompts.describe(req, job, template), { ws: null, pr: job.pr, mode: 'ask', tag: 'docket-describe' }).catch(() => null) : null;
-            const text = res?.ok ? String(res.answer?.body || '').trim() : '';
-            if (text) await deps.describePull(req, job.pr, pullBody(req, text)).then(() => set({ described: job.checks?.sha }), () => {});
-          }
           // The tests passed on a head that holds the latest base: the user's look after the tests comes here
           if (next('test', after('update'))) return job;
           break;
@@ -865,12 +861,26 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           const res = await run('show', prompts.show(head(job.pr), req, job, s.rules), { ws, pr: job.pr, mode: 'show', tag: 'docket-evidence' });
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           const items = res.answer.items.slice(0, 50).map((e) => ({ title: String(e.title), how: String(e.how), result: String(e.result || '').slice(0, 20000), files: (Array.isArray(e.files) ? e.files : []).slice(0, 50).map(String), ...(Number.isInteger(e.n) && { n: e.n }) }));
+          // Its images and videos go up to the pull request (the server checks each file); their addresses, by file
+          const media = job.pr?.number && deps.attachEvidence ? await deps.attachEvidence(req, job.pr, ws, items).catch(() => ({})) : {};
+          for (const e of items) {
+            const own = Object.fromEntries(e.files.filter((f) => f in media).map((f) => [f, media[f]]));
+            if (Object.keys(own).length) e.media = own;
+          }
           // Several show steps on the same head add up
           const before = job.evidence?.sha === sha ? job.evidence.items : [];
           set({ evidence: { sha, items: [...before, ...items].slice(0, 50) }, step: after(entry.id), ...(job.done && { done: donechecks.afterShow(job.done, [...before, ...items]) }) });
           break;
         }
         case 'gate': {
+          // The tested head's pull request, described in the repository's template by an AI that only answers, after the
+          // show step so what it showed is in it; without a template, or when it fails, the body stays as it is
+          if (job.pr?.number && deps.prTemplate && job.described !== job.checks?.sha) {
+            const template = await deps.prTemplate(req, job).catch(() => null);
+            const res = template ? await run('report', prompts.describe(req, job, template), { ws: null, pr: job.pr, mode: 'ask', tag: 'docket-describe' }).catch(() => null) : null;
+            const text = res?.ok ? String(res.answer?.body || '').trim() : '';
+            if (text) await deps.describePull(req, job.pr, pullBody(req, text)).then(() => set({ described: job.checks?.sha }), () => {});
+          }
           const sha = job.checks.sha;
           // The user's approval stands only for the head it was given on
           if (!(job.gate?.sha === sha && job.gate.before === 'merge')) {

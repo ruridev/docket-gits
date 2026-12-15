@@ -183,6 +183,30 @@ test('runFlow: with a pull request template, the tested head\'s pull request is 
   assert.ok(!w.log.some((l) => l[0] === 'describe-run'));
 });
 
+test('runFlow: the show step\'s media files go up to the pull request, and the description is written after it with their addresses', async () => {
+  const req = pinnedReq();
+  const w = world(req);
+  const deps = {
+    ...w.deps,
+    settings: () => ({ ...w.deps.settings(), show: true }),
+    prTemplate: async () => '## Screenshots\n',
+    run: async (role, prompt, opts) => {
+      if (opts.tag === 'docket-describe') return (w.log.push(['describe-run']), w.prompts.push([role, prompt]), { ok: true, logName: 'describe', answer: { title: 'x', body: 'described' } });
+      if (role === 'show') return (w.log.push(['show']), { ok: true, logName: 'show', answer: { items: [{ title: 'after', how: 'screen recording', result: 'passed', files: ['rec/after.webm', 'notes.txt'] }] } });
+      return w.deps.run(role, prompt, opts);
+    },
+    attachEvidence: async (r, p, ws, items) => (w.log.push(['attach', items.flatMap((i) => i.files)]), { 'rec/after.webm': 'https://github.com/user-attachments/assets/a1' }),
+    describePull: async () => w.log.push(['describe']),
+  };
+  const job = await runFlow(req, deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]).filter((n) => ['refresh', 'show', 'attach', 'describe-run', 'describe', 'merge'].includes(n)), ['refresh', 'show', 'attach', 'describe-run', 'describe', 'merge']);
+  assert.deepEqual(job.evidence.items[0].media, { 'rec/after.webm': 'https://github.com/user-attachments/assets/a1' });
+  const prompt = w.prompts.find(([, p]) => p.includes('<template>'))[1];
+  assert.match(prompt, /rec\/after\.webm: https:\/\/github\.com\/user-attachments\/assets\/a1/);
+  assert.match(prompt, /own line/);
+});
+
 test('runFlow: with no template, or when describing fails, the pull request keeps its body and the flow goes on', async () => {
   for (const [template, answer] of [[null, null], ['## Overview\n', { ok: false, error: 'boom' }]]) {
     const req = pinnedReq();
