@@ -717,3 +717,12 @@ test('pushArgs: with gh set to ssh, pushes to GitHub go over SSH (no OAuth scope
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('runTests: the command gets the extra environment, such as the branch the change goes into', async (t) => {
+  const { runTests } = require('./workspace');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tests-env-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const r = await runTests(dir, 'echo "base=$DOCKET_BASE"', { extra: { DOCKET_BASE: 'release_x' }, unfenced: true, home: path.join(dir, 'home') });
+  assert.equal(r.ok, true);
+  assert.match(r.output, /base=release_x/);
+});

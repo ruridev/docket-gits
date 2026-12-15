@@ -2593,6 +2593,10 @@ const flowStepsText = (p) => (p.code.startsWith('flowStep') ? flowsteps.problemT
 // The tests of a base branch, by workspace, repository, commit and command: { pass, output }, or null when they couldn't
 // run. Run in a worktree of their own at that commit, set up as the flow's are, and removed after
 const baseTests = new Map();
+// The test command's environment: the workspace's, and DOCKET_BASE, the branch the change goes into (for a stacked part,
+// the branch of the part below it), so a command can test only what the change touched (git diff origin/$DOCKET_BASE)
+const testEnv = (r) => ({ ...runEnv(config.runEnv), DOCKET_BASE: r.base });
+
 async function testsAt(r, clone, sha, command) {
   const dir = path.join(W().home, 'tmp', 'base-tests', `${r.repo.replace(/\//g, '-')}-${sha.slice(0, 12)}`);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -2601,7 +2605,7 @@ async function testsAt(r, clone, sha, command) {
   try {
     await setupIn({ cwd: dir, clone, headSha: sha, workdir: repoCwd(r.repo) }, r.repo);
     const step = runmode.stepOf(config);
-    const t = await runTests(dir, command, { extra: runEnv(config.runEnv), localhost: config.runLocalhost === true, ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
+    const t = await runTests(dir, command, { extra: testEnv(r), localhost: config.runLocalhost === true, ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
     return { pass: t.ok, output: t.output };
   } finally {
     await git(['-C', clone, 'worktree', 'remove', '--force', dir]).catch(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -2843,7 +2847,7 @@ function flowDeps(whole, index = 0) {
       if (!command) return { missing: 'command' };
       // Without a sandbox here (runmode.js) the tests run without it, as every other step does
       const step = runmode.stepOf(config);
-      const t = await runTests(ws.cwd, command, { extra: runEnv(config.runEnv), localhost: config.runLocalhost === true, ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
+      const t = await runTests(ws.cwd, command, { extra: testEnv(r), localhost: config.runLocalhost === true, ...(step.fence ? { sandbox: { denyRead: deniedPaths(DATA_DIR) } } : { unfenced: true }) });
       return { pass: t.ok, command, output: t.output, sha: ws.headSha };
     },
     // Whether every test that failed (t) fails on the base branch too, as origin has it now: their names; null when
