@@ -2623,3 +2623,15 @@ test('addDrafts: the flow\'s drafts go under the tracked issue as nodes without 
   assert.equal(addDrafts(five, { repo: 'alice/api', number: 9 }, [{ title: 'e', children: [{ title: 'f', children: [{ title: 'g' }] }] }]), true);
   assert.doesNotMatch(serializePlan(five), /g/);
 });
+
+test('issuesAround: the tracked issue\'s parent, siblings and children that are issues already', () => {
+  const { issuesAround } = require('./server');
+  const { parsePlan } = require('./plans');
+  const plan = parsePlan('---\nrepo: alice/api\n---\n# Export {issue=#3}\n## Flag {issue=#7}\n## API {issue=#8}\n### Draft\n### Sheets {issue=#9 repo=alice/web}\n## Not yet\n');
+  assert.deepEqual(issuesAround(plan, { repo: 'alice/api', number: 8 }), [
+    { repo: 'alice/api', number: 3, title: 'Export', relation: 'parent' },
+    { repo: 'alice/api', number: 7, title: 'Flag', relation: 'sibling' },
+    { repo: 'alice/web', number: 9, title: 'Sheets', relation: 'child' },
+  ]);
+  assert.deepEqual(issuesAround(plan, { repo: 'alice/api', number: 99 }), []);
+});

@@ -738,7 +738,7 @@ test('runRequirement: together, every repository is through its checks and gate 
   const w = twoRepos('together');
   const job = await runRequirement(w.req, w.depsOf);
   assert.equal(job.state, 'done', job.error);
-  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`), ['0:plan', '0:code', '0:loop', '0:verify', '1:plan', '1:code', '1:loop', '1:verify', '0:merge', '0:report', '1:merge', '1:report']);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`), ['0:plan', '1:plan', '0:code', '0:loop', '0:verify', '1:code', '1:loop', '1:verify', '0:merge', '0:report', '1:merge', '1:report']);
   assert.equal(w.req.job.state, 'done');
   assert.equal(w.req.more[0].job.merged.sha, SHA('1'));
   // The second part was planned knowing the first part's plan, and only for its own repository
@@ -768,7 +768,7 @@ test('runRequirement: each, a repository merges as soon as it is through; a late
   const w = twoRepos('each', [{}, { tests: [false], stop: 1 }]);
   const job = await runRequirement(w.req, w.depsOf);
   assert.deepEqual([job.state, job.hold], ['held', 'limit']);
-  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`).slice(0, 7), ['0:plan', '0:code', '0:loop', '0:verify', '0:merge', '0:report', '1:plan']);
+  assert.deepEqual(w.order.map(([i, s]) => `${i}:${s}`).slice(0, 7), ['0:plan', '1:plan', '0:code', '0:loop', '0:verify', '0:merge', '0:report']);
   assert.equal(w.req.job.state, 'done');
   assert.equal(w.order.filter(([, s]) => s === 'merge').length, 1);
 });
@@ -1030,4 +1030,55 @@ test('runFlow: each drafted issue gets the tickets it names under its body, and 
   const plan = w.prompts.find((p) => p[0] === 'plan')[1];
   assert.match(plan, /development plan/);
   assert.match(plan, /"tickets"/);
+});
+
+// A tracked requirement over alice/api then alice/web
+function trackedTwo(mergeMode = 'together', opts = [{}, {}]) {
+  const { partView } = require('./flow');
+  const text = '# Greeting\nThe API says hello; the page shows it.';
+  const made = checked(requirements.create({ kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/web', base: 'develop' }], text, issue: 'https://github.com/alice/api/issues/8' }));
+  const req = { ...requirements.pin(made, requirements.hashOf(text)), job: newJob(), mergeMode };
+  req.more[0].job = newJob();
+  const order = [];
+  const worlds = [0, 1].map((i) => world(partView(req, i), opts[i]));
+  const depsOf = (i) => ({ ...worlds[i].deps, run: (role, prompt, o) => (order.push(`${i}:${role}`), worlds[i].deps.run(role, prompt, o)), merge: async () => (order.push(`${i}:merge`), { ok: true, url: 'u' }) });
+  return { req, order, worlds, depsOf };
+}
+
+for (const mode of ['together', 'each']) {
+  test(`runRequirement (${mode}): every repository plans first, and their drafts are reviewed once, before any code`, async () => {
+    const { runRequirement } = require('./flow');
+    const d = [{ title: 'API', body: 'b' }];
+    const w = trackedTwo(mode, [{ drafts: d }, { drafts: [{ title: 'Screen', body: 'b' }] }]);
+    let job = await runRequirement(w.req, w.depsOf);
+    assert.deepEqual(w.order, ['0:plan', '1:plan']);
+    // One wait, on the last part, after both drafted
+    assert.deepEqual([w.req.job.state, w.req.job.hold, w.req.more[0].job.state, w.req.more[0].job.hold], ['ready', null, 'held', 'roadmap']);
+    assert.equal(job, w.req.more[0].job);
+    assert.deepEqual(w.worlds.map((x) => x.log.filter((l) => l[0] === 'draft').length), [1, 1]);
+    w.req.more[0].job = decideHeld(job, 'approve');
+    job = await runRequirement(w.req, w.depsOf);
+    assert.equal(job.state, 'done', job.error);
+    assert.equal(w.order.filter((s) => s.endsWith(':plan')).length, 2);
+    assert.equal(w.order.indexOf('0:code') > w.order.indexOf('1:plan'), true);
+  });
+}
+
+test('runRequirement: without drafts the repositories still plan first, and nothing waits', async () => {
+  const { runRequirement } = require('./flow');
+  const w = trackedTwo('together', [{ drafts: [] }, { drafts: [] }]);
+  const job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.order.slice(0, 3), ['0:plan', '1:plan', '0:code']);
+});
+
+test('runFlow: the plan learns the issues around the tracked one, and leaves their work out', async () => {
+  const req = trackedReq();
+  const w = world(req, { drafts: [] });
+  const around = [{ repo: 'alice/shop', number: 3, title: 'Exports', relation: 'parent' }, { repo: 'alice/shop', number: 7, title: 'Add the <flag>', relation: 'sibling' }];
+  await runFlow(req, { ...w.deps, issueContext: async () => around });
+  const plan = w.prompts.find((p) => p[0] === 'plan')[1];
+  assert.match(plan, /- alice\/shop#3 \(parent\): Exports/);
+  assert.match(plan, /- alice\/shop#7 \(sibling\): Add the &lt;flag&gt;/);
+  assert.match(plan, /leave it out/);
 });

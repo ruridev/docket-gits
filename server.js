@@ -907,12 +907,36 @@ async function createPlanFromIssue(url, { file, repo, number }) {
   writePlan(url, file, plan);
 }
 
+// The tracked issue's node in a plan ({ node, parent } of flatten), or undefined
+const trackedNode = (plan, tracked) => flatten(plan.nodes).find(({ node }) => node.issue === tracked.number && String(node.repo || plan.repo).toLowerCase() === tracked.repo.toLowerCase());
+
+// The issues around the tracked one in a plan, for the flow's plan (flow.js issueContext): its parent, its siblings and
+// its children that are issues already (drafts are left out)
+function issuesAround(plan, tracked) {
+  const hit = trackedNode(plan, tracked);
+  if (!hit) return [];
+  const of = (n, relation) => ({ repo: n.repo || plan.repo, number: n.issue, title: n.title, relation });
+  const siblings = hit.parent ? hit.parent.children : plan.nodes;
+  return [...(hit.parent?.issue ? [of(hit.parent, 'parent')] : []), ...siblings.filter((n) => n !== hit.node && n.issue).map((n) => of(n, 'sibling')),
+    ...hit.node.children.filter((n) => n.issue).map((n) => of(n, 'child'))];
+}
+
+// The plan holding the tracked issue, in any of the workspace's Projects: { project, file } or null
+function planOfTracked(tracked) {
+  const key = `${tracked.repo}#${tracked.number}`.toLowerCase();
+  for (const project of config.projects || []) {
+    const found = listPlans(project).plans.find((p) => p.issues.some((k) => k.toLowerCase() === key));
+    if (found) return { project, file: found.file };
+  }
+  return null;
+}
+
 // The issues the requirements flow's plan proposes (flow.js draftIssues), added under the tracked issue's node as drafts:
 // nodes without an issue, which the user reviews and applies on the roadmap. Levels past the md's depth are left out.
 // Returns false when the plan doesn't hold the issue
 function addDrafts(plan, tracked, drafts) {
   const all = flatten(plan.nodes);
-  const hit = all.find(({ node }) => node.issue === tracked.number && String(node.repo || plan.repo).toLowerCase() === tracked.repo.toLowerCase());
+  const hit = trackedNode(plan, tracked);
   if (!hit) return false;
   let depth = 1;
   for (let p = hit.parent; p; p = all.find(({ node }) => node === p).parent) depth += 1;
@@ -927,7 +951,6 @@ function addDrafts(plan, tracked, drafts) {
 // new plan made from the issue in the first Project. Resolves to { project, file } or { error }
 async function draftIssues(req, drafts) {
   const tracked = flow.trackedIssue(req);
-  const key = `${tracked.repo}#${tracked.number}`.toLowerCase();
   const into = async (project, file, make) => withPlanLock(project, file, async () => {
     if (make) await createPlanFromIssue(project, { file, repo: tracked.repo, number: tracked.number });
     const { plan } = planDoc(project, file);
@@ -935,10 +958,8 @@ async function draftIssues(req, drafts) {
     writePlan(project, file, { ...plan, status: 'draft' });
   });
   try {
-    for (const project of config.projects || []) {
-      const found = listPlans(project).plans.find((p) => p.issues.some((k) => k.toLowerCase() === key));
-      if (found) return (await into(project, found.file, false), { project, file: found.file });
-    }
+    const found = planOfTracked(tracked);
+    if (found) return (await into(found.project, found.file, false), found);
     const project = (config.projects || [])[0];
     if (!project) return { error: 'no GitHub Project is set for the roadmap, so the issues were not drafted' };
     let file = `issue-${tracked.number}.md`;
@@ -2857,6 +2878,11 @@ function flowDeps(whole, index = 0) {
       return { issues };
     },
     draftIssues: (r, list) => draftIssues(r, list),
+    issueContext: async (r) => {
+      const tracked = flow.trackedIssue(r);
+      const found = tracked && planOfTracked(tracked);
+      return found ? issuesAround(planDoc(found.project, found.file).plan, tracked) : [];
+    },
     merge: async (pr, sha, r) => {
       // Only a head that holds origin's latest base was tested as it will be merged
       const clone = await ensureClone(r.repo, { workdir });
@@ -3922,4 +3948,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { addDrafts, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { addDrafts, issuesAround, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

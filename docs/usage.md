@@ -80,13 +80,13 @@ The **Requirements** tab takes a finished requirements document and turns it int
 
 To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:
 
-- The plan drafts the issues it splits the work into under that issue on the **Roadmap**, each with its development plan and its tickets in the body, and waits. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
+- The plan drafts the issues it splits the work into under that issue on the **Roadmap**, each with its development plan and its tickets in the body. It leaves out the work of the issues next to it there. With several repositories, every repository plans first, and the flow waits once for all of them. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
 - Every repository's pull request is linked to the issue's **Development**, whatever branch it merges into.
 - Each repository's report goes on the issue, and the last one closes it.
 
 Each repository needs a **test command** (**Settings → Claude settings**). Without one, nothing is merged.
 
-You can add or reorder steps, wait for yourself after any step, pick the AI per step, and set the merge method under **Settings → Requirements flow**. A requirement can also span several repositories; each gets its own branch, pull request and checks.
+You can add or reorder steps, wait for yourself after any step, pick the AI per step, and set the merge method under **Settings → Requirements flow**. A requirement can also span several repositories; every repository plans first, then each gets its own branch, pull request and checks.
 
 **Git only.** If your repositories aren't on GitHub, set **Git hosting** to **Git only** in **Settings → This workspace** and give each repository a **Remote**. The flow then pushes and merges branches without pull requests or issues.
 
