@@ -63,6 +63,29 @@ function hiddenOf(kind, v) {
 const archivedOf = (v) => { try { return JSON.parse(wsStore.getItem(`docket-archived:${v}`)) || []; } catch { return []; } };
 // Only items not in the archive (used for tab counts and home totals)
 const unarchived = (v) => { const a = archivedOf(v); return (v === 'receive' ? board.mine : board.prs).filter((p) => !a.includes(prId(p.pr))); };
+// A tab's filters (saved per tab and per browser) as one test of a pull request entry: the board shows only those that
+// pass, and the tab's counts count only those. Approved, draft and merged: '' all, 'only', 'exclude'
+function filterOf(v) {
+  const three = (key, fallback = '') => {
+    let x = fallback;
+    try { x = wsStore.getItem(key) ?? fallback; } catch {}
+    x = { APPROVED: 'only', notApproved: 'exclude' }[x] || x; // values saved by a short-lived review state select
+    return ['', 'only', 'exclude'].includes(x) ? x : fallback;
+  };
+  const mine = v === 'receive';
+  const hidden = hiddenOf('repos', v);
+  const hiddenAuthors = mine ? [] : hiddenOf('authors', v);
+  const approved = three(`docket-approved:${v}`);
+  const draft = three(`docket-draft:${v}`);
+  // Merged: the reviewing side only (the receiving side fetches only open ones), excluded when nothing is saved
+  const merged = mine ? '' : three('docket-merged:review', 'exclude');
+  const values = Object.keys(BOARD_VALUES).map((kind) => [kind, hiddenOf(kind, v)]);
+  const pick = (mode, yes) => (mode === 'only' ? yes : mode === 'exclude' ? !yes : true);
+  return (p) => !hidden.includes(p.pr.repo) && !hiddenAuthors.includes(p.pr.author?.login)
+    && pick(approved, p.pr.reviews.some((r) => r.state === 'APPROVED'))
+    && values.every(([kind, hid]) => BOARD_VALUES[kind](p.pr).some((x) => !hid.includes(x)))
+    && pick(draft, p.pr.isDraft) && pick(merged, p.pr.state === 'MERGED');
+}
 let archiveView = false; // Showing only archived PRs
 const ARCH_ICON = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="3.5" rx="1"/><path d="M2.5 6v6.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V6M6.5 9h3"/></svg>';
 const UNARCH_ICON = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5.5l3-3 3 3M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg>';
@@ -276,8 +299,8 @@ function render() {
     a.title = board.lastFetchedAt ? tr('lastFetched', { ago: ago(board.lastFetchedAt) }) : '';
     a.classList.toggle('on', v === view());
     a.classList.toggle('changed', seenSig[v] !== undefined && seenSig[v] !== tabSig(v));
-    // Show remaining work counts in the lane color (hide zero)
-    const entries = unarchived(v);
+    // Show remaining work counts in the lane color (hide zero), of what the tab's filters show
+    const entries = unarchived(v).filter(filterOf(v));
     a.querySelector('.badges').innerHTML = lanesFor(v).filter((l) => l.badge).map((l) => {
       const n = entries.filter(laneMatch(l)).length;
       return n ? `<span class="badge" style="background:${l.color}" title="${esc(laneLabel(v, l))}">${n}</span>` : '';
@@ -326,7 +349,6 @@ function render() {
   // Filter to PRs approved by at least one person / all others (latestReviews, so still approved now). Saved per tab
   let approved = '';
   try { approved = wsStore.getItem(`docket-approved:${view()}`) || ''; } catch {}
-  const isApproved = (p) => p.pr.reviews.some((r) => r.state === 'APPROVED');
   // One button that cycles all -> only -> exclude on each press
   const APPROVED = { '': tr('all'), only: tr('approved.only'), exclude: tr('approved.exclude') };
   approved = { APPROVED: 'only', notApproved: 'exclude' }[approved] || approved; // values saved by a short-lived review state select
@@ -338,7 +360,6 @@ function render() {
     try { merged = wsStore.getItem('docket-merged:review') ?? 'exclude'; } catch { merged = 'exclude'; }
     if (!(merged in APPROVED)) merged = 'exclude';
   }
-  const isMerged = (p) => p.pr.state === 'MERGED';
   // Draft PRs use the same 3 states. Saved per tab
   let draftF = '';
   try { draftF = wsStore.getItem(`docket-draft:${view()}`) || ''; } catch {}
@@ -373,11 +394,8 @@ function render() {
   $('#board-side').classList.toggle('closed', sideClosed);
   $('#board-side').classList.toggle('filtering', !!(approved || merged || draftF || hiddenAuthors.length || repos.some((r) => hidden.includes(r)) || extra.some((f) => f.active)));
   $('#board-fold').textContent = sideClosed ? '›' : '‹';
-  const prs = all.filter((p) => isArchived(p) === archiveView && !hidden.includes(p.pr.repo) && !hiddenAuthors.includes(p.pr.author?.login)
-    && (approved === 'only' ? isApproved(p) : approved === 'exclude' ? !isApproved(p) : true)
-    && extra.every((f) => BOARD_VALUES[f.kind](p.pr).some((v) => !f.hid.includes(v)))
-    && (draftF === 'only' ? p.pr.isDraft : draftF === 'exclude' ? !p.pr.isDraft : true)
-    && (merged === 'only' ? isMerged(p) : merged === 'exclude' ? !isMerged(p) : true)).sort((a, b) => new Date(b.pr.updatedAt) - new Date(a.pr.updatedAt));
+  const passes = filterOf(view());
+  const prs = all.filter((p) => isArchived(p) === archiveView && passes(p)).sort((a, b) => new Date(b.pr.updatedAt) - new Date(a.pr.updatedAt));
   $('#edit-lanes').hidden = !!laneEdit;
   $('#stack-order').classList.toggle('primary', stackOrder);
   $('#lane-save').hidden = $('#lane-cancel').hidden = !laneEdit;
