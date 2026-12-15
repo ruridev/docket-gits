@@ -76,7 +76,7 @@ The **Requirements** tab takes a finished requirements document and turns it int
    - **Update** merges in the latest target branch and tests again.
    - **Gate**: changes to CI, dependencies, migrations, sign-in or permission files wait for you.
    - **Merge** of exactly the tested head, then a **report** of each done condition and what confirmed it.
-4. When a job needs you, the card says **Waiting for you** and names the button to press. **Start over** plans again on a new branch.
+4. When a job needs you, the card says **Waiting for you** and names the button to press. When a step fails, **Retry from** runs that step again and keeps what the steps before it made; **Start over** plans again on a new branch.
 
 To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:
 

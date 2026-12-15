@@ -229,7 +229,8 @@ function reqDecision(r) {
   return reqParts(r).map(({ repo, base, job: j, index }) => {
     if (!j) return '';
     const where = many ? `<b>${esc(repo)}</b>: ` : '';
-    if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: reqErrHtml(j.error) })}</p><div class="pending-actions"><button class="primary" data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
+    // Retry runs the failed step again with what the steps before it made; a start over plans again
+    if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: reqErrHtml(j.error) })}</p><div class="pending-actions"><button class="primary" data-req-held="retry" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.retry', { step: esc(reqStep(j.step, j)) })}</button><button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
     if (j.state !== 'held') return '';
     const risky = j.gate?.risky?.length && ['gate', 'risky_push'].includes(j.hold) ? `<p class="muted">${tr('req.risky', { files: j.gate.risky.map((f) => `<code>${esc(f)}</code>`).join(', ') })}</p>` : '';
     // Only tests that fail on the base branch too failed: which, where they are reported, and merge as it is or test again

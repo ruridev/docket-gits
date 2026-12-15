@@ -770,6 +770,11 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
  */
 function decideHeld(job, action) {
   const nope = () => { throw Object.assign(new Error('the job is not waiting for that'), { code: 'state' }); };
+  // A failed job runs its failed step again, keeping what the steps before it made (a start over plans again instead)
+  if (action === 'retry') {
+    if (job?.state !== 'failed') nope();
+    return { ...job, state: 'queued', error: null, endedAt: null };
+  }
   if (!job || job.state !== 'held') nope();
   if (action === 'approve') {
     if (job.hold === 'gate') return { ...job, state: 'queued', gate: { ...job.gate, approved: true } };

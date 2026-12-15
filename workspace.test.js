@@ -500,6 +500,15 @@ test("prepareFlowBranch: the flow's own branch from the base, its commits kept u
   const again = await prepareFlowBranch(req, branch, null, { workdir, home });
   assert.equal(sh(again.cwd, 'rev-parse', 'HEAD'), tip);
   assert.equal(sh(ws.clone, 'rev-parse', `refs/heads/${branch}`), tip);
+  // The base moved on the hosting before the first push: the commits still start where the branch did, so they are
+  // seen as new ones on it, not as history rewritten
+  sh(seed, 'commit', '-q', '--allow-empty', '-m', 'merged meanwhile');
+  sh(seed, 'push', '-q', origin, 'main');
+  for (const keep of [true, false]) {
+    const behind = await prepareFlowBranch(req, branch, null, { workdir, home, keep });
+    assert.equal(behind.startSha, base);
+    assert.equal(sh(behind.cwd, 'rev-parse', 'HEAD'), tip);
+  }
 
   // Pushed and moved on by the review loop: the next round starts at the branch on the hosting
   sh(ws.clone, 'push', '-q', 'origin', `${tip}:refs/heads/${branch}`);

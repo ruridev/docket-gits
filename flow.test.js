@@ -1103,3 +1103,21 @@ test('runRequirement: a wait after the plan comes once, after every repository p
     assert.equal(w.order.filter((s) => s.endsWith(':plan')).length, 2);
   }
 });
+
+test('decideHeld: a failed job is retried from the step it failed at, with its work kept', async () => {
+  const req = pinnedReq();
+  const w = world(req);
+  const push = w.deps.push;
+  let fails = 1;
+  w.deps.push = async (...a) => (fails-- > 0 ? Promise.reject(new Error('the commits do not build on the branch')) : push(...a));
+  let job = await runFlow(req, w.deps);
+  assert.deepEqual([job.state, job.step], ['failed', 'push']);
+  const commits = w.log.filter((l) => l[0] === 'code').length;
+  req.job = decideHeld(job, 'retry');
+  assert.deepEqual([req.job.state, req.job.step, req.job.error], ['queued', 'push', null]);
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  // The code step did not run again
+  assert.equal(w.log.filter((l) => l[0] === 'code').length, commits);
+  assert.throws(() => decideHeld(job, 'retry'), /not waiting/);
+});

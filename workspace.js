@@ -442,7 +442,8 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
 // The requirements flow's own branch (flow.js) in a worktree the server keeps between its steps, so commits a step
 // made wait there until they are pushed. branch: the flow's branch on the hosting (also its name in the clone).
 // pr: the flow's pull request once it is open: the worktree then follows its head (the loop pushes there), unless
-// keep (the commits of the last step are still to be pushed). Without pr it starts at origin's base branch.
+// keep (the commits of the last step are still to be pushed). Without pr it starts at origin's base branch, and once
+// made, startSha is where the branch left that base, even when the base moved on since.
 // Returns ws like prepareWorkspace, with startSha: the commit on the hosting the new commits build on
 async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), keep = false }) {
   const clone = await ensureClone(req.repo, { workdir, home });
@@ -451,8 +452,13 @@ async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), k
   return withLock(clone, async () => {
     await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${req.base}:refs/remotes/origin/${req.base}`]);
     if (pr) await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
-    const startSha = (await git(['-C', clone, 'rev-parse', `refs/remotes/origin/${pr ? branch : req.base}`])).trim();
+    let startSha = (await git(['-C', clone, 'rev-parse', `refs/remotes/origin/${pr ? branch : req.base}`])).trim();
     let adminDir = fs.existsSync(cwd) ? adminDirOf(gitDir, cwd) : null;
+    // Before the first push the branch's commits start where it left the base, which may have moved on the hosting since
+    if (adminDir && !pr) {
+      const fork = await git(['-C', clone, 'merge-base', `refs/heads/${branch}`, startSha]).catch(() => '');
+      if (fork.trim()) startSha = fork.trim();
+    }
     if (!adminDir) {
       fs.rmSync(cwd, { recursive: true, force: true });
       await git(['-C', clone, 'worktree', 'prune']);
