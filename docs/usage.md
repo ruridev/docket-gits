@@ -73,7 +73,7 @@ The **Requirements** tab takes a finished requirements document and turns it int
    - **Code** writes the tickets with tests and opens the pull request, as a draft.
    - **Review and fix**, then an **independent review** by a run that can't change the code.
    - **Tests** run the repository's test command. Failures and open findings start another round.
-   - **Update** merges in the latest target branch and tests again.
+   - **Update** merges in the latest target branch and tests again. When the repository has a pull request template, an AI then rewrites the pull request's description in it from the plan, tickets, rounds and tests (once per tested head).
    - **Gate**: changes to CI, dependencies, migrations, sign-in or permission files wait for you.
    - **Merge** of exactly the tested head (the draft is marked ready for review just before), then a **report** of each done condition and what confirmed it.
 4. When a job needs you, the card says **Waiting for you** and names the button to press. When a step fails, **Retry from** runs that step again and keeps what the steps before it made; **Start over** plans again on a new branch.

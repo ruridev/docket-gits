@@ -328,14 +328,17 @@ ${escapeXml(req.pinned.text)}
 </requirement>`;
 // The body of the flow's pull request: the issues it closes, then the plan; a part that does one issue says only its
 // issue, what it is stacked on and its tickets (numbered as in the repository's plan), not the rest of the plan
-function pullBody(req) {
+// text: the description an AI wrote in the repository's template (describe below); without it, the plan or the
+// part's tickets. The closing keywords, the stacked note and the pinned hash are docket-gits' own either way
+function pullBody(req, text = null) {
   const issues = req.job.issues || [];
   const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
   const foot = `\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
+  const stacked = req.track?.on != null && req.base !== req.track.root ? `Stacked on ${req.base}: the pull request of that branch merges first.` : '';
+  if (text) return `${[closes, stacked, text].filter(Boolean).join('\n\n')}${foot}`;
   if (req.track) {
-    const stacked = req.track.on != null && req.base !== req.track.root ? `\n\nStacked on ${req.base}: the pull request of that branch merges first.` : '';
     const tickets = (req.job.tickets || []).map((t, i) => `### ${req.track.tickets?.[i] ?? i + 1}. ${t.title}\n\n${t.body}`).join('\n\n');
-    return `${closes}${stacked}\n\n## Tickets\n\n${tickets}${foot}`;
+    return `${closes}${stacked ? `\n\n${stacked}` : ''}\n\n## Tickets\n\n${tickets}${foot}`;
   }
   const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
   return `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}${foot}`;
@@ -482,6 +485,40 @@ ${job.tickets.length ? ticketsText(job) : 'none'}${donechecks.showBlock(job.done
 ## How this run works
 - The current directory is the flow's branch of ${req.repo} at that head${job.pr?.url ? ` (${job.pr.url})` : ''}. Run what showing the result needs (its tests, the app, a browser, when this run may), and docket-act only reads here.
 - Don't commit, push or post: this step only shows what the change does.`,
+  describe: (req, job, template) => `Write the description of the pull request below in its repository's pull request template.
+
+<template>
+${String(template).replace(/<\/template>/gi, '')}
+</template>
+
+## The rules
+- Keep the template's headings as they are and fill each section, in the language the template is written in. Leave out its HTML comments, and a section it says to delete when it doesn't apply.
+- Write only what the record below says. A section it says nothing for: write that there is none, or what could not be checked.
+- Don't write closing keywords (Closes #n) or the note that this pull request is stacked on another: docket-gits adds them.${req.track ? `
+- This pull request does one issue of the requirement, ${req.track.issue.repo}#${req.track.issue.number} "${escapeXml(req.track.issue.title)}": describe its tickets only. The plan covers the whole requirement.` : ''}
+
+## The record
+- Requirement: ${escapeXml(req.title)} (${req.repo}, into ${req.base})
+- Pull request: ${job.pr?.url || 'none'}
+- Issues: ${(job.issues || []).map((i) => `${i.repo || req.repo}#${i.number} "${escapeXml(i.title || '')}" ${i.url || ''}`.trim()).join('; ') || 'none'}
+- Open points the plan decided: ${job.open?.length ? job.open.join('; ') : 'none'}
+- Tests: ${(() => { const t = job.rounds[job.rounds.length - 1]?.tests; return t ? `${t.pass ? 'passed' : 'failed'} (\`${t.command}\`)${t.output ? `, the last lines they printed:\n    ${t.output.split('\n').slice(-8).join('\n    ')}` : ''}` : 'not run'; })()}
+
+### The plan
+${job.plan || 'none'}
+
+### The tickets
+${job.tickets?.length ? ticketsText(job) : 'none'}
+
+### What each round did
+${job.rounds.map((r) => `Round ${r.round}:\n${r.code || 'no summary'}`).join('\n\n') || 'none'}
+
+## Answer
+Post nothing. End the answer with this block, the description as Markdown in body:
+
+<docket-describe>
+{"title":"One-line summary","body":"The description"}
+</docket-describe>`,
   report: (head, req, job) => `${head} the requirements flow below, for the user who started it
 
 ## What happened
@@ -804,6 +841,14 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             const carry = job.gate?.approved === true && job.gate.before === 'merge' && job.gate.sha === job.checks.sha;
             set({ refreshes: (job.refreshes || 0) + 1, checks: null, gate: carry ? { ...job.gate, sha: u.sha } : job.gate, step: 'test' });
             break;
+          }
+          // The tested head's pull request, described in the repository's template by an AI that only answers; without
+          // a template, or when it fails, the body stays as it is
+          if (job.pr?.number && deps.prTemplate && job.described !== job.checks?.sha) {
+            const template = await deps.prTemplate(req, job).catch(() => null);
+            const res = template ? await run('report', prompts.describe(req, job, template), { ws: null, pr: job.pr, mode: 'ask', tag: 'docket-describe' }).catch(() => null) : null;
+            const text = res?.ok ? String(res.answer?.body || '').trim() : '';
+            if (text) await deps.describePull(req, job.pr, pullBody(req, text)).then(() => set({ described: job.checks?.sha }), () => {});
           }
           // The tests passed on a head that holds the latest base: the user's look after the tests comes here
           if (next('test', after('update'))) return job;

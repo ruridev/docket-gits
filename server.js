@@ -2872,6 +2872,19 @@ function flowDeps(whole, index = 0) {
       const ws = await prWorktree(pr);
       return changedFiles(await git(['-C', ws.clone, 'diff', '--raw', '--no-renames', `refs/remotes/origin/${r.base}...${sha}`]), [...(Array.isArray(config.riskyPaths) ? config.riskyPaths : []), ...flow.MERGE_RISKY]);
     },
+    // The repository's pull request template at the tested head (GitHub's usual places), or null
+    prTemplate: async (r, job) => {
+      const ws = await prWorktree(job.pr);
+      for (const f of ['.github/pull_request_template.md', '.github/PULL_REQUEST_TEMPLATE.md', 'pull_request_template.md', 'PULL_REQUEST_TEMPLATE.md', 'docs/pull_request_template.md', 'docs/PULL_REQUEST_TEMPLATE.md']) {
+        const text = await git(['-C', ws.clone, 'show', `${job.checks.sha}:${f}`]).catch(() => '');
+        if (text.trim()) return text.slice(0, 20000);
+      }
+      return null;
+    },
+    describePull: async (r, pr, body) => {
+      await ghRest('PATCH', `repos/${pr.repo}/pulls/${pr.number}`, { body });
+      recordAct({ run: 'flow', repo: pr.repo, number: pr.number, action: 'edit', mine: true, outcome: 'sent', url: pr.url });
+    },
     // The update step: origin's latest base into the flow's branch at its pushed head, pushed as a merge commit
     refresh: async (r, job) => {
       if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');

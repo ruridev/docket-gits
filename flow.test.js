@@ -154,6 +154,52 @@ test('runFlow: plan, code, push, review loop, tests, gate, merge and report, mer
   assert.equal(mergeOpen(req, { repo: 'alice/shop', number: 12, mine: true, flow: req.id, headSha: SHA('1') }), false);
 });
 
+test('runFlow: with a pull request template, the tested head\'s pull request is described in it by an AI', async () => {
+  const req = pinnedReq();
+  const w = world(req);
+  const template = '## Overview\n\n## How to test\n';
+  const deps = {
+    ...w.deps,
+    prTemplate: async () => template,
+    run: async (role, prompt, opts) => (opts.tag === 'docket-describe'
+      ? (w.log.push(['describe-run', opts.mode]), w.prompts.push([role, prompt]), { ok: true, logName: 'describe', answer: { title: 'x', body: '## Overview\nAdds /hello.' } })
+      : w.deps.run(role, prompt, opts)),
+    describePull: async (r, p, body) => w.log.push(['describe', p.number, body]),
+  };
+  const job = await runFlow(req, deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.map((l) => l[0]), ['plan', 'code', 'push', 'loop', 'verify', 'test', 'refresh', 'describe-run', 'describe', 'merge', 'report']);
+  assert.equal(w.log.find((l) => l[0] === 'describe-run')[1], 'ask');
+  const body = w.log.find((l) => l[0] === 'describe')[2];
+  assert.match(body, /^## Overview\nAdds \/hello\./);
+  assert.match(body, /Opened by docket-gits for a requirement pinned at SHA-256/);
+  assert.equal(job.described, SHA('1'));
+  const prompt = w.prompts.find(([, p]) => p.includes('<template>'))[1];
+  assert.match(prompt, /## How to test/);
+  assert.match(prompt, /Route/);
+  // The same head is not described again
+  w.log.length = 0;
+  await runFlow({ ...req, job: { ...job, state: 'queued', step: 'update', merged: null } }, deps);
+  assert.ok(!w.log.some((l) => l[0] === 'describe-run'));
+});
+
+test('runFlow: with no template, or when describing fails, the pull request keeps its body and the flow goes on', async () => {
+  for (const [template, answer] of [[null, null], ['## Overview\n', { ok: false, error: 'boom' }]]) {
+    const req = pinnedReq();
+    const w = world(req);
+    const deps = {
+      ...w.deps,
+      prTemplate: async () => template,
+      run: async (role, prompt, opts) => (opts.tag === 'docket-describe' ? (w.log.push(['describe-run']), answer) : w.deps.run(role, prompt, opts)),
+      describePull: async () => w.log.push(['describe']),
+    };
+    const job = await runFlow(req, deps);
+    assert.equal(job.state, 'done', job.error);
+    assert.ok(!w.log.some((l) => l[0] === 'describe'));
+    assert.equal(w.log.some((l) => l[0] === 'describe-run'), template !== null);
+  }
+});
+
 test('runFlow: the log of the run going on is the job\'s live one, and joins its logs once the run ended', async () => {
   const req = pinnedReq();
   const w = world(req);
