@@ -267,11 +267,26 @@ function gitError(stderr) {
   return `${why.join('\n')}${why.length ? '\n' : ''}${last}`.slice(-1000);
 }
 
+// Pushes to GitHub over SSH when the user's gh does its git over SSH (gh config git_protocol), as the user's own pushes
+// go: the workspace's token then only reads, so a push isn't held to its OAuth scopes (a new branch whose workflow
+// files differ from the default branch's needs the workflow scope over https). BatchMode: a key that would ask for a
+// passphrase fails instead of waiting. Reads (fetch, ls-remote) stay on https with the token
+const pushArgs = (protocol) => (protocol === 'ssh' ? ['-c', 'url.git@github.com:.pushInsteadOf=https://github.com/', '-c', 'core.sshCommand=ssh -o BatchMode=yes'] : []);
+let gitProtocol = { value: '', at: 0 };
+function ghGitProtocol() {
+  if (Date.now() - gitProtocol.at < 5 * 60e3) return Promise.resolve(gitProtocol.value);
+  return new Promise((resolve) => execFile('gh', ['config', 'get', 'git_protocol', '-h', 'github.com'], { timeout: 10e3 }, (err, out) => {
+    gitProtocol = { value: err ? '' : String(out).trim(), at: Date.now() };
+    resolve(gitProtocol.value);
+  }));
+}
+
 async function git(args, opts = {}) {
   const env = await ghEnvNow();
+  const push = args.includes('push') ? pushArgs(await ghGitProtocol()) : [];
   return new Promise((resolve, reject) => {
     // Server-side git uses the workspace's GitHub login over https and never runs hooks
-    execFile('git', ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', '-c', 'core.hooksPath=/dev/null', ...args],
+    execFile('git', ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', '-c', 'core.hooksPath=/dev/null', ...push, ...args],
       { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024, ...opts },
       (err, stdout, stderr) => (err ? reject(new Error(gitError(stderr || err.message))) : resolve(stdout)));
   });
@@ -666,4 +681,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { gitError, setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { gitError, pushArgs, setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };

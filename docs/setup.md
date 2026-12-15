@@ -5,7 +5,7 @@
 - Node.js 22 or later.
 - macOS, Linux or Windows. On Linux, install `bubblewrap` and `socat` for the sandbox (for example `sudo apt install bubblewrap socat`). Without them, or where user namespaces are turned off, runs go without a sandbox, as on [Windows](#windows).
 - `git`.
-- For repositories on GitHub, the [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`. Not needed for a workspace on git only.
+- For repositories on GitHub, the [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`. Not needed for a workspace on git only. When `gh` does its git over SSH (`gh config get git_protocol` is `ssh`), docket-gits pushes over SSH too, with your SSH key and agent, like your own pushes; it reads over HTTPS with the `gh` login. A key that asks for a passphrase needs to be in the agent.
 - One AI agent, set up as you already use it:
   - **Claude Code** (`claude`), logged in.
   - **OpenCode** (`opencode`), with your own config, model and keys. Also install `ripgrep` (`rg`): inside the sandbox OpenCode can't download it.

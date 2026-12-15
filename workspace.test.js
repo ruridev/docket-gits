@@ -695,3 +695,21 @@ error: failed to push some refs to 'https://github.com/alice/shop.git'`);
   assert.equal(gitError(`${'remote: x\n'.repeat(200)}error: last`).length <= 1000, true);
   assert.match(gitError(`${'remote: x\n'.repeat(200)}error: last`), /error: last$/);
 });
+
+test('pushArgs: with gh set to ssh, pushes to GitHub go over SSH (no OAuth scope checks) and never prompt; reads stay on https', () => {
+  const { pushArgs } = require('./workspace');
+  assert.deepEqual(pushArgs('ssh'), ['-c', 'url.git@github.com:.pushInsteadOf=https://github.com/', '-c', 'core.sshCommand=ssh -o BatchMode=yes']);
+  assert.deepEqual(pushArgs('https'), []);
+  assert.deepEqual(pushArgs(''), []);
+  // git maps only pushes: the URL a fetch or ls-remote uses is the https one
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'push-'));
+  try {
+    execFileSync('git', ['init', '-q', tmp]);
+    execFileSync('git', ['-C', tmp, 'remote', 'add', 'origin', 'https://github.com/alice/shop.git']);
+    const get = (args) => execFileSync('git', [...pushArgs('ssh'), '-C', tmp, 'remote', ...args], { encoding: 'utf8' }).trim();
+    assert.equal(get(['get-url', '--push', 'origin']), 'git@github.com:alice/shop.git');
+    assert.equal(get(['get-url', 'origin']), 'https://github.com/alice/shop.git');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
