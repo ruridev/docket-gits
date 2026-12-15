@@ -5,12 +5,15 @@
 // names can't be read, or the output's own count of failures disagrees with them, nothing is known (null), and the
 // failures count as the change's like any other.
 
+// vitest's failure mark, which pnpm's own errors use too (`  × lock the package-manager engine store`): a name read
+// with it counts only when the output has vitest's count of failures as well
+const VITEST = /^\s*(?:×|✗) (.+?)(?: \d[\d.]* ?m?s)?$/;
 // One failing test per matching line: the name it gives
 const NAME_LINES = [
   /^\s*not ok \d+ - (.+?)(?:\s+#\s.*)?$/, // TAP (node --test --test-reporter=tap, tap, ava)
   /^\s*✖ (.+?) \(\d[\d.]*m?s\)$/, // node --test spec reporter
   /^\s*✕ (.+?)(?: \(\d[\d.]* ?m?s\))?$/, // jest
-  /^\s*(?:×|✗) (.+?)(?: \d[\d.]* ?m?s)?$/, // vitest
+  VITEST, // vitest
   /^FAILED (\S+)/, // pytest -rf summary
   /^\s*--- FAIL: (\S+)/, // go test
   /^rspec (\S+)/, // rspec's rerun list
@@ -18,7 +21,8 @@ const NAME_LINES = [
 // The output's own count of failed tests, where it gives one
 const COUNT_LINES = [
   /^\s*[ℹ#] fail (\d+)\s*$/, // node --test (spec: ℹ, tap: #)
-  /^Tests:.*?\b(\d+) failed\b/, // jest, vitest
+  /^Tests:.*?\b(\d+) failed\b/, // jest
+  /^\s*Tests\s+(\d+) failed\b/, // vitest
   /^=+ .*?\b(\d+) failed\b.* =+$/, // pytest
   /^\d+ examples?, (\d+) failures?\b/, // rspec
 ];
@@ -29,12 +33,14 @@ const NOT_NAMES = new Set(['failing tests:']);
 function failingTests(output) {
   const names = new Set();
   let count = null;
+  let vitest = false;
   for (const raw of String(output || '').split('\n')) {
     const line = raw.replace(/\r$/, '');
     for (const re of NAME_LINES) {
       const m = re.exec(line);
       if (m && !NOT_NAMES.has(m[1].trim())) {
         names.add(m[1].trim());
+        if (re === VITEST) vitest = true;
         break;
       }
     }
@@ -44,6 +50,7 @@ function failingTests(output) {
     }
   }
   if (!names.size) return null;
+  if (vitest && count === null) return null;
   if (count !== null && count !== names.size) return null;
   return [...names].sort();
 }

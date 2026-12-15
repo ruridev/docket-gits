@@ -23,11 +23,14 @@ test('failingTests: reads the names of the failed tests from the usual reporters
   assert.deepEqual(failingTests('  ✓ fine (2 ms)\n  ✕ breaks (3 ms)\nTests:       1 failed, 1 passed, 2 total'), ['breaks']);
   assert.deepEqual(failingTests('FAILED tests/test_x.py::test_y - assert 1 == 2\n==== 1 failed, 3 passed in 0.1s ===='), ['tests/test_x.py::test_y']);
   assert.deepEqual(failingTests('--- FAIL: TestSlug (0.00s)\nFAIL'), ['TestSlug']);
+  assert.deepEqual(failingTests(' × src/a.test.ts > breaks 3ms\n      Tests  1 failed | 2 passed (3)'), ['src/a.test.ts > breaks']);
 });
 
 test('failingTests: nothing is known when no name can be read or the output counts other than it names', () => {
   assert.equal(failingTests('Error: Cannot find module x'), null);
   assert.equal(failingTests(''), null);
+  // pnpm's own error, not a test: it never ran the tests
+  assert.equal(failingTests('Error: ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK\n\n  × lock the package-manager engine store\n  ╰─▶ Failed to open the store operation lock'), null);
   // The output was cut: it counts 7 failures but names only 2
   assert.equal(failingTests(nodeSpec(['a', 'b']).replace('ℹ fail 2', 'ℹ fail 7')), null);
 });

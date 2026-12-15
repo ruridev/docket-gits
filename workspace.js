@@ -557,11 +557,11 @@ function runTests(cwd, command, { env = process.env, extra = {}, timeoutMs = 20 
   if (!command || !command.trim()) return Promise.resolve({ ok: false, skipped: 'command' });
   if (!sandbox && !unfenced) return Promise.resolve({ ok: false, skipped: 'sandbox' });
   const tmp = path.join(home, 'tmp', 'tests');
-  for (const dir of [tmp, path.join(home, 'cache')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const dir of [tmp, path.join(home, 'cache'), ...(sandbox ? PNPM_LOCKS : [])]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const base = Object.fromEntries(Object.entries(agentEnv(env, { home, extra })).filter(([k]) => !/^(ANTHROPIC_|CLAUDE_|AWS_|GOOGLE_|VERTEX_|CLOUD_ML_)/.test(k) || k in extra));
   // unfenced: run it without the sandbox, as the user (runmode.js: none here), as a setup command does
   if (!sandbox) return runCommand(shellOf(command), { cwd, env: { ...base, CI: 'true', TMPDIR: tmp, TEMP: tmp, TMP: tmp }, timeoutMs, lines: Infinity });
-  const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp], denyWrite: [path.join(cwd, '.git')], ports: localhost ? jail.localPorts() : [] });
+  const [cmd, args] = jail.wrap('/bin/sh', ['-c', command], { denyRead: sandbox.denyRead, allowWrite: [cwd, path.join(home, 'cache'), tmp, ...PNPM_LOCKS], denyWrite: [path.join(cwd, '.git')], ports: localhost ? jail.localPorts() : [] });
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: { ...base, CI: 'true', TMPDIR: tmp }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';

@@ -435,7 +435,8 @@ test('runTests: in the sandbox the tests reach local ports only when the setting
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-tests-'));
   const { wrap, localPorts } = jail;
   const seen = [];
-  jail.wrap = (cmd, args, opts) => (seen.push(opts.ports), [process.execPath, ['-e', 'process.exit(0)']]);
+  const writes = [];
+  jail.wrap = (cmd, args, opts) => (seen.push(opts.ports), writes.push(opts.allowWrite), [process.execPath, ['-e', 'process.exit(0)']]);
   jail.localPorts = () => [5432];
   t.after(() => {
     Object.assign(jail, { wrap, localPorts });
@@ -444,6 +445,8 @@ test('runTests: in the sandbox the tests reach local ports only when the setting
   assert.equal((await runTests(home, 'npm test', { sandbox: { denyRead: [] }, localhost: true, home })).ok, true);
   assert.equal((await runTests(home, 'npm test', { sandbox: { denyRead: [] }, home })).ok, true);
   assert.deepEqual(seen, [[5432], []]);
+  // pnpm takes its store locks in fixed folders under /tmp, as in setup
+  for (const dir of require('./workspace').PNPM_LOCKS) assert.ok(writes[0].includes(dir), dir);
 });
 
 test('agentSettings: a Claude run never has Claude Code delete old sessions, fenced or not', () => {
