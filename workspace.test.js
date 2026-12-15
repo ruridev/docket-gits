@@ -677,3 +677,21 @@ test('workspaceNote: a run stops only the processes it started, by PID, and star
   assert.doesNotMatch(bare, /Commands run in a sandbox|nohup/);
   assert.match(workspaceNote(ws, pr, { fence: false, platform: 'linux' }), /"command &", note their PID/);
 });
+
+test('gitError: a failed git keeps why the hosting refused it, not only its last line', () => {
+  const { gitError } = require('./workspace');
+  const stderr = `remote: error: GH013: Repository rule violations found for refs/heads/x.
+remote: - Push cannot contain secrets
+remote:
+To https://github.com/alice/shop.git
+ ! [remote rejected] abc -> x (push declined due to repository rule violations)
+hint: See the hint
+error: failed to push some refs to 'https://github.com/alice/shop.git'`;
+  assert.equal(gitError(stderr), `remote: error: GH013: Repository rule violations found for refs/heads/x.
+remote: - Push cannot contain secrets
+ ! [remote rejected] abc -> x (push declined due to repository rule violations)
+error: failed to push some refs to 'https://github.com/alice/shop.git'`);
+  assert.equal(gitError('fatal: not a git repository\n'), 'fatal: not a git repository');
+  assert.equal(gitError(`${'remote: x\n'.repeat(200)}error: last`).length <= 1000, true);
+  assert.match(gitError(`${'remote: x\n'.repeat(200)}error: last`), /error: last$/);
+});

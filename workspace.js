@@ -258,13 +258,22 @@ async function ghEnvNow() {
   }
 }
 
+// A failed git's message: why the hosting refused it (its "remote:" and " ! " lines) above the last line, without
+// hints or blank remote lines, at most 1000 characters (the last line kept)
+function gitError(stderr) {
+  const lines = String(stderr || '').trim().split('\n');
+  const last = lines.pop();
+  const why = lines.filter((l) => /^remote: \S|^ ! /.test(l));
+  return `${why.join('\n')}${why.length ? '\n' : ''}${last}`.slice(-1000);
+}
+
 async function git(args, opts = {}) {
   const env = await ghEnvNow();
   return new Promise((resolve, reject) => {
     // Server-side git uses the workspace's GitHub login over https and never runs hooks
     execFile('git', ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', '-c', 'core.hooksPath=/dev/null', ...args],
       { env: { ...env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 64 * 1024 * 1024, ...opts },
-      (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim().split('\n').pop())) : resolve(stdout)));
+      (err, stdout, stderr) => (err ? reject(new Error(gitError(stderr || err.message))) : resolve(stdout)));
   });
 }
 
@@ -657,4 +666,4 @@ async function removeWorkspace(pr, { workdir, home = homeNow() }) {
   });
 }
 
-module.exports = { setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
+module.exports = { gitError, setupEnvOf, windowsEnv, commitIdentity, prepareFlowBranch, removeFlowBranch, mergeBase, holdsBase, runTests, HOME, shellOf, ghEnvNow, actBinOf, commitWrites, commitDenies, REGISTRIES, SECRET_PATHS, agentKeyFiles, denyPath, denyPaths, deniedPaths, PNPM_LOCKS, workspaceNote, agentEnv, runEnv, runTmpOf, agentSettings, agentToolDeny, agentArgs, ruleAbs, findClone, ensureClone, adminDirOf, prepareWorkspace, removeWorkspace, runSetup, withLock, worktreeOf, branchOf, git };
