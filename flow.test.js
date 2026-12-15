@@ -1016,3 +1016,18 @@ test('leftOpen: a start over never closes the tracked issue', () => {
   const job = { ...newJob(), issues: [{ number: 8, source: true, tracked: true }, { number: 4 }] };
   assert.deepEqual(leftOpen(job).issues, [4]);
 });
+
+test('runFlow: each drafted issue gets the tickets it names under its body, and the plan asks for a full plan in it', async () => {
+  const req = trackedReq();
+  const w = world(req, { drafts: [{ title: 'API', body: 'The plan of the API', tickets: [1, 9, 'x'], children: [{ title: 'Sheet', body: '', tickets: [1] }] }, { title: 'Screen', body: 'Only text' }] });
+  const drafted = [];
+  const job = await runFlow(req, { ...w.deps, draftIssues: async (r, list) => (drafted.push(...list), { project: 'p', file: 'f.md' }) });
+  assert.equal(job.hold, 'roadmap');
+  // Ticket numbers past the list, or not numbers, are left out
+  assert.equal(drafted[0].body, 'The plan of the API\n\n## Tickets\n\n### 1. Route\n\nAdd it');
+  assert.equal(drafted[0].children[0].body, '## Tickets\n\n### 1. Route\n\nAdd it');
+  assert.equal(drafted[1].body, 'Only text');
+  const plan = w.prompts.find((p) => p[0] === 'plan')[1];
+  assert.match(plan, /development plan/);
+  assert.match(plan, /"tickets"/);
+});

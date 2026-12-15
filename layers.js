@@ -86,6 +86,7 @@ const OUTPUTS = {
           const here = `${at}${i + 1}`;
           if (!n || typeof n !== 'object' || !isText(n.title) || !n.title.trim()) return `issue ${here} has no title`;
           if (n.children !== undefined && !Array.isArray(n.children)) return `issue ${here}'s children is not a list`;
+          if (n.tickets !== undefined && !Array.isArray(n.tickets)) return `issue ${here}'s tickets is not a list`;
           const deeper = bad(n.children || [], `${here}.`);
           if (deeper) return deeper;
         }

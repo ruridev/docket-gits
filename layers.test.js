@@ -304,4 +304,6 @@ test('checkAnswer: the plan\'s issues to draft, when given, are a list of titled
   assert.match(checkAnswer('plan', { ...base, issues: {} }), /issues is not a list/);
   assert.match(checkAnswer('plan', { ...base, issues: [{ body: 'x' }] }), /issue 1 has no title/);
   assert.match(checkAnswer('plan', { ...base, issues: [{ title: 'A', children: [{ title: '' }] }] }), /issue 1\.1 has no title/);
+  assert.equal(checkAnswer('plan', { ...base, issues: [{ title: 'A', tickets: [1] }] }), null);
+  assert.match(checkAnswer('plan', { ...base, issues: [{ title: 'A', tickets: 1 }] }), /issue 1's tickets is not a list/);
 });

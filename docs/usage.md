@@ -80,7 +80,7 @@ The **Requirements** tab takes a finished requirements document and turns it int
 
 To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:
 
-- The plan drafts the issues it splits the work into under that issue on the **Roadmap**, and waits. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
+- The plan drafts the issues it splits the work into under that issue on the **Roadmap**, each with its development plan and its tickets in the body, and waits. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
 - Every repository's pull request is linked to the issue's **Development**, whatever branch it merges into.
 - Each repository's report goes on the issue, and the last one closes it.
 

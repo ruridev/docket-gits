@@ -259,8 +259,18 @@ const draftBlock = (req) => {
   const t = trackedIssue(req);
   if (!t || req.job?.draft) return '';
   return `\n\n## Issues to track the work in
-The user tracks this requirement in the issue ${t.repo}#${t.number}. Propose the issues to track ${req.span ? `this part's work (in ${req.repo})` : 'the work'} in under it: a few, each a piece someone reviews on its own (a screen, an API, ...), not one per ticket. They go on the user's roadmap as drafts, which the user reviews and edits before any is made. Give them in your answer's \`issues\`: [{ "title": "...", "body": "what it covers", "children": [] }], or [] when the issue itself is enough.`;
+The user tracks this requirement in the issue ${t.repo}#${t.number}. Propose the issues to track ${req.span ? `this part's work (in ${req.repo})` : 'the work'} in under it: a few, each a piece someone reviews on its own (a screen, an API, ...), not one per ticket. They go on the user's roadmap as drafts, which the user reviews and edits before any is made, and the people who review the work read them.
+Write each body as that issue's development plan, in Markdown, so it can be reviewed without this run: why it is needed, what changes where (files, classes, the API's shape, screens), the done conditions, the tests, and what the requirement left open and what you decided. Follow how the repository's own rules (AGENTS.md and the like) say to write issues, when they do. Name the tickets that belong to each issue by their numbers in \`tickets\` (each ticket in one issue): docket-gits adds them under the body, so don't copy them into it.
+Give them in your answer's \`issues\`: [{ "title": "...", "body": "the development plan", "tickets": [1, 2], "children": [] }], or [] when the issue itself is enough.`;
 };
+
+// The drafted issues with the tickets each names (1-based, as the plan numbered them) under its body
+const withTickets = (drafts, tickets) => drafts.map((d) => {
+  const own = (Array.isArray(d.tickets) ? d.tickets : []).filter((n) => Number.isInteger(n) && n >= 1 && n <= tickets.length);
+  const list = own.map((n) => `### ${n}. ${tickets[n - 1].title}\n\n${tickets[n - 1].body}`.trim()).join('\n\n');
+  const body = [typeof d.body === 'string' ? d.body.trim() : '', list && `## Tickets\n\n${list}`].filter(Boolean).join('\n\n');
+  return { ...d, body, children: withTickets(Array.isArray(d.children) ? d.children : [], tickets) };
+});
 
 const prompts = {
   // Before the start gate: the draft (not pinned yet) against the workspace's content checks
@@ -469,7 +479,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           // The issues the plan proposes go on the roadmap as drafts, once; the user reviews and applies them there
           const drafts = Array.isArray(res.answer.issues) ? res.answer.issues : [];
           if (tracked && !job.draft && drafts.length) {
-            const made = await deps.draftIssues(req, drafts);
+            const made = await deps.draftIssues(req, withTickets(drafts, job.tickets));
             if (made.error) set({ issueError: String(made.error).slice(0, 500) });
             else {
               set({ draft: { project: made.project, file: made.file, count: drafts.length }, step: after(entry.id) });
