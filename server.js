@@ -907,6 +907,49 @@ async function createPlanFromIssue(url, { file, repo, number }) {
   writePlan(url, file, plan);
 }
 
+// The issues the requirements flow's plan proposes (flow.js draftIssues), added under the tracked issue's node as drafts:
+// nodes without an issue, which the user reviews and applies on the roadmap. Levels past the md's depth are left out.
+// Returns false when the plan doesn't hold the issue
+function addDrafts(plan, tracked, drafts) {
+  const all = flatten(plan.nodes);
+  const hit = all.find(({ node }) => node.issue === tracked.number && String(node.repo || plan.repo).toLowerCase() === tracked.repo.toLowerCase());
+  if (!hit) return false;
+  let depth = 1;
+  for (let p = hit.parent; p; p = all.find(({ node }) => node === p).parent) depth += 1;
+  const nodeOf = (d, level) => ({ title: String(d.title).replace(/\s+/g, ' ').trim().slice(0, 256), body: typeof d.body === 'string' ? d.body : '', issue: null, repo: null, start: null, end: null, assignees: [], labels: [], milestone: null, sprint: null,
+    children: level < MAX_DEPTH && Array.isArray(d.children) ? d.children.map((c) => nodeOf(c, level + 1)) : [] });
+  if (depth >= MAX_DEPTH) return false;
+  hit.node.children.push(...drafts.map((d) => nodeOf(d, depth + 1)));
+  return true;
+}
+
+// The drafts go into the plan that already holds the tracked issue, in any of the workspace's Projects; else into a
+// new plan made from the issue in the first Project. Resolves to { project, file } or { error }
+async function draftIssues(req, drafts) {
+  const tracked = flow.trackedIssue(req);
+  const key = `${tracked.repo}#${tracked.number}`.toLowerCase();
+  const into = async (project, file, make) => withPlanLock(project, file, async () => {
+    if (make) await createPlanFromIssue(project, { file, repo: tracked.repo, number: tracked.number });
+    const { plan } = planDoc(project, file);
+    if (!addDrafts(plan, tracked, drafts)) throw new Error(`the plan ${file} has no room under ${tracked.repo}#${tracked.number}`);
+    writePlan(project, file, { ...plan, status: 'draft' });
+  });
+  try {
+    for (const project of config.projects || []) {
+      const found = listPlans(project).plans.find((p) => p.issues.some((k) => k.toLowerCase() === key));
+      if (found) return (await into(project, found.file, false), { project, file: found.file });
+    }
+    const project = (config.projects || [])[0];
+    if (!project) return { error: 'no GitHub Project is set for the roadmap, so the issues were not drafted' };
+    let file = `issue-${tracked.number}.md`;
+    for (let i = 2; fs.existsSync(planFile(project, file)); i++) file = `issue-${tracked.number}-${i}.md`;
+    await into(project, file, true);
+    return { project, file };
+  } catch (e) {
+    return { error: `drafting the issues on the roadmap failed: ${e.params?.message || e.message || e.code}` };
+  }
+}
+
 // Fetch issues for level `level` (1-based) of the plan. They're written to md when saved from the UI
 async function importIssue(url, file, { repo, number, level }) {
   const { plan } = planDoc(url, file);
@@ -2728,11 +2771,22 @@ function flowDeps(whole, index = 0) {
       if (gitOnlyNow()) return { repo: req.repo, number: null, url: null, head: branch, base: req.base, author: { login: null } };
       const issues = req.job.issues || [];
       const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
-      const closes = issues.filter((i) => i.source).map((i) => `Closes #${i.number}`).join('\n');
+      const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
       const body = `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
       const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.title, head: branch, base: req.base, body });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
-      return { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
+      const opened = { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
+      // The tracked issue's Development links the pull request whatever branch it targets (a closing keyword alone links
+      // only those into the default branch)
+      const tracked = flow.trackedIssue(req);
+      if (!tracked) return opened;
+      try {
+        const issue = await ghRest('GET', `repos/${tracked.repo}/issues/${tracked.number}`);
+        await ghql('mutation($issue: ID!, $pr: ID!) { addCloseIssueReferences(input: { issueId: $issue, pullRequestIds: [$pr] }) { clientMutationId } }', { issue: issue.node_id, pr: made.node_id });
+        return opened;
+      } catch (e) {
+        return { ...opened, linkError: `the pull request is not linked to ${tracked.repo}#${tracked.number}: ${String(e.message || e).trim().split('\n').pop().slice(0, 300)}` };
+      }
     },
     test: async (ws, r) => {
       const command = String(config.repos[r.repo]?.test || '').trim();
@@ -2786,18 +2840,23 @@ function flowDeps(whole, index = 0) {
       }
       return { issues };
     },
-    closeIssues: async (r, list, text) => {
+    // keep: numbers that get the report and stay open. An issue of another repository (the tracked one) is written in
+    // its own: docket-act's rule holds the flow to that repository and to these issues
+    closeIssues: async (r, list, text, keep = []) => {
       const issues = list.map((i) => ({ ...i }));
-      const own = { repo: r.repo, flow: r.id, flowRepo: r.repo, issues: issues.map((i) => i.number) };
       for (const i of issues.filter((x) => !x.closed)) {
-        for (const [action, input] of [['issue-comment', { body: `${text}\n\n---\nReport of docket-gits' requirements flow.` }], ['issue-close', {}]]) {
+        const repo = i.repo || r.repo;
+        const own = { repo, flow: r.id, flowRepo: repo, issues: issues.filter((x) => (x.repo || r.repo) === repo).map((x) => x.number) };
+        const steps = [['issue-comment', { body: `${text}\n\n---\nReport of docket-gits' requirements flow.` }], ...(keep.includes(i.number) ? [] : [['issue-close', {}]])];
+        for (const [action, input] of steps) {
           const done = await act.issueChecked(action, { ...own, number: i.number }, input, { hosting: hostingNow(), record: recordAct });
           if (!done.ok) return { issues, error: done.error };
         }
-        i.closed = true;
+        if (!keep.includes(i.number)) i.closed = true;
       }
       return { issues };
     },
+    draftIssues: (r, list) => draftIssues(r, list),
     merge: async (pr, sha, r) => {
       // Only a head that holds origin's latest base was tested as it will be merged
       const clone = await ensureClone(r.repo, { workdir });
@@ -3863,4 +3922,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { addDrafts, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

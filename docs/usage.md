@@ -78,6 +78,12 @@ The **Requirements** tab takes a finished requirements document and turns it int
    - **Merge** of exactly the tested head, then a **report** of each done condition and what confirmed it.
 4. When a job needs you, the card says **Waiting for you** and names the button to press. **Start over** plans again on a new branch.
 
+To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:
+
+- The plan drafts the issues it splits the work into under that issue on the **Roadmap**, and waits. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
+- Every repository's pull request is linked to the issue's **Development**, whatever branch it merges into.
+- Each repository's report goes on the issue, and the last one closes it.
+
 Each repository needs a **test command** (**Settings → Claude settings**). Without one, nothing is merged.
 
 You can add or reorder steps, wait for yourself after any step, pick the AI per step, and set the merge method under **Settings → Requirements flow**. A requirement can also span several repositories; each gets its own branch, pull request and checks.

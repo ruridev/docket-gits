@@ -22,6 +22,9 @@
 //     check: null, or the requirement checks on the draft (flowsettings.js flowViews), before the start gate:
 //       { status: 'running' | 'failed' | 'done', hash: the draft's hash it checked, questions: [{ id, name, how,
 //       required, title?, text?, why?, quote? }], passed: [{ name, verdict: 'present' | 'na', note }], error, log, at }
+//     from: undefined, or where it came from: { issue: { repo, number, url } } the issue the user tracks it in (its pull
+//       requests are linked to it, and the plan drafts issues under it on the roadmap), or, for one docket-gits made
+//       for failures it met, { requirement, names, issue } (server.js reportUnrelated)
 //     answers: the answers to the questions, as pinned: { [question id]: text }, skipped: [question ids]
 //     job: null, or the flow's job (flow.js)
 
@@ -37,6 +40,7 @@ const KINDS = ['paste', 'file', 'mcp'];
 const REPO = /^(?!\.+\/)[\w.-]+\/(?!\.+$)[\w.-]+$/;
 // A branch name git accepts, without anything a command line could take for an option
 const BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)[\w./-]{1,200}$/;
+const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d{0,9})\/?$/;
 
 const hashOf = (text) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 const newId = () => `r${Date.now().toString(36)}${crypto.randomBytes(3).toString('hex')}`;
@@ -67,10 +71,18 @@ function create(input = {}, now = Date.now()) {
   });
   const names = [repo, ...more.map((m) => m.repo)].map((r) => r.toLowerCase());
   if (new Set(names).size !== names.length) fail('each repository may be named only once');
+  // The issue the user tracks it in: written to by the flow, so only one of the requirement's own owner
+  let issue = null;
+  if (typeof input.issue === 'string' && input.issue.trim()) {
+    const m = ISSUE_URL.exec(input.issue.trim()) || fail("the issue's URL must be https://github.com/owner/name/issues/number");
+    if (!REPO.test(m[1]) || m[1].split('/')[0].toLowerCase() !== repo.split('/')[0].toLowerCase()) fail("the issue must belong to the same owner as the repository");
+    issue = { repo: m[1], number: Number(m[2]), url: `https://github.com/${m[1]}/issues/${m[2]}` };
+  }
   return {
     id: newId(), title, repo, base, more, mergeMode: null,
     source: { kind, name: clip(input.name, 200).trim(), ref: kind === 'mcp' ? ref : '' },
     draft: kind === 'mcp' ? '' : text, pinned: null, reading: null, check: null, job: null, createdAt: now,
+    ...(issue && { from: { issue } }),
   };
 }
 

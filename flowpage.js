@@ -248,11 +248,13 @@ function reqDecision(r) {
       <div class="pending-actions"><button class="primary" data-req-held="resume" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.testAgain')}</button>
       <button data-req-held="approve" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.ownFailures')}</button></div></div>`;
     }
-    const approve = ['gate', 'risky_push', 'human'].includes(j.hold);
-    const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : j.hold === 'human' ? 'rf.goOn' : 'req.resume';
+    const approve = ['gate', 'risky_push', 'human', 'roadmap'].includes(j.hold);
+    const label = j.hold === 'gate' ? 'req.approveMerge' : j.hold === 'risky_push' ? 'req.approvePush' : ['human', 'roadmap'].includes(j.hold) ? 'rf.goOn' : 'req.resume';
+    // The issues the plan drafted: open their plan on the roadmap to review and apply them
+    const roadmap = j.hold === 'roadmap' && j.draft ? `<button data-req-roadmap="${esc(j.draft.file)}" data-req-project="${esc(j.draft.project)}">${tr('rf.openRoadmap')}</button>` : '';
     const stuck = j.hold === 'repeat' && j.stuck?.length ? `<ul>${j.stuck.map((s) => `<li>${failureHtml(s)}</li>`).join('')}</ul>` : '';
     return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}${stuck}
-      <div class="pending-actions"><button class="primary" data-req-held="${approve ? 'approve' : 'resume'}" data-req="${esc(r.id)}" data-req-part="${index}">${tr(label)}</button>
+      <div class="pending-actions">${roadmap}<button class="primary" data-req-held="${approve ? 'approve' : 'resume'}" data-req="${esc(r.id)}" data-req-part="${index}">${tr(label)}</button>
       <button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
   }).join('');
 }
@@ -264,14 +266,15 @@ const evidenceHtml = (j) => (j.evidence?.items?.length ? `<h4>${tr('rf.evidence'
 function reqTabBody(r, tab, part) {
   const j = part.job;
   if (!j) return '';
-  const issues = `${j.issues?.length ? `<p>${tr('req.issues', { list: j.issues.map((i) => `<a href="${esc(safeUrl(i.url))}" target="docket-viewer">#${esc(i.number)}</a>`).join(', ') })}</p>` : ''}${j.issueError ? `<p class="muted">${tr('req.issueError', { msg: esc(j.issueError) })}</p>` : ''}`;
+  const issues = `${j.issues?.length ? `<p>${tr('req.issues', { list: j.issues.map((i) => `<a href="${esc(safeUrl(i.url))}" target="docket-viewer">${i.repo && i.repo !== part.repo ? esc(i.repo) : ''}#${esc(i.number)}</a>`).join(', ') })}</p>` : ''}${j.issueError ? `<p class="muted">${tr('req.issueError', { msg: esc(j.issueError) })}</p>` : ''}`;
   if (tab === 'report') {
     return `${j.merged ? `<p>${j.pr ? `${reqPrHtml(part.repo, j.pr)} ` : ''}${tr('req.merged', { sha: esc(String(j.merged.sha).slice(0, 7)) })}</p>` : ''}
       ${j.report ? `<h4>${esc(j.report.title)}</h4><div class="pending-body req-text">${esc(j.report.body)}</div>` : `<p class="muted">${tr('rf.noReport')}</p>`}${evidenceHtml(j)}${issues}`;
   }
   if (tab === 'requirement') {
     const answered = Object.keys(r.answers || {}).length;
-    return `<p class="muted">${tr('req.pinned', { hash: esc(r.pinned.hash.slice(0, 12)) })}${answered || r.skipped?.length ? ` ${tr('rf.answered', { n: answered, s: r.skipped?.length || 0 })}` : ''}</p>
+    const tracked = r.from?.issue && !r.from.requirement ? r.from.issue : null;
+    return `${tracked ? `<p>${tr('req.tracked', { link: `<a href="${esc(safeUrl(tracked.url))}" target="docket-viewer">${esc(tracked.repo)}#${esc(tracked.number)}</a>` })}</p>` : ''}<p class="muted">${tr('req.pinned', { hash: esc(r.pinned.hash.slice(0, 12)) })}${answered || r.skipped?.length ? ` ${tr('rf.answered', { n: answered, s: r.skipped?.length || 0 })}` : ''}</p>
       <div class="pending-body req-text">${esc(r.pinned.text)}</div>`;
   }
   if (tab === 'plan') {
@@ -342,6 +345,7 @@ function openReqNew() {
       <div class="form-row"><label>${tr('repo')}</label><select data-reqf="repo">${repos.map((r) => `<option>${esc(r)}</option>`).join('')}</select></div>
       <div class="form-row"><label>${tr('req.base')}</label><input data-reqf="base" value="${esc(baseOf(repos[0]))}" spellcheck="false"></div>
       <div class="form-row"><label>${tr('req.more')}</label><textarea data-reqf="more" rows="2" spellcheck="false" placeholder="${esc(tr('req.morePh'))}"></textarea></div>
+      <div class="form-row"><label>${tr('req.issue')}</label><input data-reqf="issue" spellcheck="false" placeholder="${esc(tr('req.issuePh'))}" title="${esc(tr('req.issueHelp'))}"></div>
       <div class="form-row"><label>${tr('req.title')}</label><input data-reqf="title" maxlength="200" placeholder="${esc(tr('req.titlePh'))}"></div>
       <div class="form-row"><label>${tr('req.from')}</label><select data-reqf="kind"><option value="paste">${tr('req.kind.paste')}</option><option value="file">${tr('req.kind.file')}</option><option value="mcp" ${mcp ? '' : 'disabled'}>MCP${mcp ? ` (${esc(board.config.flowMcp.name)})` : ''}</option></select></div>
       <div data-reqf-for="paste"><textarea data-reqf="text" rows="12" spellcheck="false" placeholder="${esc(tr('req.textPh'))}"></textarea></div>
@@ -393,8 +397,17 @@ const readFileText = (file) => new Promise((resolve, reject) => {
 // The hash the start gate pins: of exactly the text on screen (SHA-256 hex, as the server computes it)
 const sha256Hex = async (text) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-req-open], [data-flow-log], [data-req-new], [data-req-attn], [data-req-tab], [data-req-part-tab], #req-dlg [data-close], #req-new-dlg [data-close], [data-req-add], [data-req-start], [data-req-save], [data-req-check], [data-req-held], [data-req-restart], [data-req-del], [data-req-read]');
+  const t = ev.target.closest('[data-req-open], [data-flow-log], [data-req-new], [data-req-attn], [data-req-tab], [data-req-part-tab], #req-dlg [data-close], #req-new-dlg [data-close], [data-req-add], [data-req-start], [data-req-save], [data-req-check], [data-req-held], [data-req-restart], [data-req-del], [data-req-read], [data-req-roadmap]');
   if (!t) return;
+  // The roadmap opens the plan the flow drafted issues in (plan.js keeps the open plan per Project)
+  if (t.dataset.reqRoadmap) {
+    plSet('project', t.dataset.reqProject);
+    plSet(`file:${t.dataset.reqProject}`, t.dataset.reqRoadmap);
+    reqOpen = null;
+    if ($('#req-dlg').open) $('#req-dlg').close();
+    location.hash = '#plan';
+    return;
+  }
   if (t.dataset.reqOpen) return openReqDialog(t.dataset.reqOpen);
   if (t.dataset.flowLog) return openLogAt(`/api/flow/log?id=${encodeURIComponent(t.dataset.flowReq)}&log=${encodeURIComponent(t.dataset.flowLog)}`);
   if (t.matches('[data-req-new]')) return openReqNew();
@@ -437,6 +450,7 @@ document.addEventListener('click', async (ev) => {
     // Further repositories, one a line: owner/name and the branch to merge into (main when left out)
     const more = f('more').value.split('\n').map((l) => l.trim().split(/\s+/)).filter((w) => w[0]).map(([repo, base]) => ({ repo, base: base || baseOf(repo) }));
     if (more.length) body.more = more;
+    if (f('issue').value.trim()) body.issue = f('issue').value.trim();
     if (kind === 'paste') body.text = f('text').value;
     if (kind === 'mcp') body.ref = f('ref').value.trim();
     if (kind === 'file') {

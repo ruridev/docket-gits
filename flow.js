@@ -42,6 +42,10 @@
 // merge moves the base branch to exactly the checked head (hosting.js gitOnly), never forced. With issues on (flowIssues,
 // on a hosting that has them), the plan's tickets become issues of the repository (act.issueChecked: only the flow's own);
 // the report goes on each and closes it. Writing them failing doesn't stop the flow: issueError says why.
+// A requirement the user tracks in an issue of theirs (requirements.js from.issue) makes no tickets' issues: each part's
+// pull request is linked to that issue, the plan drafts the issues to track the work in under it on the roadmap (once
+// per part, the user reviews and applies them there; hold 'roadmap'), each part's report goes on it, and the last
+// part's closes it. A start over never closes it.
 // A requirement can span several repositories (requirements.js more), worked one after another in the order the user
 // gave (runRequirement): each a part with its own job, branch and pull request, planned knowing the plans before it.
 // Merge mode "together" (the default, pinned with the text when it starts) merges none until every part is through its
@@ -54,7 +58,9 @@
 //     steps: the list of steps it runs (flowsteps.js; a job of before has none and runs docket-gits' own), round, warn, attempt,
 //     ready: waiting for the requirement's other parts (merge mode together), at the step it stopped before,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
-//     issues: [{ number, url, title, closed }] the tickets' issues, issueError: why writing them failed,
+//     issues: [{ number, url, title, closed, repo, source, tracked }] the tickets' issues (source: the issue the
+//     requirement came from; tracked: one the user gave), issueError: why writing them failed,
+//     draft: null | { project, file, count } the issues the plan drafted on the roadmap (kept when it starts over),
 //     rounds: [{ round, code, findings: [{ severity, title, path, line, by: 'loop' | 'verify' (none: loop) }],
 //       verify: undefined | 'skipped' | { by: the AI's name or null (the workspace's), same: the code or loop step's AI too },
 //       tests: { pass, command, output, sha,
@@ -91,13 +97,14 @@ const MERGE_MODES = ['together', 'each'];
 // base_unknown: tests failed, and whether they fail on the base branch too can't be told (job.baseUnknown: { why: 'run'
 //   (its tests didn't run, error) | 'names' (the failing tests' names can't be read) })
 // repeat: the same failure came back after a round that checked the premise of the fixes before it (job.stuck: which)
+// roadmap: the plan drafted issues on the roadmap (job.draft), for the user to review and apply there
 // A run's failure that passes by itself: the model server or the provider dropped the connection, timed out, or was
 // busy or limited for a while. The step runs again after each of these waits (ms) before it fails
 const PASSING = /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|socket hang up|socket connection was closed|fetch failed|overloaded|rate.?limit|too many requests|\b(429|502|503|504|529)\b|temporarily unavailable/i;
 const passing = (error) => typeof error === 'string' && PASSING.test(error);
 const RETRY_WAITS = [30 * 1000, 2 * 60 * 1000, 5 * 60 * 1000];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait', 'repeat', 'base_unknown'];
+const HOLDS = ['risky_push', 'pending', 'no_tests', 'no_sandbox', 'gate', 'limit', 'human', 'unrelated', 'unrelated_wait', 'repeat', 'base_unknown', 'roadmap'];
 // What the flow does with its pull request when only tests that fail on the base branch too failed (the repository's
 // setting unrelatedFailures): wait for the fix, merge it as it is, or ask
 const UNRELATED = ['wait', 'merge', 'ask'];
@@ -118,13 +125,17 @@ const MERGE_RISKY = ['**package.json', '**package-lock.json', '**npm-shrinkwrap.
 function newJob(prev = null, now = Date.now(), steps = flowsteps.DEFAULT_STEPS) {
   const attempt = (prev?.attempt || 0) + 1;
   return { state: 'queued', step: steps[0].id, steps: steps.map((x) => ({ ...x })), round: 0, warn: false, attempt, branch: null, pr: null, plan: null, tickets: [], open: [], issues: [], issueError: null, rounds: [],
-    feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, evidence: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null };
+    feedback: '', checks: null, gate: null, allowRisky: false, hold: null, after: null, merged: null, evidence: null, report: null, logs: [], error: null, queuedAt: now, startedAt: null, endedAt: null,
+    draft: prev?.draft || null };
 }
+
+// The issue the user tracks the requirement in (requirements.js from.issue), not one docket-gits opened for failures
+const trackedIssue = (req) => (req?.from?.issue && !req.from.requirement ? req.from.issue : null);
 
 // What an attempt of a requirement's flow left open on the hosting, to close when the requirement starts over (a new
 // attempt forgets it): its pull request unless it merged, and its tickets' issues not closed yet
 function leftOpen(job) {
-  return { pr: job?.pr?.number != null && !job.merged ? job.pr.number : null, issues: (job?.issues || []).filter((i) => !i.closed).map((i) => i.number) };
+  return { pr: job?.pr?.number != null && !job.merged ? job.pr.number : null, issues: (job?.issues || []).filter((i) => !i.closed && !i.tracked).map((i) => i.number) };
 }
 
 // The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed.
@@ -243,6 +254,14 @@ Give the premise in your answer's \`premise\`: { "assumed": the sentence, "check
 `;
 };
 
+// The plan step's part of the prompt that asks for the issues to draft on the roadmap (once per part)
+const draftBlock = (req) => {
+  const t = trackedIssue(req);
+  if (!t || req.job?.draft) return '';
+  return `\n\n## Issues to track the work in
+The user tracks this requirement in the issue ${t.repo}#${t.number}. Propose the issues to track ${req.span ? `this part's work (in ${req.repo})` : 'the work'} in under it: a few, each a piece someone reviews on its own (a screen, an API, ...), not one per ticket. They go on the user's roadmap as drafts, which the user reviews and edits before any is made. Give them in your answer's \`issues\`: [{ "title": "...", "body": "what it covers", "children": [] }], or [] when the issue itself is enough.`;
+};
+
 const prompts = {
   // Before the start gate: the draft (not pinned yet) against the workspace's content checks
   check: (head, req, checks) => `${head} the checks below, on the requirements document below
@@ -267,7 +286,7 @@ ${req.span.slice(0, req.part).map((p) => `
 ### ${p.repo}
 ${p.plan || '(no plan yet)'}`).join('\n') || '\n(this is the first part)'}
 ` : ''}
-${requirementBlock(req)}${rulesBlock(rules)}${donechecks.planBlock(req.job?.done || [], Boolean(req.span))}`,
+${requirementBlock(req)}${rulesBlock(rules)}${donechecks.planBlock(req.job?.done || [], Boolean(req.span))}${draftBlock(req)}`,
   code: (head, req, job, rules = '', commit = null) => `${head} the tickets below, for the requirement below
 
 ${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
@@ -368,7 +387,8 @@ ${requirementBlock(req)}`,
  *   merge(pr, sha, req) → { ok, url, error } | { moved: true }   act.mergeChecked with this requirement's mergeOpen;
  *                                   moved: the base is no longer in sha, nothing was merged
  *   openIssues(req, tickets) → { issues, error }   the tickets as issues (settings().issues only)
- *   closeIssues(req, issues, text) → { issues, error }   the report on each, then closed
+ *   closeIssues(req, issues, text, keep) → { issues, error }   the report on each, then closed (keep: numbers left open)
+ *   draftIssues(req, issues) → { project, file } | { error }   the issues as drafts on the roadmap, under the tracked issue
  */
 // A failure as a requirement keeps it: an error the page translates ({ code, params }, such as workdirMissing) as it
 // is, anything else as text
@@ -444,9 +464,20 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           // A requirement docket-gits made for failures it met (server.js reportUnrelated) works the issue it opened for
           // them: its pull request closes it, and the report goes on it like on the tickets' issues
           const from = req.from?.issue;
-          if (from?.number && !(job.issues || []).some((i) => i.source)) set({ issues: [{ number: from.number, url: from.url || null, title: req.title, source: true }, ...(job.issues || [])] });
-          // A start over that already has its issues keeps them
-          if (s.issues && !(job.issues || []).some((i) => !i.source) && job.tickets.length) {
+          const tracked = trackedIssue(req);
+          if (from?.number && !(job.issues || []).some((i) => i.source)) set({ issues: [{ number: from.number, url: from.url || null, title: req.title, source: true, ...(tracked && { repo: tracked.repo, tracked: true }) }, ...(job.issues || [])] });
+          // The issues the plan proposes go on the roadmap as drafts, once; the user reviews and applies them there
+          const drafts = Array.isArray(res.answer.issues) ? res.answer.issues : [];
+          if (tracked && !job.draft && drafts.length) {
+            const made = await deps.draftIssues(req, drafts);
+            if (made.error) set({ issueError: String(made.error).slice(0, 500) });
+            else {
+              set({ draft: { project: made.project, file: made.file, count: drafts.length }, step: after(entry.id) });
+              return hold('roadmap');
+            }
+          }
+          // A start over that already has its issues keeps them. One the user tracks in an issue makes none
+          if (s.issues && !tracked && !(job.issues || []).some((i) => !i.source) && job.tickets.length) {
             const made = await deps.openIssues(req, job.tickets);
             set({ issues: [...(job.issues || []), ...(made.issues || [])], issueError: made.error || null });
           }
@@ -497,7 +528,9 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           }
           if (made.risky.length && s.gate && !job.allowRisky) return hold('risky_push', { gate: { sha: made.tip, risky: made.risky, approved: false, off: false, before: 'push' } });
           const pr = await deps.push(ws, made.tip, { branch: job.branch, pr: job.pr });
-          set({ pr: job.pr || pr, step: after('push') });
+          // linkError: the pull request is open, but linking it to the tracked issue failed
+          const { linkError = null, ...opened } = pr || {};
+          set({ pr: job.pr || (pr ? opened : null), ...(linkError && { issueError: String(linkError).slice(0, 500) }), step: after('push') });
           break;
         }
         case 'loop': {
@@ -662,7 +695,9 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           const open = (job.issues || []).filter((i) => !i.closed);
           if (open.length) {
             const text = job.report ? `## ${job.report.title}\n\n${job.report.body}` : `Merged ${job.merged?.sha || ''} ${job.merged?.url || ''}`.trim();
-            const done = await deps.closeIssues(req, job.issues, text);
+            // The tracked issue gets every part's report; only the last part closes it
+            const last = !req.span || req.part === req.span.length - 1;
+            const done = await deps.closeIssues(req, job.issues, text, last ? [] : job.issues.filter((i) => i.tracked).map((i) => i.number));
             set({ issues: done.issues || job.issues, issueError: done.error || job.issueError || null });
           }
           if (next(entry.id, after(entry.id))) return job;
@@ -689,6 +724,8 @@ function decideHeld(job, action) {
     if (job.hold === 'risky_push') return { ...job, state: 'queued', allowRisky: true };
     // The user looked after the step: the flow goes on from the next one, held to the same rules as without the wait
     if (job.hold === 'human') return { ...job, state: 'queued', after: null };
+    // The user reviewed (and applied) the drafted issues on the roadmap
+    if (job.hold === 'roadmap') return { ...job, state: 'queued' };
     // Only tests that fail on the base branch too failed: the user lets this head be merged as it is
     if (['unrelated', 'unrelated_wait'].includes(job.hold)) return { ...job, state: 'queued', allowUnrelated: true };
     // It couldn't be told whether the failures are the change's own: the user says they are, and they go back to code
@@ -696,7 +733,7 @@ function decideHeld(job, action) {
     nope();
   }
   if (action === 'resume') {
-    if (['gate', 'risky_push', 'human'].includes(job.hold)) nope();
+    if (['gate', 'risky_push', 'human', 'roadmap'].includes(job.hold)) nope();
     // Past the round limit, or after a premise check that didn't help, the user gives it more rounds by resuming: the
     // limit and the repeats count again from here
     return { ...job, state: 'queued', ...(['limit', 'repeat'].includes(job.hold) && { roundBase: job.round }), ...(job.hold === 'repeat' && { stuck: null }) };
@@ -704,4 +741,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

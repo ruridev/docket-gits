@@ -78,6 +78,21 @@ const OUTPUTS = {
       if (!t || typeof t !== 'object' || !isText(t.title) || !t.title.trim()) return `ticket ${i + 1} has no title`;
       if (!isText(t.body)) return `ticket ${i + 1} has no body`;
     }
+    // issues: the issues to draft on the roadmap (only when the input asks for them), a tree of titled issues
+    if (a.issues !== undefined) {
+      if (!Array.isArray(a.issues)) return 'issues is not a list';
+      const bad = (list, at) => {
+        for (const [i, n] of list.entries()) {
+          const here = `${at}${i + 1}`;
+          if (!n || typeof n !== 'object' || !isText(n.title) || !n.title.trim()) return `issue ${here} has no title`;
+          if (n.children !== undefined && !Array.isArray(n.children)) return `issue ${here}'s children is not a list`;
+          const deeper = bad(n.children || [], `${here}.`);
+          if (deeper) return deeper;
+        }
+        return null;
+      };
+      return bad(a.issues, '');
+    }
     return null;
   },
   // Only the summary, premise and done are read from it: the commits the step made come from git (server.js newCommits),

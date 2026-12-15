@@ -20,7 +20,7 @@ function pinnedReq(text = '# Greeting\nSay hello on /hello.') {
 // A world for the flow: the AI steps answer from scripts, the hosting merges only through docket-act's rule
 // refreshes: what the update step finds, one a call ({} once they run out): { sha } the base moved and was merged in,
 // { conflict } it conflicts. moved: merges that find the base moved since (one a call, false once they run out)
-function world(req, { tests = [true], findings = [[]], verified = [], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait' } = {}) {
+function world(req, { tests = [true], findings = [[]], verified = [], risky = [], pushRisky = [], noTests = false, gate = true, stop = 15, refreshes = [], moved = [], issues = false, issueFail = false, baseFails = null, unrelated = 'wait', drafts = undefined, draftFail = false, linkError = null } = {}) {
   const log = [];
   const records = [];
   const prompts = [];
@@ -36,7 +36,7 @@ function world(req, { tests = [true], findings = [[]], verified = [], risky = []
     run: async (role, prompt, opts) => {
       log.push([role, opts.mode, opts.flow]);
       prompts.push([role, prompt]);
-      if (role === 'plan') return { ok: true, logName: 'plan-1', answer: { plan: 'Add /hello', tickets: [{ title: 'Route', body: 'Add it' }], open: [] } };
+      if (role === 'plan') return { ok: true, logName: 'plan-1', answer: { plan: 'Add /hello', tickets: [{ title: 'Route', body: 'Add it' }], open: [], ...(drafts !== undefined && { issues: drafts }) } };
       if (role === 'code') return { ok: true, logName: `code-${heads}`, answer: { summary: 'done', prompt } };
       if (role === 'loop') return { ok: true, logName: 'loop', answer: { findings: findings.shift() || [] } };
       if (role === 'verify') return { ok: true, logName: 'verify', answer: { findings: verified.shift() || [] } };
@@ -49,7 +49,7 @@ function world(req, { tests = [true], findings = [[]], verified = [], risky = []
     push: async (ws, tip, { pr: existing }) => {
       log.push(['push', tip]);
       sha = tip;
-      return existing ? null : { ...pr, head: req.job.branch };
+      return existing ? null : { ...pr, head: req.job.branch, ...(linkError && { linkError }) };
     },
     test: async () => {
       if (noTests) return { missing: 'command' };
@@ -72,9 +72,15 @@ function world(req, { tests = [true], findings = [[]], verified = [], risky = []
       if (issueFail) return { issues: [], error: 'gh: 403' };
       return { issues: tickets.map((t, i) => ({ number: 40 + i, url: `https://github.com/alice/shop/issues/${40 + i}`, title: t.title })) };
     },
-    closeIssues: async (r, list, text) => {
-      log.push(['close', list.map((i) => i.number), text]);
-      return { issues: list.map((i) => ({ ...i, closed: true })) };
+    // keep: the numbers that only get the report, left open
+    closeIssues: async (r, list, text, keep = []) => {
+      log.push(['close', list.map((i) => i.number), text, keep]);
+      return { issues: list.map((i) => (keep.includes(i.number) ? i : { ...i, closed: true })) };
+    },
+    draftIssues: async (r, list) => {
+      log.push(['draft', list.map((i) => i.title)]);
+      if (draftFail) return { error: 'no Project' };
+      return { project: 'https://github.com/orgs/alice/projects/1', file: 'issue-8.md' };
     },
     merge: (p, s) => (moved.shift() ? (log.push(['moved', s]), { moved: true }) : mergeChecked({ repo: p.repo, number: p.number, url: p.url, mine: true, flow: req.id }, s, { hosting, mergeOpen: (t) => mergeOpen(req, t), record: (r) => records.push(r) })),
   };
@@ -923,4 +929,90 @@ test('leftOpen: a replaced attempt closes its pull request unless it merged, and
   // An attempt that stopped before it opened anything leaves nothing; the new attempt starts with nothing open
   assert.deepEqual(leftOpen(newJob()), { pr: null, issues: [] });
   assert.deepEqual(leftOpen(newJob(job)), { pr: null, issues: [] });
+});
+
+// ---------- An issue the user tracks the requirement in ----------
+
+const TRACKED = 'https://github.com/alice/shop/issues/8';
+function trackedReq(text = '# Greeting\nSay hello on /hello.') {
+  const req = checked(requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text, issue: TRACKED }));
+  return { ...requirements.pin(req, requirements.hashOf(text)), job: newJob() };
+}
+
+test('requirements: an issue to track the requirement in is a GitHub issue of the same owner', () => {
+  const made = requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text: 'x', issue: ` ${TRACKED} ` });
+  assert.deepEqual(made.from, { issue: { repo: 'alice/shop', number: 8, url: TRACKED } });
+  // Another repository of the same owner is fine (the frontend's work tracked in the backend's issue)
+  assert.equal(requirements.create({ kind: 'paste', repo: 'Alice/web', base: 'main', text: 'x', issue: TRACKED }).from.issue.repo, 'alice/shop');
+  assert.equal(requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text: 'x' }).from, undefined);
+  assert.throws(() => requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text: 'x', issue: 'https://github.com/mallory/shop/issues/8' }), /same owner/);
+  assert.throws(() => requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text: 'x', issue: 'https://github.com/alice/shop/pull/8' }), /issue's URL/);
+  assert.throws(() => requirements.create({ kind: 'paste', repo: 'alice/shop', base: 'main', text: 'x', issue: 'https://example.com/alice/shop/issues/8' }), /issue's URL/);
+});
+
+test('runFlow: with a tracked issue the plan drafts issues on the roadmap and waits, and makes no tickets\' issues', async () => {
+  const req = trackedReq();
+  const w = world(req, { issues: true, drafts: [{ title: 'Export API', body: 'BE', children: [] }] });
+  let job = await runFlow(req, w.deps);
+  assert.deepEqual([job.state, job.hold, job.step], ['held', 'roadmap', 'code']);
+  assert.deepEqual(w.log.find((l) => l[0] === 'draft')[1], ['Export API']);
+  assert.equal(w.log.some((l) => l[0] === 'issues'), false);
+  assert.deepEqual(job.draft, { project: 'https://github.com/orgs/alice/projects/1', file: 'issue-8.md', count: 1 });
+  assert.deepEqual(job.issues.map((i) => [i.repo, i.number, i.source, i.tracked]), [['alice/shop', 8, true, true]]);
+  const plan = w.prompts.find((p) => p[0] === 'plan')[1];
+  assert.match(plan, /alice\/shop#8/);
+  assert.match(plan, /Issues to track the work in/);
+  // The user reviewed and applied it: the flow goes on to the end, and the report goes on the issue and closes it
+  assert.throws(() => decideHeld(job, 'resume'), /not waiting/);
+  req.job = decideHeld(job, 'approve');
+  job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(w.log.filter((l) => l[0] === 'close').map((l) => [l[1], l[3]]), [[[8], []]]);
+  // Starting over keeps the draft: the plan is not asked for issues again, and nothing is drafted twice
+  req.job = newJob(job);
+  assert.deepEqual(req.job.draft, job.draft);
+  const w2 = world(req, { drafts: [{ title: 'Again', body: '' }] });
+  const again = await runFlow(req, w2.deps);
+  assert.equal(again.state, 'done', again.error);
+  assert.equal(w2.log.some((l) => l[0] === 'draft'), false);
+  assert.doesNotMatch(w2.prompts.find((p) => p[0] === 'plan')[1], /Issues to track the work in/);
+});
+
+test('runFlow: a tracked issue with nothing to draft, or a draft that fails, does not wait', async () => {
+  const req = trackedReq();
+  const w = world(req, { drafts: [] });
+  assert.equal((await runFlow(req, w.deps)).state, 'done');
+  assert.equal(w.log.some((l) => l[0] === 'draft'), false);
+  const failing = trackedReq();
+  const w2 = world(failing, { drafts: [{ title: 'A', body: '' }], draftFail: true });
+  const job = await runFlow(failing, w2.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.match(job.issueError, /no Project/);
+});
+
+test('runFlow: a pull request that could not be linked to the tracked issue says why', async () => {
+  const req = trackedReq();
+  const w = world(req, { drafts: [], linkError: 'linking failed' });
+  const job = await runFlow(req, w.deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(job.issueError, 'linking failed');
+  assert.equal(job.pr.linkError, undefined);
+});
+
+test('runRequirement: a tracked issue gets each part\'s report, and only the last part closes it', async () => {
+  const { runRequirement, partView } = require('./flow');
+  const text = '# Greeting\nThe API says hello; the page shows it.';
+  const made = checked(requirements.create({ kind: 'paste', repo: 'alice/api', base: 'main', more: [{ repo: 'alice/web', base: 'develop' }], text, issue: 'https://github.com/alice/api/issues/8' }));
+  const req = { ...requirements.pin(made, requirements.hashOf(text)), job: newJob(), mergeMode: 'each' };
+  req.more[0].job = newJob();
+  const worlds = [0, 1].map((i) => world(partView(req, i), { drafts: [] }));
+  const depsOf = (i) => ({ ...worlds[i].deps, merge: async () => ({ ok: true, url: 'u' }) });
+  const job = await runRequirement(req, depsOf);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(worlds.map((w) => w.log.filter((l) => l[0] === 'close').map((l) => [l[1], l[3]])), [[[[8], [8]]], [[[8], []]]]);
+});
+
+test('leftOpen: a start over never closes the tracked issue', () => {
+  const job = { ...newJob(), issues: [{ number: 8, source: true, tracked: true }, { number: 4 }] };
+  assert.deepEqual(leftOpen(job).issues, [4]);
 });

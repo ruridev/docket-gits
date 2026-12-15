@@ -296,3 +296,12 @@ test('the setup step: its own step skill by default, or one of the user\'s of it
   // Once: started again, nothing moves and no second notice
   assert.deepEqual(layers.migrateSetup(saved), { saved, changed: false });
 });
+
+test('checkAnswer: the plan\'s issues to draft, when given, are a list of titled issues', () => {
+  const { checkAnswer } = require('./layers');
+  const base = { plan: 'x', tickets: [{ title: 't', body: 'b' }] };
+  assert.equal(checkAnswer('plan', { ...base, issues: [{ title: 'A', body: '', children: [{ title: 'B' }] }] }), null);
+  assert.match(checkAnswer('plan', { ...base, issues: {} }), /issues is not a list/);
+  assert.match(checkAnswer('plan', { ...base, issues: [{ body: 'x' }] }), /issue 1 has no title/);
+  assert.match(checkAnswer('plan', { ...base, issues: [{ title: 'A', children: [{ title: '' }] }] }), /issue 1\.1 has no title/);
+});

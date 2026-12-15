@@ -2607,3 +2607,19 @@ test('HTTP skill installs: Install in OpenCode / Hermes copies the skills, tells
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('addDrafts: the flow\'s drafts go under the tracked issue as nodes without an issue, within the md\'s depth', () => {
+  const { addDrafts } = require('./server');
+  const { parsePlan, serializePlan } = require('./plans');
+  const plan = parsePlan('---\ntitle: Export\nrepo: alice/api\nstatus: applied\n---\n\n# Export {issue=#3}\n\n## API {issue=#8}\n');
+  assert.equal(addDrafts(plan, { repo: 'Alice/API', number: 8 }, [{ title: ' Export\n API ', body: 'BE', children: [{ title: 'Sheets' }] }, { title: 'Screen' }]), true);
+  assert.match(serializePlan(plan), /## API \{issue=#8\}\n\n### Export API\n\nBE\n\n#### Sheets\n\n### Screen\n/);
+  // Another repository's issue of the same number is not the tracked one
+  assert.equal(addDrafts(plan, { repo: 'alice/web', number: 8 }, [{ title: 'X' }]), false);
+  // Past the md's depth the deeper drafts are left out
+  const deep = parsePlan('---\nrepo: alice/api\n---\n# a\n## b\n### c\n#### d\n##### e\n###### f {issue=#9}\n');
+  assert.equal(addDrafts(deep, { repo: 'alice/api', number: 9 }, [{ title: 'g' }]), false);
+  const five = parsePlan('---\nrepo: alice/api\n---\n# a\n## b\n### c\n#### d {issue=#9}\n');
+  assert.equal(addDrafts(five, { repo: 'alice/api', number: 9 }, [{ title: 'e', children: [{ title: 'f', children: [{ title: 'g' }] }] }]), true);
+  assert.doesNotMatch(serializePlan(five), /g/);
+});
