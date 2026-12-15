@@ -1030,6 +1030,8 @@ test('runFlow: each drafted issue gets the tickets it names under its body, and 
   const plan = w.prompts.find((p) => p[0] === 'plan')[1];
   assert.match(plan, /development plan/);
   assert.match(plan, /"tickets"/);
+  // Each body opens with its goal: what is true once it is done, as someone can check it
+  assert.match(plan, /Start each body with its goal/);
 });
 
 // A tracked requirement over alice/api then alice/web
