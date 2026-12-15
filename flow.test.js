@@ -172,7 +172,7 @@ test('runFlow: with a pull request template, the tested head\'s pull request is 
   assert.equal(w.log.find((l) => l[0] === 'describe-run')[1], 'ask');
   const body = w.log.find((l) => l[0] === 'describe')[2];
   assert.match(body, /^## Overview\nAdds \/hello\./);
-  assert.match(body, /Opened by docket-gits for a requirement pinned at SHA-256/);
+  assert.doesNotMatch(body, /Opened by docket-gits|SHA-256/);
   assert.equal(job.described, SHA('1'));
   const prompt = w.prompts.find(([, p]) => p.includes('<template>'))[1];
   assert.match(prompt, /## How to test/);

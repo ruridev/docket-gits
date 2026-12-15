@@ -330,19 +330,18 @@ ${escapeXml(req.pinned.text)}
 // The body of the flow's pull request: the issues it closes, then the plan; a part that does one issue says only its
 // issue, what it is stacked on and its tickets (numbered as in the repository's plan), not the rest of the plan
 // text: the description an AI wrote in the repository's template (describe below); without it, the plan or the
-// part's tickets. The closing keywords, the stacked note and the pinned hash are docket-gits' own either way
+// part's tickets. The closing keywords and the stacked note are docket-gits' own either way
 function pullBody(req, text = null) {
   const issues = req.job.issues || [];
   const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
-  const foot = `\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
   const stacked = req.track?.on != null && req.base !== req.track.root ? `Stacked on ${req.base}: the pull request of that branch merges first.` : '';
-  if (text) return `${[closes, stacked, text].filter(Boolean).join('\n\n')}${foot}`;
+  if (text) return [closes, stacked, text].filter(Boolean).join('\n\n');
   if (req.track) {
     const tickets = (req.job.tickets || []).map((t, i) => `### ${req.track.tickets?.[i] ?? i + 1}. ${t.title}\n\n${t.body}`).join('\n\n');
-    return `${closes}${stacked ? `\n\n${stacked}` : ''}\n\n## Tickets\n\n${tickets}${foot}`;
+    return `${closes}${stacked ? `\n\n${stacked}` : ''}\n\n## Tickets\n\n${tickets}`;
   }
   const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
-  return `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}${foot}`;
+  return `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}`;
 }
 
 // A part that does one issue: what this pull request is for, and that the rest is done in others
