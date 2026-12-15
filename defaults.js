@@ -187,6 +187,8 @@ const DEFAULT_CONFIG = {
   flowIssues: false,
   // The flow merges its pull requests (off: they stay drafts for a person to review and merge; flow.js merge step)
   flowMerge: false,
+  // The review steps' findings posted on the flow's pull request, and replies when they are fixed (server.js postFindings)
+  flowPostReviews: false,
   // A requirement over several repositories: 'together' merges none until every one passed its checks and gate, then
   // all in order; 'each' merges each as soon as it passed (flow.js runRequirement). Pinned when the requirement starts
   flowMergeMode: 'together',

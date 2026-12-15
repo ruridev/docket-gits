@@ -71,7 +71,7 @@ The **Requirements** tab takes a finished requirements document and turns it int
 3. The flow runs on its own:
    - **Plan** splits the work into tickets and names the tests that show each done condition.
    - **Code** writes the tickets with tests and opens the pull request, as a draft.
-   - **Review and fix**, then an **independent review** by a run that can't change the code.
+   - **Review and fix**, then an **independent review** by a run that can't change the code. With **Post the flow's reviews** on in the settings (off by default), their findings are posted on the pull request's lines with your login, and each fixed one gets a reply naming the commit.
    - **Tests** run the repository's test command. Failures and open findings start another round.
    - **Update** merges in the latest target branch and tests again.
    - **Show** (off until you pick a skill for it in the settings) shows what the change does; the images and videos it makes (inside the worktree, within GitHub's size limits) are uploaded to the pull request.

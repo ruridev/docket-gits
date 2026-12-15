@@ -246,6 +246,47 @@ test('flowHolds: a part that is done lets its pull request go; one still going, 
   assert.equal(flowHolds(req('running'), { repo: 'bob/shop', number: 12 }), false);
 });
 
+test('runFlow: with reviews posted, every finding goes to the pull request, and a fixed one gets its reply', async () => {
+  const req = pinnedReq();
+  const fixedInLoop = { severity: 'want', title: 'Guard nil', body: 'b1', fix: 'f1', path: 'a.js', line: 3, fixed: 'c'.repeat(40) };
+  const leftByVerify = { severity: 'must', title: 'Check owner', body: 'b2', fix: 'f2', path: 'b.js', line: 9 };
+  const w = world(req, { findings: [[fixedInLoop], []], verified: [[leftByVerify], []], tests: [true] });
+  const posted = [];
+  const replies = [];
+  let code = 0;
+  const deps = {
+    ...w.deps,
+    settings: () => ({ ...w.deps.settings(), postReviews: true }),
+    run: async (role, prompt, opts) => {
+      if (role === 'code') {
+        code += 1;
+        // The second round fixes the verify step's finding 1
+        return { ok: true, logName: `code-${code}`, answer: { summary: 'done', ...(code === 2 && { fixed: [{ n: 1, commit: 'd'.repeat(40) }] }) } };
+      }
+      return w.deps.run(role, prompt, opts);
+    },
+    postFindings: async (r, job, list) => (posted.push(...list.map((f) => f.title)), Object.fromEntries(list.map((f, i) => [f.key, { id: 100 + posted.length + i }]))),
+    replyFixed: async (r, job, thread, commit) => replies.push([thread.id, commit]),
+  };
+  const job = await runFlow(req, deps);
+  assert.equal(job.state, 'done', job.error);
+  assert.deepEqual(posted, ['Guard nil', 'Check owner']);
+  // The loop's own fix is answered at once; the verify finding when the next code step says it fixed it
+  assert.deepEqual(replies.map((r) => r[1]), ['c'.repeat(40), 'd'.repeat(40)]);
+  // A fixed finding doesn't send the round back
+  assert.equal(job.rounds[0].findings.length, 1);
+  assert.equal(Object.keys(job.threads).length, 2);
+});
+
+test('runFlow: without the setting, nothing is posted', async () => {
+  const req = pinnedReq();
+  const w = world(req, { findings: [[{ severity: 'want', title: 'x', body: 'b', fix: 'f', path: 'a.js', line: 1, fixed: 'c'.repeat(40) }]] });
+  let calls = 0;
+  const job = await runFlow(req, { ...w.deps, postFindings: async () => (calls += 1, {}), replyFixed: async () => (calls += 1) });
+  assert.equal(job.state, 'done', job.error);
+  assert.equal(calls, 0);
+});
+
 test('runFlow: the log of the run going on is the job\'s live one, and joins its logs once the run ended', async () => {
   const req = pinnedReq();
   const w = world(req);

@@ -776,9 +776,9 @@ test('sanitizeConfig: drops unknown keys and values of the wrong type', () => {
   );
   assert.deepEqual(sanitizeConfig(null), {});
   assert.deepEqual(sanitizeConfig({ consentVersion: 1 }), {}); // consent cannot be changed from the settings screen
-  // The flow's merge is a setting that keeps (a boolean only)
-  assert.deepEqual(sanitizeConfig({ flowMerge: true }), { flowMerge: true });
-  assert.deepEqual(sanitizeConfig({ flowMerge: 'yes' }), {});
+  // The flow's merge and its posted reviews are settings that keep (booleans only)
+  assert.deepEqual(sanitizeConfig({ flowMerge: true, flowPostReviews: true }), { flowMerge: true, flowPostReviews: true });
+  assert.deepEqual(sanitizeConfig({ flowMerge: 'yes', flowPostReviews: 1 }), {});
 });
 
 test('sanitizeConfig: folders runs can\'t read are kept normalized; anything else is dropped', () => {

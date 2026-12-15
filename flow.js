@@ -630,8 +630,24 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
     }
   };
   const round = () => job.rounds[job.rounds.length - 1];
-  // A review's findings that ask for a change (must, want), marked with the step that found them
-  const asking = (list, by) => (Array.isArray(list) ? list : []).filter((f) => ['must', 'want'].includes(f.severity)).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix, by }));
+  // A review's findings that ask for a change (must, want) and that it didn't fix itself, marked with the step that found them
+  const asking = (list, by) => (Array.isArray(list) ? list : []).filter((f) => ['must', 'want'].includes(f.severity) && !f.fixed).map((f) => ({ severity: f.severity, title: f.title || '', path: f.path || null, line: f.line || null, body: f.body, fix: f.fix, by }));
+  // With the setting on, a review step's findings go to the pull request (the server posts them with the user's login;
+  // the AI runs post nothing), each once, and the one it fixed itself gets its reply. Failing to post stops nothing
+  const findingKey = (f, by) => `${by}:${f.path || ''}:${f.line || ''}:${f.title || ''}`;
+  const post = async (list, by) => {
+    if (!s.postReviews || !job.pr?.number || !deps.postFindings) return;
+    const all = (Array.isArray(list) ? list : []).filter((f) => f && typeof f === 'object').map((f) => ({ ...f, by, key: findingKey(f, by) }));
+    const fresh = all.filter((f) => !job.threads?.[f.key]);
+    if (fresh.length) set({ threads: { ...(job.threads || {}), ...(await deps.postFindings(req, job, fresh).catch(() => ({}))) } });
+    for (const f of all) if (f.fixed && job.threads?.[f.key] && !job.threads[f.key].fixed) await fixedReply(f.key, String(f.fixed));
+  };
+  const fixedReply = async (key, commit) => {
+    const thread = job.threads?.[key];
+    if (!thread || thread.fixed || !deps.replyFixed) return;
+    const ok = await deps.replyFixed(req, job, thread, commit).then(() => true, () => false);
+    if (ok) set({ threads: { ...job.threads, [key]: { ...thread, fixed: commit } } });
+  };
   // Done with a step: on to the next, or first a wait for the user when the settings ask for one after it
   const next = (done, step, patch = {}) => {
     set({ ...patch, step });
@@ -706,6 +722,11 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const res = await run('code', prompts.code(head(), req, job, s.rules, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           round().code = [round().code, String(res.answer.summary || '')].filter(Boolean).join('\n');
+          // The findings it was given that it says it fixed (n: their number in its input), answered on the pull request
+          for (const f of Array.isArray(res.answer.fixed) ? res.answer.fixed : []) {
+            const key = Number.isInteger(f?.n) ? job.feedbackItems?.[f.n - 1] : null;
+            if (key && typeof f.commit === 'string') await fixedReply(key, f.commit);
+          }
           // Its words for what the change does, for the branch's name on the hosting (kept from the first that gives them)
           if (!job.slug && typeof res.answer.branch === 'string' && res.answer.branch.trim()) set({ slug: res.answer.branch.trim().slice(0, 80) });
           // The tests it wrote for the done conditions, by the names they ended up with
@@ -748,6 +769,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           if (!res.ok) return fail(res.error || (step ? `the ${entry.id} step failed` : 'the review loop failed'));
           // Each review step of the round adds what it found that still asks for a change
           round().findings = [...(round().findings || []), ...asking(res.answer.findings, 'loop')];
+          await post(res.answer.findings, 'loop');
           // A push the loop made that waits in the pending list (risky paths): the user decides, then resumes
           if ((res.queued || []).some((q) => q.action === 'push')) {
             set({ step: after(entry.id) });
@@ -768,6 +790,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           const ai = s.aiOf ? s.aiOf('verify') : null;
           round().findings = [...(round().findings || []), ...asking(res.answer.findings, 'verify')];
+          await post(res.answer.findings, 'verify');
           round().verify = { by: ai?.name || null, same: ai ? ['code', 'loop'].some((k) => s.aiOf(k).key === ai.key) : null };
           if (next(entry.id, after(entry.id))) return job;
           break;
@@ -822,7 +845,8 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             ...left.map((f, i) => `${i + 1}. [${f.severity}] ${f.path ? `${f.path}${f.line ? `:${f.line}` : ''} ` : ''}${f.title}\n${f.body}\nFix: ${f.fix || ''}`),
             ...(t.pass === true ? unmet.map((c) => `Done condition ${c.n} ("${c.text}") is to be shown by the test(s) ${c.tests.map((n) => `\`${n}\``).join(', ')}, which are not among the passing tests. Write that test or make it pass; if it has another name, give that name in your answer's done.`) : []),
           ].join('\n\n');
-          const back = { checks: { pass: false, sha: t.sha }, feedback, step: firstCode };
+          // The numbered findings, so the code step's fixed ones get their replies
+          const back = { checks: { pass: false, sha: t.sha }, feedback, feedbackItems: left.map((f) => findingKey(f, f.by)), step: firstCode };
           // A round that checked the premise and still fails the same way: another round of the same won't help
           const stuck = repeats.premiseFailed(job.rounds, job.roundBase || 0);
           if (stuck) return hold('repeat', { ...back, repeat: null, stuck });

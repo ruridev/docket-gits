@@ -19,7 +19,7 @@ const requirements = require('./requirements');
 const flow = require('./flow');
 const flowsteps = require('./flowsteps');
 const flowsettings = require('./flowsettings');
-const { sampleViews } = require('./flowtexts');
+const { sampleViews, postText } = require('./flowtexts');
 const { tokenSource, envTokenName, github, gitOnly } = require('./hosting');
 const merging = require('./merging');
 const commitrules = require('./commitrules');
@@ -2536,6 +2536,8 @@ function takeOver(key) {
 const requirementsFile = () => wsFile('requirements.json');
 const saveRequirements = () => writeJson(requirementsFile(), W().requirements);
 const requirementOf = (id) => W().requirements.find((r) => r.id === id) || null;
+const commentLink = (pr, id) => `${pr.url}#issuecomment-${id}`;
+
 // The requirement whose flow still works on pull request pr ({ repo, number }), or null: its own steps review and fix
 // it. Once its part is done, the pull request is reviewed and fixed like any other
 const flowOfPr = (pr) => W().requirements.find((r) => flow.flowHolds(r, pr)) || null;
@@ -2764,7 +2766,7 @@ function flowDeps(whole, index = 0) {
   return {
     save: () => putRequirement(whole),
     // The step's AI comes from the step × repository table (flowsettings.js methodFor), else the workspace's
-    settings: () => ({ gate: config.flowGate !== false, merge: config.flowMerge === true, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
+    settings: () => ({ gate: config.flowGate !== false, merge: config.flowMerge === true, postReviews: config.flowPostReviews === true, issues: config.flowIssues === true && hostingNow().can.has('issues'), ...flowsettings.limitsOf(config), rules: flowsettings.presetBlock(flowsettings.presetFor(config, req.repo)),
       unrelated: repoOf(req.repo).unrelatedFailures,
       commit: commitrules.rulesOf(repoOf(req.repo)),
       // The show step runs only when the user picked a skill for it (layers.js SLOTS show: off by default)
@@ -2901,6 +2903,44 @@ function flowDeps(whole, index = 0) {
         }
       }
       return out;
+    },
+    // The review steps' findings on the flow's pull request, posted with the user's login: on the line they name, else
+    // (a line outside the diff, or none) as a comment on the pull request. { key: { id, line } } of those posted
+    postFindings: async (r, job, list) => {
+      const pr = job.pr;
+      const lang = postLang(pr.author?.login, config);
+      const head = (await ghRest('GET', `repos/${pr.repo}/pulls/${pr.number}`)).head?.sha;
+      const out = {};
+      for (const f of list.slice(0, 30)) {
+        const body = `**[${f.severity}] ${f.title || ''}**\n\n${f.body}${f.fix ? `\n\n${postText(lang, 'fix')}: ${f.fix}` : ''}\n\n<sub>${postText(lang, f.by === 'verify' ? 'byVerify' : 'byLoop')}</sub>`;
+        try {
+          if (f.path && f.line && head) {
+            const c = await ghRest('POST', `repos/${pr.repo}/pulls/${pr.number}/comments`, { body, commit_id: head, path: f.path, line: f.line, side: 'RIGHT' }).catch(() => null);
+            if (c?.id) {
+              out[f.key] = { id: c.id, line: true };
+              recordAct({ run: 'flow', repo: pr.repo, number: pr.number, action: 'line-comment', mine: true, outcome: 'sent', url: c.html_url });
+              continue;
+            }
+          }
+          const c = await ghRest('POST', `repos/${pr.repo}/issues/${pr.number}/comments`, { body: `${f.path ? `\`${f.path}${f.line ? `:${f.line}` : ''}\`\n\n` : ''}${body}` });
+          out[f.key] = { id: c.id, line: false };
+          recordAct({ run: 'flow', repo: pr.repo, number: pr.number, action: 'comment', mine: true, outcome: 'sent', url: c.html_url });
+        } catch { /* not posted: the record keeps it */ }
+      }
+      return out;
+    },
+    // A posted finding the flow fixed: a reply in its thread (a quote of it, for one posted on the pull request), with
+    // the commit when the pull request has it
+    replyFixed: async (r, job, thread, commit) => {
+      const pr = job.pr;
+      const lang = postLang(pr.author?.login, config);
+      const commits = await ghRest('GET', `repos/${pr.repo}/pulls/${pr.number}/commits?per_page=100`).catch(() => []);
+      const sha = /^[0-9a-f]{7,40}$/i.test(commit) ? (commits || []).map((c) => c.sha).find((s) => s.startsWith(commit.toLowerCase())) : null;
+      const body = `${postText(lang, 'fixed')}${sha ? `: ${sha}` : ''}`;
+      const c = thread.line
+        ? await ghRest('POST', `repos/${pr.repo}/pulls/${pr.number}/comments/${thread.id}/replies`, { body })
+        : await ghRest('POST', `repos/${pr.repo}/issues/${pr.number}/comments`, { body: `> ${commentLink(pr, thread.id)}\n\n${body}` });
+      recordAct({ run: 'flow', repo: pr.repo, number: pr.number, action: 'reply', mine: true, outcome: 'sent', url: c?.html_url || pr.url });
     },
     describePull: async (r, pr, body) => {
       await ghRest('PATCH', `repos/${pr.repo}/pulls/${pr.number}`, { body });

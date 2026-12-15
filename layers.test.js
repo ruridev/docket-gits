@@ -297,6 +297,14 @@ test('the setup step: its own step skill by default, or one of the user\'s of it
   assert.deepEqual(layers.migrateSetup(saved), { saved, changed: false });
 });
 
+test('checkAnswer: a finding may name the commit that fixed it, and the code step the findings it fixed', () => {
+  const f = { severity: 'want', title: 't', body: 'b', fix: 'f', path: 'a.js', line: 1 };
+  assert.equal(layers.checkAnswer('findings', { findings: [{ ...f, fixed: 'abc1234' }] }), null);
+  assert.match(layers.checkAnswer('findings', { findings: [{ ...f, fixed: 3 }] }), /fixed is not a commit/);
+  assert.equal(layers.checkAnswer('code', { summary: 's', fixed: [{ n: 1, commit: 'abc1234' }] }), null);
+  assert.match(layers.checkAnswer('code', { summary: 's', fixed: [{ n: '1', commit: 'abc' }] }), /fixed is not a list/);
+});
+
 test('checkAnswer: the plan\'s issues to draft, when given, are a list of titled issues', () => {
   const { checkAnswer } = require('./layers');
   const base = { plan: 'x', tickets: [{ title: 't', body: 'b' }] };

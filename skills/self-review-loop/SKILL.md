@@ -20,4 +20,4 @@ Repeat, at most that many rounds:
 
 Then, if any commit was made, push: follow `${CLAUDE_SKILL_DIR}/../push/SKILL.md`.
 
-End the answer with the last round's findings block, as the review skill writes it, so what is left can be seen.
+End the answer with a findings block, as the review skill writes it, of every finding of every round: one you fixed with `"fixed": "<the commit's SHA>"`, so what was found and fixed can be shown on the pull request, and what is left can be seen.

@@ -51,6 +51,8 @@ const OUTPUTS = {
       if (!isText(f.fix)) return `${at} has no fix (how to fix it)`;
       if (!(f.path === null || f.path === undefined || isText(f.path))) return `${at}'s path is not text or null`;
       if (!lineOk(f.line)) return `${at}'s line is not a line number or null`;
+      // fixed: the commit that fixed it, when the run fixed it itself (a self-review loop)
+      if (!(f.fixed === undefined || f.fixed === null || isText(f.fixed))) return `${at}'s fixed is not a commit`;
     }
     return null;
   },
@@ -102,6 +104,7 @@ const OUTPUTS = {
     if (!a || typeof a !== 'object') return 'no <docket-code> block with a JSON object';
     if (!isText(a.summary)) return 'summary is not text';
     if (a.branch !== undefined && !isText(a.branch)) return 'branch is not text';
+    if (a.fixed !== undefined && !(Array.isArray(a.fixed) && a.fixed.every((f) => f && typeof f === 'object' && Number.isInteger(f.n) && isText(f.commit)))) return 'fixed is not a list of { n, commit }';
     // premise (when the input asked to check one) is not checked here: one that is missing or malformed doesn't fail
     // the step, the flow only records that it wasn't given (flow.js)
     return null;

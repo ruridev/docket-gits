@@ -46,4 +46,13 @@ const SUPPLEMENT = {
 
 const supplementText = (lang) => SUPPLEMENT[pickLang(lang)];
 
-module.exports = { LANGS, pickLang, sampleViews, supplementText };
+// The fixed words of what the requirements flow posts on its pull request (its review findings and the replies when
+// they are fixed), in the language its posts go out in
+const POST_TEXTS = {
+  ko: { fix: '수정안', fixed: '대응했습니다', byLoop: 'docket-gits 요건 흐름의 셀프 리뷰 (AI)', byVerify: 'docket-gits 요건 흐름의 독립 리뷰 (AI)' },
+  ja: { fix: '修正案', fixed: '対応しました', byLoop: 'docket-gits の要件フローのセルフレビュー (AI)', byVerify: 'docket-gits の要件フローの独立レビュー (AI)' },
+  en: { fix: 'Fix', fixed: 'Fixed', byLoop: "docket-gits requirements flow's self-review (AI)", byVerify: "docket-gits requirements flow's independent review (AI)" },
+};
+const postText = (lang, key) => POST_TEXTS[pickLang(lang)][key];
+
+module.exports = { LANGS, pickLang, sampleViews, supplementText, postText };
