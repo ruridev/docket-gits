@@ -2536,8 +2536,9 @@ function takeOver(key) {
 const requirementsFile = () => wsFile('requirements.json');
 const saveRequirements = () => writeJson(requirementsFile(), W().requirements);
 const requirementOf = (id) => W().requirements.find((r) => r.id === id) || null;
-// The requirement whose flow opened pull request pr ({ repo, number }), or null: its own steps review and fix it
-const flowOfPr = (pr) => (pr?.repo && pr.number ? W().requirements.find((r) => flow.partsOf(r).some((p) => p.repo === pr.repo && p.job?.pr?.number === pr.number)) || null : null);
+// The requirement whose flow still works on pull request pr ({ repo, number }), or null: its own steps review and fix
+// it. Once its part is done, the pull request is reviewed and fixed like any other
+const flowOfPr = (pr) => W().requirements.find((r) => flow.flowHolds(r, pr)) || null;
 // A board card of such a pull request says so and starts no run of its own
 const withFlow = (entry) => {
   const r = flowOfPr(entry.pr);

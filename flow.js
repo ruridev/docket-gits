@@ -970,4 +970,8 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, splitParts, joinParts, pullBody, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+// Whether req's flow still works on pull request pr ({ repo, number }): a part of it opened pr and isn't done. A done
+// part's pull request is the user's like any other (self-review, fixing comments)
+const flowHolds = (req, pr) => Boolean(pr?.repo && pr.number) && partsOf(req).some((p) => p.repo === pr.repo && p.job?.pr?.number === pr.number && p.job.state !== 'done');
+
+module.exports = { flowHolds, passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, splitParts, joinParts, pullBody, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

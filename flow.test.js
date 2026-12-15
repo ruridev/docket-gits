@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { newJob, leftOpen, runFlow, mergeOpen, decideHeld, gateClear, failureOf, passing, RETRY_WAITS } = require('./flow');
+const { newJob, leftOpen, flowHolds, runFlow, mergeOpen, decideHeld, gateClear, failureOf, passing, RETRY_WAITS } = require('./flow');
 const requirements = require('./requirements');
 const { mergeChecked } = require('./act');
 
@@ -235,6 +235,15 @@ test('runFlow: unless the settings let it merge, the flow leaves its pull reques
   // The report goes to the issues as a comment; GitHub closes them when a person merges the pull request
   const close = w.log.find((l) => l[0] === 'close');
   assert.deepEqual(close[3], close[1]);
+});
+
+test('flowHolds: a part that is done lets its pull request go; one still going, held or failed keeps it', () => {
+  const pr = { repo: 'alice/shop', number: 12 };
+  const req = (state) => ({ ...pinnedReq(), job: { ...newJob(), state, pr: { repo: 'alice/shop', number: 12 } } });
+  for (const state of ['queued', 'running', 'ready', 'held', 'failed']) assert.equal(flowHolds(req(state), pr), true, state);
+  assert.equal(flowHolds(req('done'), pr), false);
+  assert.equal(flowHolds(req('running'), { repo: 'alice/shop', number: 13 }), false);
+  assert.equal(flowHolds(req('running'), { repo: 'bob/shop', number: 12 }), false);
 });
 
 test('runFlow: the log of the run going on is the job\'s live one, and joins its logs once the run ended', async () => {
