@@ -2821,7 +2821,8 @@ function flowDeps(whole, index = 0) {
       const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
       const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
       const body = `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
-      const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.track?.issue.title || req.title, head: branch, base: req.base, body });
+      // A draft until the flow merges it (merge below): no one is asked to review what the flow is still working on
+      const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.track?.issue.title || req.title, head: branch, base: req.base, body, draft: true });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
       const opened = { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
       // The tracked issue's Development links the pull request whatever branch it targets (a closing keyword alone links
@@ -2935,6 +2936,16 @@ function flowDeps(whole, index = 0) {
       const clone = await ensureClone(r.repo, { workdir });
       if (!(await holdsBase(clone, r.base, sha))) return { moved: true };
       const target = await actTarget(flowPr(r), { headSha: sha, clone }, r.id);
+      // The flow's pull request is a draft (push above), which GitHub won't merge: ready for review just before, and
+      // only when docket-act's rule lets this head be merged
+      if (target.number != null && !gitOnlyNow() && mergeOpen(target)) {
+        try {
+          const pull = await ghRest('GET', `repos/${r.repo}/pulls/${target.number}`);
+          if (pull.draft) await ghql('mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }', { id: pull.node_id });
+        } catch (e) {
+          return { ok: false, error: `the draft pull request could not be made ready for review: ${String(e.message || e).trim().split('\n').pop().slice(0, 300)}` };
+        }
+      }
       return act.mergeChecked(target, sha, { hosting: hostingNow(), mergeOpen, record: recordAct });
     },
   };
