@@ -957,7 +957,7 @@ test('runFlow: with a tracked issue the plan drafts issues on the roadmap and wa
   assert.deepEqual([job.state, job.hold, job.step], ['held', 'roadmap', 'code']);
   assert.deepEqual(w.log.find((l) => l[0] === 'draft')[1], ['Export API']);
   assert.equal(w.log.some((l) => l[0] === 'issues'), false);
-  assert.deepEqual(job.draft, { project: 'https://github.com/orgs/alice/projects/1', file: 'issue-8.md', count: 1 });
+  assert.deepEqual(job.draft, { project: 'https://github.com/orgs/alice/projects/1', file: 'issue-8.md', count: 1, shown: true });
   assert.deepEqual(job.issues.map((i) => [i.repo, i.number, i.source, i.tracked]), [['alice/shop', 8, true, true]]);
   const plan = w.prompts.find((p) => p[0] === 'plan')[1];
   assert.match(plan, /alice\/shop#8/);
@@ -1015,6 +1015,8 @@ test('runRequirement: a tracked issue gets each part\'s report, and only the las
 test('leftOpen: a start over never closes the tracked issue', () => {
   const job = { ...newJob(), issues: [{ number: 8, source: true, tracked: true }, { number: 4 }] };
   assert.deepEqual(leftOpen(job).issues, [4]);
+  // Nor the issue a part does
+  assert.deepEqual(leftOpen({ ...job, issues: [{ number: 51, source: true, own: true }, { number: 4 }] }).issues, [4]);
 });
 
 test('runFlow: each drafted issue gets the tickets it names under its body, and the plan asks for a full plan in it', async () => {
@@ -1120,4 +1122,89 @@ test('decideHeld: a failed job is retried from the step it failed at, with its w
   // The code step did not run again
   assert.equal(w.log.filter((l) => l[0] === 'code').length, commits);
   assert.throws(() => decideHeld(job, 'retry'), /not waiting/);
+});
+
+// ---------- One pull request per drafted issue ----------
+
+// A tracked requirement over alice/api then alice/web whose plans drafted issues; applied: what the roadmap holds
+function issueParts(applied, opts = [{}, {}], mergeMode = 'together') {
+  const { partView } = require('./flow');
+  const w = trackedTwo(mergeMode, opts.map((o) => ({ drafts: [{ title: 'x', body: '' }], ...o })));
+  const order = [];
+  const retargets = [];
+  const worlds = {};
+  // Each part gets a world of its own, made when the part first runs (the parts change once they are split)
+  const worldOf = (i) => {
+    const view = partView(w.req, i);
+    const key = `${view.repo}#${view.track?.issue.number || ''}`;
+    worlds[key] ||= world(view);
+    return worlds[key];
+  };
+  const tickets = { 'alice/api': [{ title: 'Sheets', body: 'a' }, { title: 'Route', body: 'b' }, { title: 'Docs', body: 'c' }], 'alice/web': [{ title: 'Button', body: 'd' }] };
+  const depsOf = (i) => {
+    const view = partView(w.req, i);
+    const ww = worldOf(i);
+    return {
+      ...ww.deps,
+      run: async (role, prompt, o) => {
+        order.push(`${view.repo}${view.track ? `#${view.track.issue.number}` : ''}:${role}`);
+        if (role === 'plan') return { ok: true, logName: 'p', answer: { plan: `Plan of ${view.repo}`, tickets: tickets[view.repo], open: [], issues: [{ title: 'x', body: '' }], done: [{ text: 'It says hello', check: 'show', how: 'curl' }] } };
+        return ww.deps.run(role, prompt, o);
+      },
+      push: async (ws, tip, b) => (b.pr ? null : { repo: view.repo, number: 100 + order.length, url: 'u', head: b.branch, base: view.base }),
+      merge: async () => (order.push(`${view.repo}${view.track ? `#${view.track.issue.number}` : ''}:merge`), { ok: true, url: 'u' }),
+      appliedIssues: async () => applied,
+      retarget: async (r, base) => (retargets.push([r.track?.issue.number, base]), {}),
+    };
+  };
+  return { req: w.req, order, retargets, worlds, depsOf };
+}
+
+test('runRequirement: once the plans are reviewed, each repository goes on as one stacked part per applied issue', async () => {
+  const { runRequirement, partsOf, partView } = require('./flow');
+  const applied = { issues: { 0: [{ repo: 'alice/api', number: 51, title: 'Sheets', url: 'https://github.com/alice/api/issues/51', tickets: [1] }, { repo: 'alice/api', number: 52, title: 'API', url: 'https://github.com/alice/api/issues/52', tickets: [2] }] }, unapplied: 0 };
+  const w = issueParts(applied);
+  let job = await runRequirement(w.req, w.depsOf);
+  assert.deepEqual([job.state, job.hold], ['held', 'roadmap']);
+  w.req.more[0].job = decideHeld(job, 'approve');
+  job = await runRequirement(w.req, w.depsOf);
+  assert.equal(job.state, 'done', job.error);
+  const parts = partsOf(w.req);
+  assert.deepEqual(parts.map((p) => [p.repo, p.track?.issue.number || null]), [['alice/api', 51], ['alice/api', 52], ['alice/web', null]]);
+  // Each part codes only its issue's tickets; a ticket no issue took goes with the last one
+  assert.deepEqual(parts.map((p) => p.job.tickets.map((t) => t.title)), [['Sheets'], ['Route', 'Docs'], ['Button']]);
+  // The second is stacked on the first one's branch until that one merged, then on the repository's base
+  assert.equal(parts[1].track.root, 'main');
+  assert.deepEqual(w.retargets, [[52, 'main']]);
+  assert.equal(parts[1].base, 'main');
+  // Its own worktree and branch; the pull request closes its own issue, and the tracked one only on the last part
+  assert.notEqual(partView(w.req, 0).pathId, partView(w.req, 1).pathId);
+  assert.notEqual(parts[0].job.branch, parts[1].job.branch);
+  assert.deepEqual(parts[0].job.issues.filter((i) => i.source).map((i) => i.number), [51]);
+  assert.deepEqual(parts.map((p) => p.job.done.length > 0), [false, true, true]);
+  assert.deepEqual(w.order.filter((s) => s.endsWith(':plan')), ['alice/api:plan', 'alice/web:plan']);
+  assert.deepEqual(w.order.filter((s) => s.endsWith(':merge')), ['alice/api#51:merge', 'alice/api#52:merge', 'alice/web:merge']);
+  // Code, review and the independent review ran for each pull request, and saw only its part
+  for (const n of [51, 52]) assert.equal(w.order.filter((s) => s === `alice/api#${n}:code`).length, 1);
+  const verify = Object.values(w.worlds).find((x) => x.prompts.some((p) => p[0] === 'verify' && /alice\/api#52/.test(p[1])));
+  assert.match(verify.prompts.find((p) => p[0] === 'verify')[1], /Route/);
+});
+
+test('runRequirement: drafts not applied yet keep it waiting on the roadmap', async () => {
+  const { runRequirement } = require('./flow');
+  const w = issueParts({ issues: {}, unapplied: 2 });
+  let job = await runRequirement(w.req, w.depsOf);
+  w.req.more[0].job = decideHeld(job, 'approve');
+  job = await runRequirement(w.req, w.depsOf);
+  assert.deepEqual([job.state, job.hold, job.notApplied], ['held', 'roadmap', true]);
+  assert.equal(w.order.some((s) => s.endsWith(':code')), false);
+});
+
+test('joinParts: a start over puts a repository\'s issue parts back together, from its first one', () => {
+  const { joinParts, partsOf } = require('./flow');
+  const req = { id: 'r', repo: 'alice/api', base: 'main', job: { attempt: 1, draft: { file: 'f' } }, track: { issue: { number: 51 }, root: 'main', tickets: [1] },
+    more: [{ repo: 'alice/api', base: 'docket/req-r-51', job: { attempt: 1 }, track: { issue: { number: 52 }, root: 'main', tickets: [2], on: 0 } }, { repo: 'alice/web', base: 'develop', job: { attempt: 1 } }] };
+  const joined = joinParts(req);
+  assert.deepEqual(partsOf(joined).map((p) => [p.repo, p.base, p.track || null]), [['alice/api', 'main', null], ['alice/web', 'develop', null]]);
+  assert.deepEqual(joined.job.draft, { file: 'f' });
 });

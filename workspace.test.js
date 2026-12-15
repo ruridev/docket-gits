@@ -500,6 +500,10 @@ test("prepareFlowBranch: the flow's own branch from the base, its commits kept u
   const again = await prepareFlowBranch(req, branch, null, { workdir, home });
   assert.equal(sh(again.cwd, 'rev-parse', 'HEAD'), tip);
   assert.equal(sh(ws.clone, 'rev-parse', `refs/heads/${branch}`), tip);
+  // A part that does one issue of the requirement (flow.js partView pathId) has a worktree of its own
+  const part = await prepareFlowBranch({ ...req, pathId: 'r1-51' }, 'docket/req-r1-51', null, { workdir, home });
+  assert.notEqual(part.cwd, ws.cwd);
+  assert.equal(sh(again.cwd, 'rev-parse', 'HEAD'), tip);
   // The base moved on the hosting before the first push: the commits still start where the branch did, so they are
   // seen as new ones on it, not as history rewritten
   sh(seed, 'commit', '-q', '--allow-empty', '-m', 'merged meanwhile');

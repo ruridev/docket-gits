@@ -950,6 +950,30 @@ function addDrafts(plan, tracked, drafts) {
 
 // The drafts go into the plan that already holds the tracked issue, in any of the workspace's Projects; else into a
 // new plan made from the issue in the first Project. Resolves to { project, file } or { error }
+// The issues applied under the tracked one that a repository's plan drafted (flow.js appliedIssues): each child issue
+// whose body lists tickets of that plan under its Tickets heading ("### n. title", as flow.js withTickets writes them,
+// matched by number and title), in the plan's order. unapplied: such children not made on GitHub yet
+function appliedOf(plan, tracked, tickets) {
+  const hit = trackedNode(plan, tracked);
+  const out = { issues: [], unapplied: 0 };
+  for (const n of hit?.node.children || []) {
+    const section = String(n.body || '').split(/^## Tickets\s*$/m)[1] || '';
+    const own = [];
+    for (const [, k, title] of section.matchAll(/^### (\d+)\. (.+)$/gm)) {
+      const t = tickets[Number(k) - 1];
+      if (t && title.trim() === String(t.title).trim() && !own.includes(Number(k))) own.push(Number(k));
+    }
+    if (!own.length) continue;
+    if (!n.issue) {
+      out.unapplied += 1;
+      continue;
+    }
+    const repo = n.repo || plan.repo;
+    out.issues.push({ repo, number: n.issue, title: n.title, url: `https://github.com/${repo}/issues/${n.issue}`, tickets: own });
+  }
+  return out;
+}
+
 async function draftIssues(req, drafts) {
   const tracked = flow.trackedIssue(req);
   const into = async (project, file, make) => withPlanLock(project, file, async () => {
@@ -2670,12 +2694,14 @@ async function restartFlow(r) {
   const steps = flowsteps.stepsOf(config);
   const broken = flowStepsProblem(config, steps);
   if (broken) return E('flowStepsBroken', { what: flowStepsText(broken) });
-  let next = r;
   for (const p of parts.filter((x) => x.job?.state !== 'done')) {
     await closeAttempt(flow.partView(r, p.index), p.job);
     await removeFlowBranch(flow.partView(r, p.index), {}).catch(() => {});
-    next = flow.withPartJob(next, p.index, flow.newJob(p.job, Date.now(), steps));
   }
+  // A repository split into issue parts plans again as one part (it splits again once reviewed).
+  // ponytail: a repository whose first issue part already merged starts that part over too; keep merged parts if that matters
+  let next = parts.some((p) => p.track) ? flow.joinParts(r) : r;
+  for (const p of flow.partsOf(next).filter((x) => x.job?.state !== 'done')) next = flow.withPartJob(next, p.index, flow.newJob(p.job, Date.now(), steps));
   putRequirement(next);
   enqueueFlow(r.id);
   return null;
@@ -2795,12 +2821,13 @@ function flowDeps(whole, index = 0) {
       const refs = issues.filter((i) => !i.source).map((i) => `#${i.number}`).join(', ');
       const closes = issues.filter((i) => i.source).map((i) => `Closes ${i.repo || ''}#${i.number}`).join('\n');
       const body = `${closes ? `${closes}\n\n` : ''}${refs ? `Tickets: ${refs}\n\n` : ''}${req.job.plan || ''}\n\n---\nOpened by docket-gits for a requirement pinned at SHA-256 \`${req.pinned.hash}\`.`;
-      const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.title, head: branch, base: req.base, body });
+      const made = await ghRest('POST', `repos/${req.repo}/pulls`, { title: req.track?.issue.title || req.title, head: branch, base: req.base, body });
       recordAct({ run: 'flow', repo: req.repo, number: made.number, action: 'open', mine: true, outcome: 'sent', url: made.html_url });
       const opened = { repo: req.repo, number: made.number, url: made.html_url, head: branch, base: req.base, author: { login: made.user?.login || null } };
       // The tracked issue's Development links the pull request whatever branch it targets (a closing keyword alone links
       // only those into the default branch)
-      const tracked = flow.trackedIssue(req);
+      // A part that does one issue links its pull request to that issue, else to the tracked one
+      const tracked = req.track?.issue || flow.trackedIssue(req);
       if (!tracked) return opened;
       try {
         const issue = await ghRest('GET', `repos/${tracked.repo}/issues/${tracked.number}`);
@@ -2879,6 +2906,25 @@ function flowDeps(whole, index = 0) {
       return { issues };
     },
     draftIssues: (r, list) => draftIssues(r, list),
+    // The issues the parts' plans drafted, as applied on the roadmap: { issues: { [part index]: [...] }, unapplied }
+    appliedIssues: async (r, indexes) => {
+      const tracked = flow.trackedIssue(r);
+      const out = { issues: {}, unapplied: 0 };
+      try {
+        for (const i of indexes) {
+          const p = flow.partsOf(r)[i];
+          const doc = planDoc(p.job.draft.project, p.job.draft.file);
+          const found = appliedOf(doc.plan, tracked, p.job.tickets);
+          out.issues[i] = found.issues;
+          out.unapplied += found.unapplied;
+        }
+      } catch (e) {
+        return { ...out, error: `the drafted issues could not be read from the roadmap: ${e.message || e.code}` };
+      }
+      return out;
+    },
+    // A stacked part's pull request onto its new base (its part below merged)
+    retarget: async (r, base) => ghRest('PATCH', `repos/${r.repo}/pulls/${r.job.pr.number}`, { base }),
     issueContext: async (r) => {
       const tracked = flow.trackedIssue(r);
       const found = tracked && planOfTracked(tracked);
@@ -3949,4 +3995,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { addDrafts, issuesAround, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { addDrafts, issuesAround, appliedOf, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

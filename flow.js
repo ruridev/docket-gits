@@ -47,6 +47,9 @@
 // per part, the user reviews and applies them there; hold 'roadmap', once for all parts), each part's report goes on
 // it, and the last part's closes it. A start over never closes it. The plan learns the issues around it on the roadmap
 // (deps.issueContext), and leaves the work they track out.
+// Once the plans are reviewed, a repository whose plan drafted issues goes on as one part per issue applied on the
+// roadmap (splitParts): each with its own branch, pull request (closing that issue) and every step from code on, stacked
+// on the part before it in the repository until that one merges. A start over plans the repository as one part again.
 // A requirement can span several repositories (requirements.js more), worked one after another in the order the user
 // gave (runRequirement): each a part with its own job, branch and pull request, planned knowing the plans before it.
 // Merge mode "together" (the default, pinned with the text when it starts) merges none until every part is through its
@@ -59,8 +62,9 @@
 //     steps: the list of steps it runs (flowsteps.js; a job of before has none and runs docket-gits' own), round, warn, attempt,
 //     ready: waiting for the requirement's other parts (merge mode together), at the step it stopped before,
 //     branch, pr: null | { repo, number, url, head, base }, plan, tickets: [{ title, body }], open: [text],
-//     issues: [{ number, url, title, closed, repo, source, tracked }] the tickets' issues (source: the issue the
-//     requirement came from; tracked: one the user gave), issueError: why writing them failed,
+//     issues: [{ number, url, title, closed, repo, source, tracked, own }] the tickets' issues (source: the issue the
+//     requirement came from, or the part's own issue (own); tracked: one the user gave; a start over closes neither),
+//     issueError: why writing them failed, notApplied: a 'roadmap' hold waits for the drafts to be applied,
 //     draft: null | { project, file, count, shown } the issues the plan drafted on the roadmap (kept when it starts
 //     over; shown: the user was asked to review them), planShown: the plans of a requirement over several
 //     repositories were looked at together (runRequirement),
@@ -138,12 +142,12 @@ const trackedIssue = (req) => (req?.from?.issue && !req.from.requirement ? req.f
 // What an attempt of a requirement's flow left open on the hosting, to close when the requirement starts over (a new
 // attempt forgets it): its pull request unless it merged, and its tickets' issues not closed yet
 function leftOpen(job) {
-  return { pr: job?.pr?.number != null && !job.merged ? job.pr.number : null, issues: (job?.issues || []).filter((i) => !i.closed && !i.tracked).map((i) => i.number) };
+  return { pr: job?.pr?.number != null && !job.merged ? job.pr.number : null, issues: (job?.issues || []).filter((i) => !i.closed && !i.tracked && !i.own).map((i) => i.number) };
 }
 
 // The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed.
 // pattern: the repository's (commitrules.js branchPattern)
-const branchOf = (req, attempt = 1, pattern = '') => commitrules.branchName(pattern, req, attempt);
+const branchOf = (req, attempt = 1, pattern = '') => commitrules.branchName(pattern, req.pathId ? { ...req, id: req.pathId } : req, attempt);
 
 // Whether the gate let exactly this head through: it ran on it, and found nothing risky, was turned off, or the user approved
 const gateClear = (job, sha) => Boolean(job?.gate && job.gate.sha === sha && (job.gate.off === true || job.gate.risky.length === 0 || job.gate.approved === true));
@@ -170,19 +174,86 @@ const stepIndex = (job, id) => {
 
 // ---------- Several repositories ----------
 
-// A requirement's parts in order: its repository, then the further ones (more), each with its own job
-const partsOf = (req) => [{ index: 0, repo: req.repo, base: req.base, job: req.job }, ...(req.more || []).map((m, i) => ({ index: i + 1, repo: m.repo, base: m.base, job: m.job }))];
+// A requirement's parts in order: its repository, then the further ones (more), each with its own job. track: a part
+// that does one issue the plan drafted (splitParts): { issue: { repo, number, url, title }, root: the repository's
+// base branch, tickets: [numbers in the repository's plan], on: the index of the part it is stacked on, or null }
+const partsOf = (req) => [{ index: 0, repo: req.repo, base: req.base, job: req.job, track: req.track || null },
+  ...(req.more || []).map((m, i) => ({ index: i + 1, repo: m.repo, base: m.base, job: m.job, track: m.track || null }))];
+
+// The requirement with its parts replaced by list ([{ repo, base, job, track }]): the first one is the requirement's own
+function withParts(req, list) {
+  const [first, ...rest] = list;
+  Object.assign(req, { repo: first.repo, base: first.base, job: first.job, track: first.track || null, more: rest.map((p) => ({ repo: p.repo, base: p.base, job: p.job, track: p.track || null })) });
+  return req;
+}
+
+/**
+ * Splits each repository part that drafted issues into one part per issue applied on the roadmap, in their order,
+ * each stacked on the one before it (its base the branch of that one, until it merges). applied: { [part index]:
+ * [{ repo, number, url, title, tickets: [numbers] }] }. Each part codes its issue's tickets (one no issue took goes with
+ * the last), from the repository's plan; the requirement's done conditions are checked on the last one, which holds all
+ * the code. Its pull request closes its issue; the tracked issue gets each part's report. Changes req in place.
+ */
+function splitParts(req, applied, firstCode, now = Date.now()) {
+  const out = [];
+  for (const p of partsOf(req)) {
+    const issues = (applied[p.index] || []).filter((i) => i.tickets.length);
+    if (!issues.length || p.track) {
+      out.push(p);
+      continue;
+    }
+    const taken = new Set(issues.flatMap((i) => i.tickets));
+    const left = p.job.tickets.map((_, n) => n + 1).filter((n) => !taken.has(n));
+    const tracked = (p.job.issues || []).filter((i) => i.tracked).map((i) => ({ ...i, source: false }));
+    issues.forEach((issue, k) => {
+      const last = k === issues.length - 1;
+      const numbers = [...issue.tickets, ...(last ? left : [])].filter((n) => n >= 1 && n <= p.job.tickets.length);
+      const job = { ...newJob(p.job, now, stepsOfJob(p.job)), attempt: p.job.attempt, state: 'ready', step: firstCode, plan: p.job.plan,
+        tickets: numbers.map((n) => p.job.tickets[n - 1]), open: p.job.open, done: last ? p.job.done : [], planShown: true,
+        issues: [{ number: issue.number, url: issue.url, title: issue.title, repo: issue.repo, source: true, own: true }, ...tracked], logs: [...(p.job.logs || [])] };
+      out.push({ repo: p.repo, base: p.base, job, track: { issue: { repo: issue.repo, number: issue.number, url: issue.url, title: issue.title }, root: p.base, tickets: numbers, on: k ? out.length - 1 : null } });
+    });
+  }
+  return withParts(req, out);
+}
+
+/** A start over: a repository's issue parts back as one part, from its first one, on the repository's base. */
+function joinParts(req) {
+  const out = [];
+  for (const p of partsOf(req)) {
+    if (p.track && p.track.on != null) continue;
+    out.push(p.track ? { repo: p.repo, base: p.track.root, job: p.job, track: null } : p);
+  }
+  return withParts({ ...req }, out);
+}
 
 // One part as the flow of a single repository sees a requirement: the same requirement, that repository and its job.
 // span: every part, with the plans made so far, for the plan step
 function partView(req, index) {
   const parts = partsOf(req);
   const p = parts[index];
-  return { ...req, repo: p.repo, base: p.base, job: p.job, part: index, span: parts.length > 1 ? parts.map((x) => ({ repo: x.repo, base: x.base, plan: x.job?.plan || null })) : null };
+  return { ...req, repo: p.repo, base: p.base, job: p.job, track: p.track, part: index, span: parts.length > 1 ? parts.map((x) => ({ repo: x.repo, base: x.base, plan: x.job?.plan || null })) : null,
+    // A part that does one issue has a worktree and branch of its own (workspace.js, branchOf)
+    ...(p.track && { pathId: `${req.id}-${p.track.issue.number}` }) };
 }
 
 // The requirement with part index's job replaced
 const withPartJob = (req, index, job) => (index === 0 ? { ...req, job } : { ...req, more: req.more.map((m, i) => (i === index - 1 ? { ...m, job } : m)) });
+
+// A part stacked on another one: its base is that one's branch until that one merged, then the repository's. A pull
+// request already open gets the new base (deps.retarget); one past its update goes back to it, to take the base in
+async function stackBase(req, p, parts, deps) {
+  const below = p.track?.on != null ? parts[p.track.on] : null;
+  if (!below) return;
+  const base = below.job?.merged ? p.track.root : below.job?.branch;
+  if (!base || base === p.base) return;
+  if (p.job.pr) await deps.retarget(partView(req, p.index), base);
+  if (p.index === 0) req.base = base;
+  else req.more[p.index - 1].base = base;
+  if (p.job.pr && stepIndex(p.job, p.job.step) > stepIndex(p.job, 'update')) p.job.step = 'update';
+  p.base = base;
+  deps.save();
+}
 
 /**
  * Runs a requirement's parts in order (runFlow for each; one part is just runFlow). depsOf(index) gives the deps of
@@ -195,16 +266,18 @@ const withPartJob = (req, index, job) => (index === 0 ? { ...req, job } : { ...r
  * resuming goes on from there. Resolves to that part's job, or the last one's.
  */
 async function runRequirement(req, depsOf, now = () => Date.now()) {
-  const parts = partsOf(req);
-  if (parts.length === 1) return runFlow(req, depsOf(0), now);
+  let parts = partsOf(req);
+  // One repository that drafted no issues to split: just its flow
+  if (parts.length === 1 && !(req.job?.draft && !req.track)) return runFlow(req, depsOf(0), now);
   const firstCode = stepsOfJob(parts[0].job).find((x) => flowsteps.kindOf(x) === 'code')?.id;
   for (const until of [firstCode, ...(req.mergeMode === 'each' ? [null] : ['update', 'merge', null])]) {
     if (until === undefined) continue;
     for (const p of parts) {
       const job = p.job;
       if (!job || job.state === 'done') continue;
-      if (until && job.state === 'ready' && stepIndex(job, job.step) >= stepIndex(job, until)) continue;
       if (job.state === 'held' || job.state === 'failed') return job;
+      await stackBase(req, p, parts, depsOf(p.index));
+      if (until && job.state === 'ready' && stepIndex(job, job.step) >= stepIndex(job, until)) continue;
       const out = await runFlow(partView(req, p.index), depsOf(p.index), now, { until });
       if (out.state !== 'ready' && out.state !== 'done') return out;
     }
@@ -223,6 +296,22 @@ async function runRequirement(req, depsOf, now = () => Date.now()) {
       }
       depsOf(last.index).save();
     }
+    // Reviewed: each repository that drafted issues goes on as one part per issue applied on the roadmap
+    const split = until === firstCode ? parts.filter((p) => p.job?.draft && !p.track && p.job.step === firstCode && !p.job.pr && p.job.tickets?.length) : [];
+    if (split.length && depsOf(0).appliedIssues) {
+      const found = await depsOf(0).appliedIssues(req, split.map((p) => p.index));
+      const last = parts[parts.length - 1];
+      if (found.unapplied || found.error) {
+        Object.assign(last.job, { state: 'held', hold: 'roadmap', notApplied: true, endedAt: now(), ...(found.error && { issueError: String(found.error).slice(0, 500) }) });
+        depsOf(last.index).save();
+        return last.job;
+      }
+      if (last.job.notApplied) last.job.notApplied = false;
+      splitParts(req, found.issues || {}, firstCode, now());
+      depsOf(0).save();
+      parts = partsOf(req);
+      if (parts.length === 1) return runFlow(req, depsOf(0), now);
+    }
   }
   return parts[parts.length - 1].job;
 }
@@ -237,6 +326,11 @@ Written by people and pinned when the user started this flow (SHA-256 ${req.pinn
 <requirement title="${escapeXml(req.title)}">
 ${escapeXml(req.pinned.text)}
 </requirement>`;
+// A part that does one issue: what this pull request is for, and that the rest is done in others
+const scopeBlock = (req) => (req.track ? `
+
+## This pull request's part
+The requirement is done in several pull requests, one for each issue it was split into. This one does ${req.track.issue.repo}#${req.track.issue.number} "${escapeXml(req.track.issue.title)}": ${req.job?.tickets?.length ? req.job.tickets.map((t) => `"${escapeXml(t.title)}"`).join(', ') : 'its tickets'}. The rest of the requirement is done in the other pull requests: don't do it, or ask for it, here.` : '');
 const ticketsText = (job) => job.tickets.map((t, i) => `${i + 1}. ${t.title}\n${t.body}`).join('\n\n');
 // The repository's rules (its preset, flowsettings.js presetBlock), when it has one
 const rulesBlock = (rules) => (rules ? `\n\n${rules.trim()}` : '');
@@ -332,7 +426,7 @@ ${p.plan || '(no plan yet)'}`).join('\n') || '\n(this is the first part)'}
 ${requirementBlock(req)}${rulesBlock(rules)}${donechecks.planBlock(req.job?.done || [], Boolean(req.span))}${aroundBlock(req, around)}${draftBlock(req)}`,
   code: (head, req, job, rules = '', commit = null) => `${head} the tickets below, for the requirement below
 
-${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
+${requirementBlock(req)}${scopeBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
 
 ## The plan (from the plan step)
 ${job.plan}
@@ -346,7 +440,7 @@ ${donechecks.codeBlock(job.done)}${premiseBlock(job)}${job.feedback ? `\n## Fix 
 
 Review the change against the requirement below: does it do what the requirement asks, with tests that show it, and nothing it doesn't ask for?${rules ? ' Does it keep the repository\'s rules?' : ''}
 
-${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
+${requirementBlock(req)}${scopeBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
 
 ## How this run works
 - ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read. There are no comments to read or write.` : 'This pull request was opened by docket-gits\' requirements flow for the user.'} Push your fix commits with docket-act; don't merge: docket-gits merges it once its own checks pass.`,
@@ -355,7 +449,7 @@ ${requirementBlock(req)}${rulesBlock(rules)}${commitrules.promptBlock(commit)}
 
 Review the change against the requirement below: does it do what the requirement asks, with tests that show it, and nothing it doesn't ask for?${rules ? ' Does it keep the repository\'s rules?' : ''}
 
-${requirementBlock(req)}${rulesBlock(rules)}
+${requirementBlock(req)}${scopeBlock(req)}${rulesBlock(rules)}
 
 ## How this run works
 - ${req.job?.pr && req.job.pr.number == null ? `There is no pull request (this workspace uses git only): the change is the branch ${req.job.pr.head} against ${req.base}, which docket-act view, diff and files read.` : 'This pull request was opened by docket-gits\' requirements flow for the user; docket-act view, diff and files read it.'} docket-act only reads in this run.
@@ -521,7 +615,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
               set({ draft: { project: made.project, file: made.file, count: drafts.length } });
               // One repository waits here; several are reviewed together once every part planned (runRequirement)
               if (!req.span) {
-                set({ step: after(entry.id) });
+                set({ step: after(entry.id), planShown: true, draft: { ...job.draft, shown: true } });
                 return hold('roadmap');
               }
             }
@@ -798,4 +892,4 @@ function decideHeld(job, action) {
   return nope();
 }
 
-module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };
+module.exports = { passing, RETRY_WAITS, STEPS, HOLDS, UNRELATED, MERGE_MODES, partsOf, partView, withPartJob, splitParts, joinParts, runRequirement, WARN_ROUNDS, STOP_ROUNDS, LOOP_ROUNDS, MERGE_RISKY, newJob, leftOpen, trackedIssue, branchOf, gateClear, mergeOpen, prompts, runFlow, decideHeld, failureOf };

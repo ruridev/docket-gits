@@ -32,7 +32,8 @@ function runFor(at) {
 }
 
 // Every repository of a requirement with its job, its own first ({ repo, base, job, index })
-const reqParts = (r) => [r, ...(r.more || [])].map((p, index) => ({ repo: p.repo, base: p.base, job: p.job, index }));
+// label: the repository, and the issue a part does (flow.js splitParts)
+const reqParts = (r) => [r, ...(r.more || [])].map((p, index) => ({ repo: p.repo, base: p.base, job: p.job, index, label: `${p.repo}${p.track ? ` #${p.track.issue.number}` : ''}` }));
 // The part the card stands for: the first that waits, fails or runs, else the first not done, else the last
 function reqCurrent(r) {
   const parts = reqParts(r);
@@ -112,7 +113,7 @@ function reqChips(r, part = null) {
 
 function reqCard(r) {
   return `<div class="card clickable req-card${reqAttn(r) ? ' attn' : ''}" data-req-open="${esc(r.id)}" tabindex="0">
-    <div class="chips">${reqParts(r).map((p) => `<span class="chip">${esc(p.repo)}</span>`).join('')}</div>
+    <div class="chips">${reqParts(r).map((p) => `<span class="chip">${esc(p.label)}</span>`).join('')}</div>
     <div class="title">${esc(r.title)}</div>
     <div class="chips foot">${reqChips(r)}</div>
   </div>`;
@@ -226,9 +227,9 @@ function premiseHtml(p) {
 // What the user decides on a card that waits for them, above everything else
 function reqDecision(r) {
   const many = Boolean(r.more?.length);
-  return reqParts(r).map(({ repo, base, job: j, index }) => {
+  return reqParts(r).map(({ label: name, base, job: j, index }) => {
     if (!j) return '';
-    const where = many ? `<b>${esc(repo)}</b>: ` : '';
+    const where = many ? `<b>${esc(name)}</b>: ` : '';
     // Retry runs the failed step again with what the steps before it made; a start over plans again
     if (j.state === 'failed') return `<div class="req-decide err"><p>${where}${tr('req.failed', { msg: reqErrHtml(j.error) })}</p><div class="pending-actions"><button class="primary" data-req-held="retry" data-req="${esc(r.id)}" data-req-part="${index}">${tr('req.retry', { step: esc(reqStep(j.step, j)) })}</button><button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
     if (j.state !== 'held') return '';
@@ -256,7 +257,7 @@ function reqDecision(r) {
     const draft = j.hold === 'roadmap' && (j.draft || reqParts(r).map((p) => p.job?.draft).find(Boolean));
     const roadmap = draft ? `<button data-req-roadmap="${esc(draft.file)}" data-req-project="${esc(draft.project)}">${tr('rf.openRoadmap')}</button>` : '';
     const stuck = j.hold === 'repeat' && j.stuck?.length ? `<ul>${j.stuck.map((s) => `<li>${failureHtml(s)}</li>`).join('')}</ul>` : '';
-    return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(`req.hold.${j.hold}`)}</p>${risky}${stuck}
+    return `<div class="req-decide"><p>${where}${j.hold === 'human' ? tr('rf.hold.human', { step: esc(reqStep(j.after)) }) : tr(j.hold === 'roadmap' && j.notApplied ? 'req.hold.roadmapApply' : `req.hold.${j.hold}`)}</p>${risky}${stuck}
       <div class="pending-actions">${roadmap}<button class="primary" data-req-held="${approve ? 'approve' : 'resume'}" data-req="${esc(r.id)}" data-req-part="${index}">${tr(label)}</button>
       <button data-req-restart="${esc(r.id)}">${armedLabel(`req-restart:${r.id}`, tr('req.restart'), tr('req.confirmRestart'))}</button></div></div>`;
   }).join('');
@@ -310,7 +311,7 @@ function renderReqDialog() {
   // Don't redraw under the user's typing
   if (sig === reqOpen.shown || (dlg.open && dlg.contains(document.activeElement) && document.activeElement.matches('textarea, input'))) return;
   reqOpen.shown = sig;
-  const head = `<div class="dlg-head"><h3>${esc(r.title)}</h3>${reqParts(r).map((p) => `<span class="chip">${esc(p.repo)}</span><span class="chip">${tr('rf.into', { base: esc(p.base) })}</span>`).join('')}<button data-close>${tr('close')}</button></div>`;
+  const head = `<div class="dlg-head"><h3>${esc(r.title)}</h3>${reqParts(r).map((p) => `<span class="chip">${esc(p.label)}</span><span class="chip">${tr('rf.into', { base: esc(p.base) })}</span>`).join('')}<button data-close>${tr('close')}</button></div>`;
   if (!r.pinned) {
     const { body, foot } = reqIntakeBody(r);
     dlg.innerHTML = `${head}<div class="dlg-body">${body}</div><div class="dlg-foot">${foot}</div>`;
@@ -320,7 +321,7 @@ function renderReqDialog() {
   const part = parts[reqOpen.part] || (r.job ? reqCurrent(r) : parts[0]);
   const tab = REQ_TABS.includes(reqOpen.tab) ? reqOpen.tab : (part.job?.report || part.job?.state === 'done' ? 'report' : 'progress');
   // Over several repositories: which one the tabs show, and how they merge
-  const pick = r.more?.length ? `<div class="form-row"><label>${tr('req.parts')}</label><div class="seg" role="tablist">${parts.map((p) => `<button role="tab" aria-selected="${p.index === part.index}" class="${p.index === part.index ? 'on' : ''}" data-req-part-tab="${p.index}">${esc(p.repo)}</button>`).join('')}</div>
+  const pick = r.more?.length ? `<div class="form-row"><label>${tr('req.parts')}</label><div class="seg" role="tablist">${parts.map((p) => `<button role="tab" aria-selected="${p.index === part.index}" class="${p.index === part.index ? 'on' : ''}" data-req-part-tab="${p.index}">${esc(p.label)}</button>`).join('')}</div>
       <span class="muted">${tr(`req.mergeMode.${r.mergeMode === 'each' ? 'each' : 'together'}`)}</span></div>` : '';
   dlg.innerHTML = `${head}<div class="dlg-body">${r.job ? reqDecision(r) : ''}${pick}
       <div class="seg req-tabs" role="tablist">${REQ_TABS.map((t) => `<button role="tab" aria-selected="${t === tab}" class="${t === tab ? 'on' : ''}" data-req-tab="${t}">${tr(`rf.tab.${t}`)}</button>`).join('')}</div>

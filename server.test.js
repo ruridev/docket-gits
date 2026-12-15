@@ -2635,3 +2635,17 @@ test('issuesAround: the tracked issue\'s parent, siblings and children that are 
   ]);
   assert.deepEqual(issuesAround(plan, { repo: 'alice/api', number: 99 }), []);
 });
+
+test('appliedOf: the applied issues under the tracked one, each with the tickets its body lists', () => {
+  const { appliedOf } = require('./server');
+  const { parsePlan } = require('./plans');
+  const tickets = [{ title: 'Sheets' }, { title: 'Route' }];
+  const md = (n, list) => `${n ? `{issue=#${n}}` : ''}\n\n\\## Goal\n\n\\## Tickets\n\n${list.map(([i, t]) => `\\### ${i}. ${t}\n\nbody\n`).join('\n')}`;
+  const plan = parsePlan(`---\nrepo: alice/api\n---\n# Export {issue=#40}\n## API {issue=#8}\n### Sheets part ${md(51, [[1, 'Sheets']])}\n### Web part ${md(53, [[1, 'Button']])}\n### Route part ${md(52, [[2, 'Route']])}\n`);
+  assert.deepEqual(appliedOf(plan, { repo: 'alice/api', number: 8 }, tickets), { issues: [
+    { repo: 'alice/api', number: 51, title: 'Sheets part', url: 'https://github.com/alice/api/issues/51', tickets: [1] },
+    { repo: 'alice/api', number: 52, title: 'Route part', url: 'https://github.com/alice/api/issues/52', tickets: [2] },
+  ], unapplied: 0 });
+  const draft = parsePlan(`---\nrepo: alice/api\n---\n# API {issue=#8}\n## Sheets part\n\n\\## Tickets\n\n\\### 1. Sheets\n`);
+  assert.deepEqual(appliedOf(draft, { repo: 'alice/api', number: 8 }, tickets), { issues: [], unapplied: 1 });
+});

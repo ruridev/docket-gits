@@ -81,7 +81,7 @@ The **Requirements** tab takes a finished requirements document and turns it int
 To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:
 
 - The plan drafts the issues it splits the work into under that issue on the **Roadmap**, each with its goal, its development plan and its tickets in the body. It leaves out the work of the issues next to it there. With several repositories, every repository plans first, and the flow waits once for all of them. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
-- Every repository's pull request is linked to the issue's **Development**, whatever branch it merges into.
+- Once you go on, each repository that drafted issues goes on as one pull request per applied issue, each closing its issue and with its own code, reviews and tests. A repository's pull requests are stacked: each is based on the branch of the one before it until that one merges. A repository that drafted none has one pull request, linked to the tracked issue's **Development**, whatever branch it merges into.
 - Each repository's report goes on the issue, and the last one closes it.
 
 Each repository needs a **test command** (**Settings → Claude settings**). Without one, nothing is merged.

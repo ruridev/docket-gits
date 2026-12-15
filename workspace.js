@@ -472,7 +472,7 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
 async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), keep = false }) {
   const clone = await ensureClone(req.repo, { workdir, home });
   const gitDir = path.join(clone, '.git');
-  const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.id}`);
+  const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.pathId || req.id}`);
   return withLock(clone, async () => {
     await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${req.base}:refs/remotes/origin/${req.base}`]);
     if (pr) await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
@@ -538,7 +538,7 @@ async function mergeBase(ws, { message = `Merge ${ws.base} into ${ws.branch}` } 
 // Removes the flow's worktree once it is done (its branch stays in the clone; the runs' records are never removed)
 async function removeFlowBranch(req, { home = homeNow() }) {
   const clone = path.join(home, 'repos', ...req.repo.split('/'));
-  const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.id}`);
+  const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.pathId || req.id}`);
   if (!fs.existsSync(path.join(clone, '.git'))) return;
   await withLock(clone, async () => {
     await git(['-C', clone, 'worktree', 'remove', '--force', cwd]).catch(() => fs.rmSync(cwd, { recursive: true, force: true }));
