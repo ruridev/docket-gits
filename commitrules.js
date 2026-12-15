@@ -5,8 +5,9 @@
 //                  loop's: the server checks them before they are pushed, and gives the rule to those steps)
 //   commitPrefix   put before the subject of the commits the server writes itself (the update step's merge of the
 //                  base, and the merge or squash commit)
-//   branchPattern  the name of a requirement's branch: {id} the requirement's id (required, so each is its own),
-//                  {slug} words of its title. A start over adds -2, -3, ...
+//   branchPattern  the name of a requirement's branch on the hosting: {id} the requirement's id, {issue} the number of
+//                  the issue its pull request closes (one of the two is required, so each is its own), {slug} a few
+//                  words of what it does (the code step's, else its title). A start over adds -2, -3, ...
 // Empty fields keep docket-gits' own ways: any subject, no prefix, docket/req-{id}.
 
 const DEFAULT_BRANCH = 'docket/req-{id}';
@@ -35,7 +36,7 @@ const clean = {
     if (typeof v !== 'string') return undefined;
     const p = v.trim();
     if (!p) return '';
-    return p.includes('{id}') && !/\{(?!id\}|slug\})/.test(p) && branchOk(p.replace(/\{id\}/g, 'abc123').replace(/\{slug\}/g, 'some-title')) ? p : undefined;
+    return (p.includes('{id}') || p.includes('{issue}')) && !/\{(?!id\}|slug\}|issue\})/.test(p) && branchOk(p.replace(/\{id\}/g, 'abc123').replace(/\{slug\}/g, 'some-title').replace(/\{issue\}/g, '123')) ? p : undefined;
   },
   // The form of the flow's pull request titles, such as a prefix the repository's checks ask for: {title} is the
   // requirement's (or the part's issue's) title
@@ -56,9 +57,12 @@ const rulesOf = (repoSettings) => {
 };
 
 // The branch of a requirement's flow by the pattern: one per attempt, so a start over never writes on a branch already pushed
-function branchName(pattern, req, attempt = 1) {
-  const p = clean.branchPattern(pattern || '') || DEFAULT_BRANCH;
-  const name = p.replace(/\{id\}/g, req.id).replace(/\{slug\}/g, slugOf(req.title));
+// issue: the number of the issue the pull request closes (a pattern with {issue} and none: docket-gits' own name);
+// slug: a few words of what it does, else its title's
+function branchName(pattern, req, attempt = 1, { issue = null, slug = '' } = {}) {
+  let p = clean.branchPattern(pattern || '') || DEFAULT_BRANCH;
+  if (p.includes('{issue}') && !issue) p = DEFAULT_BRANCH;
+  const name = p.replace(/\{id\}/g, req.id).replace(/\{issue\}/g, String(issue)).replace(/\{slug\}/g, slugOf(slug || req.title));
   return `${name}${attempt > 1 ? `-${attempt}` : ''}`;
 }
 

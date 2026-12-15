@@ -29,6 +29,11 @@ test('commit rules: what the settings keep, the branch name, which subjects brea
   assert.equal(commitrules.branchName('', req), 'docket/req-k3x9');
   assert.equal(commitrules.branchName('feature/{id}-{slug}', req, 2), 'feature/k3x9-export-orders-as-csv-2');
   assert.equal(commitrules.branchName('nope', req), 'docket/req-k3x9');
+  // {issue}: the issue the pull request closes, with the code step's words for what it does
+  assert.equal(clean.branchPattern('ISSUE-{issue}-{slug}'), 'ISSUE-{issue}-{slug}');
+  assert.equal(commitrules.branchName('ISSUE-{issue}-{slug}', req, 1, { issue: 42, slug: 'Export orders' }), 'ISSUE-42-export-orders');
+  assert.equal(commitrules.branchName('ISSUE-{issue}-{slug}', req, 2, { issue: 7 }), 'ISSUE-7-export-orders-as-csv-2');
+  assert.equal(commitrules.branchName('ISSUE-{issue}-{slug}', req), 'docket/req-k3x9');
 
   const commits = [{ sha: 'a'.repeat(40), subject: 'feat: add export', merge: false }, { sha: 'b'.repeat(40), subject: 'Add the button', merge: false }, { sha: 'c'.repeat(40), subject: 'Merge main into x', merge: true }];
   assert.deepEqual(commitrules.subjectsOff('^(feat|fix): ', commits).map((c) => c.subject), ['Add the button']);
@@ -78,7 +83,7 @@ test("requirements flow: the code and loop steps get the repository's commit rul
       round += 1;
       return { tip: SHA(String(round)), files: ['a.js'], risky: [], commits: round === 1 ? [{ sha: SHA('1'), subject: 'Add hello', merge: false }] : [{ sha: SHA('2'), subject: 'feat: add hello', merge: false }] };
     },
-    push: async (ws, tip) => (log.push(['push', tip]), (sha = tip), { ...pr, head: req.job.branch }),
+    push: async (ws, tip, { branch }) => (log.push(['push', tip, branch]), (sha = tip), { ...pr, head: branch }),
     test: async () => ({ pass: true, command: 'npm test', output: 'ok', sha }),
     changes: async () => ({ files: [], risky: [] }),
     refresh: async () => ({ head: sha }),
@@ -86,9 +91,12 @@ test("requirements flow: the code and loop steps get the repository's commit rul
   };
   const job = await runFlow(req, deps);
   assert.equal(job.state, 'done', job.error);
-  assert.equal(job.branch, `feature/${req.id}`);
+  // The pattern names the branch on the hosting; the one in the clone stays docket-gits' own (the sandbox lets runs
+  // commit only there)
+  assert.equal(job.branch, `docket/req-${req.id}`);
+  assert.equal(job.pr.head, `feature/${req.id}`);
   // Nothing was pushed until every subject kept the rule; the second code round kept the commits to reword them
-  assert.deepEqual(log.filter((l) => l[0] === 'push'), [['push', SHA('2')]]);
+  assert.deepEqual(log.filter((l) => l[0] === 'push'), [['push', SHA('2'), `feature/${req.id}`]]);
   assert.deepEqual(log.filter((l) => l[0] === 'worktree').map((l) => l[2]).slice(1, 3), [false, true]);
   assert.match(prompts.code[1], /Add hello/);
   assert.match(prompts.code[1], /Reword them/);

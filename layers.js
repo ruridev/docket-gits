@@ -101,6 +101,7 @@ const OUTPUTS = {
   code(a) {
     if (!a || typeof a !== 'object') return 'no <docket-code> block with a JSON object';
     if (!isText(a.summary)) return 'summary is not text';
+    if (a.branch !== undefined && !isText(a.branch)) return 'branch is not text';
     // premise (when the input asked to check one) is not checked here: one that is missing or malformed doesn't fail
     // the step, the flow only records that it wasn't given (flow.js)
     return null;

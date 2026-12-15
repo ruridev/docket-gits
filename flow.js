@@ -148,7 +148,12 @@ function leftOpen(job) {
 
 // The branch of a requirement's flow: one per attempt, so a start over never writes on a branch already pushed.
 // pattern: the repository's (commitrules.js branchPattern)
-const branchOf = (req, attempt = 1, pattern = '') => commitrules.branchName(pattern, req.pathId ? { ...req, id: req.pathId } : req, attempt);
+// The flow's branch in the clone: docket-gits' own name, under docket/ (the sandbox lets runs commit only there)
+const branchOf = (req, attempt = 1) => commitrules.branchName('', req.pathId ? { ...req, id: req.pathId } : req, attempt);
+// Its name on the hosting, by the repository's pattern: the issue its pull request closes, and the code step's words for
+// what it does (slug)
+const remoteOf = (req, job, pattern, slug = '') => commitrules.branchName(pattern, req.pathId ? { ...req, id: req.pathId } : req, job.attempt, {
+  issue: req.track?.issue.number ?? (job.issues || []).find((i) => i.source)?.number ?? trackedIssue(req)?.number ?? null, slug });
 
 // Whether the gate let exactly this head through: it ran on it, and found nothing risky, was turned off, or the user approved
 const gateClear = (job, sha) => Boolean(job?.gate && job.gate.sha === sha && (job.gate.off === true || job.gate.risky.length === 0 || job.gate.approved === true));
@@ -246,7 +251,7 @@ const withPartJob = (req, index, job) => (index === 0 ? { ...req, job } : { ...r
 async function stackBase(req, p, parts, deps) {
   const below = p.track?.on != null ? parts[p.track.on] : null;
   if (!below) return;
-  const base = below.job?.merged ? p.track.root : below.job?.branch;
+  const base = below.job?.merged ? p.track.root : below.job?.pr?.head || below.job?.branch;
   if (!base || base === p.base) return;
   if (p.job.pr) await deps.retarget(partView(req, p.index), base);
   if (p.index === 0) req.base = base;
@@ -611,7 +616,7 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
   const after = (id) => steps[stepIndex(job, id) + 1]?.id || 'done';
   // Where the tests and the update send the flow back to: its first code step, which starts a round
   const firstCode = steps.find((x) => flowsteps.kindOf(x) === 'code').id;
-  set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt, s.commit.branch) });
+  set({ state: 'running', hold: null, error: null, startedAt: job.startedAt || now(), endedAt: null, branch: job.branch || branchOf(req, job.attempt) });
   // A step the user added runs with its own skill (step); docket-gits' own use the skill their slot picks
   let step = null;
   // live: the log of the run going on now, for the user to follow (cleared once it ended, when it joins logs). A run
@@ -701,6 +706,8 @@ async function runFlow(req, deps, now = () => Date.now(), { until = null } = {})
           const res = await run('code', prompts.code(head(), req, job, s.rules, s.commit), { ws, pr: job.pr, mode: 'code', tag: 'docket-code' });
           if (!res.ok) return fail(res.error || `the ${entry.id} step failed`);
           round().code = [round().code, String(res.answer.summary || '')].filter(Boolean).join('\n');
+          // Its words for what the change does, for the branch's name on the hosting (kept from the first that gives them)
+          if (!job.slug && typeof res.answer.branch === 'string' && res.answer.branch.trim()) set({ slug: res.answer.branch.trim().slice(0, 80) });
           // The tests it wrote for the done conditions, by the names they ended up with
           if (job.done?.length) set({ done: donechecks.withCode(job.done, res.answer.done) });
           // The premise it checked; an answer without one doesn't stop the flow, the record only says so
@@ -729,7 +736,7 @@ Reword them (for example with git commit --amend, or git reset --soft and commit
             break;
           }
           if (made.risky.length && s.gate && !job.allowRisky) return hold('risky_push', { gate: { sha: made.tip, risky: made.risky, approved: false, off: false, before: 'push' } });
-          const pr = await deps.push(ws, made.tip, { branch: job.branch, pr: job.pr });
+          const pr = await deps.push(ws, made.tip, { branch: job.pr?.head || remoteOf(req, job, s.commit.branch, job.slug), pr: job.pr });
           // linkError: the pull request is open, but linking it to the tracked issue failed
           const { linkError = null, ...opened } = pr || {};
           set({ pr: job.pr || (pr ? opened : null), ...(linkError && { issueError: String(linkError).slice(0, 500) }), step: after('push') });

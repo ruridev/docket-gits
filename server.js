@@ -2910,9 +2910,9 @@ function flowDeps(whole, index = 0) {
     refresh: async (r, job) => {
       if (unsafe) throw new Error('the working directory of this repository is not set, or is not safe for runs');
       const ws = await prepareFlowBranch(r, job.branch, job.pr, { workdir });
-      const made = await mergeBase(ws, { message: commitrules.serverMessage(commitrules.rulesOf(repoOf(r.repo)), `Merge ${r.base} into ${job.branch}`) });
+      const made = await mergeBase(ws, { message: commitrules.serverMessage(commitrules.rulesOf(repoOf(r.repo)), `Merge ${r.base} into ${job.pr?.head || job.branch}`) });
       if (!made.sha) return { ...made, head: ws.startSha };
-      await pushFlow(ws, made.sha, job.branch, job.pr, r.repo);
+      await pushFlow(ws, made.sha, job.pr?.head || job.branch, job.pr, r.repo);
       return { sha: made.sha };
     },
     // The tickets as issues of the repository, and the report on them: through docket-act's rule (only the flow's own)

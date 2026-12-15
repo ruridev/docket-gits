@@ -464,10 +464,11 @@ async function prepareWorkspace(pr, { workdir, home = homeNow() }) {
 }
 
 // The requirements flow's own branch (flow.js) in a worktree the server keeps between its steps, so commits a step
-// made wait there until they are pushed. branch: the flow's branch on the hosting (also its name in the clone).
+// made wait there until they are pushed. branch: the flow's branch in the clone.
 // pr: the flow's pull request once it is open: the worktree then follows its head (the loop pushes there), unless
 // keep (the commits of the last step are still to be pushed). Without pr it starts at origin's base branch, and once
-// made, startSha is where the branch left that base, even when the base moved on since.
+// made, startSha is where the branch left that base, even when the base moved on since. branch: its name in the clone;
+// on the hosting, pr.head once the pull request is open
 // Returns ws like prepareWorkspace, with startSha: the commit on the hosting the new commits build on
 async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), keep = false }) {
   const clone = await ensureClone(req.repo, { workdir, home });
@@ -475,8 +476,10 @@ async function prepareFlowBranch(req, branch, pr, { workdir, home = homeNow(), k
   const cwd = path.join(home, 'flows', `${req.repo.replace('/', '-')}-${req.pathId || req.id}`);
   return withLock(clone, async () => {
     await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${req.base}:refs/remotes/origin/${req.base}`]);
-    if (pr) await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
-    let startSha = (await git(['-C', clone, 'rev-parse', `refs/remotes/origin/${pr ? branch : req.base}`])).trim();
+    // Its name on the hosting is the pull request's head (the repository's pattern), in the clone docket-gits' own
+    const remote = pr?.head || branch;
+    if (pr) await git(['-C', clone, 'fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${remote}:refs/remotes/origin/${remote}`]);
+    let startSha = (await git(['-C', clone, 'rev-parse', `refs/remotes/origin/${pr ? remote : req.base}`])).trim();
     let adminDir = fs.existsSync(cwd) ? adminDirOf(gitDir, cwd) : null;
     // Before the first push the branch's commits start where it left the base, which may have moved on the hosting since
     if (adminDir && !pr) {
