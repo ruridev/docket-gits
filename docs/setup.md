@@ -33,7 +33,7 @@ Windows has no OS sandbox that docket-gits or Claude Code can use, so every step
 4. Open **Settings** from the account menu at the top right and fill in:
    - **This workspace**: the Git hosting (GitHub or git only) and the AI (Claude Code or OpenCode).
    - **Agent settings → Work targets**: the working directory and the repositories to watch (`owner/name`, one per line).
-   - **Agent settings → Claude settings**: each repository's setup and test commands, and for git only its remote. The requirements flow merges nothing without a test command. These settings apply to every AI, not only Claude.
+   - **Agent settings → Run environment**: each repository's setup and test commands, and for git only its remote. The requirements flow merges nothing without a test command. These settings apply to every AI, not only Claude.
 5. Press **Refresh** in the left sidebar. Review requests show up under **Requested**.
 
 The other settings are described in [Usage](usage.md#configuration).

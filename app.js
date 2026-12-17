@@ -1348,10 +1348,6 @@ async function openSettings() {
   const agentToolSettings = () => {
     const repos = Object.keys(cfg.repos);
     return `
-          <div class="form-row"><label title="${esc(tr('s.model.title'))}">${tr('s.model')}</label><input data-cfg="model" list="model-list" placeholder="opus" value="${esc(cfg.model || '')}"><datalist id="model-list"><option value="opus"><option value="sonnet"><option value="haiku"></datalist></div>
-          <div class="form-row"><label>effort</label><select data-cfg="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => `<option value="${v}" ${(cfg.effort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
-          <p class="muted">${tr('s.claudeTools.help')}</p>
-          <div class="form-row"><label title="${esc(tr('s.skillEdits.title'))}"><input type="checkbox" data-cfg="skillEdits" ${cfg.skillEdits ? 'checked' : ''}> ${tr('s.skillEdits')}</label></div>
           <h4>${tr('s.runNet')}</h4>
           <p class="muted">${tr('s.runNet.help')}</p>
           <div class="form-row"><label><input type="checkbox" data-cfg="runLocalhost" ${cfg.runLocalhost === true ? 'checked' : ''}> ${tr('s.runLocalhost')}</label></div>
@@ -1474,10 +1470,10 @@ async function openSettings() {
           ${appSk.user.some((s) => s.kept) ? `<h4>${tr('sk.kept')}</h4>
           <p class="muted">${tr('sk.kept.help')}</p>
           <table class="repos"><tbody>${appSk.user.filter((s) => s.kept).map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td><button data-sk-kept="${esc(s.name)}">${tr('sk.kept.copy')}</button></td></tr>`).join('')}</tbody></table>` : ''}`;
-  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
+  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-env', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'opencodeHosts', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
+    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'opencodeHosts', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'model', 'effort', 'skillEdits'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMerge', 'flowPostReviews', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'minFreeGB', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
@@ -1485,7 +1481,7 @@ async function openSettings() {
     'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
     'agent-prompts': ['steps', 'stepsLegacy'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
-    'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'registryAuth'],
+    'agent-env': ['runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'registryAuth'],
     refresh: ['refreshSeconds', 'pollMinutes', 'pollStartHour', 'pollEndHour'],
     lang: ['outputLang', 'authorLangs', 'agreeIcon', 'disagreeIcon', 'noteIcon'],
   };
@@ -1563,7 +1559,7 @@ async function openSettings() {
           <button data-pane="workspace" class="${pane === 'workspace' ? 'on' : ''}">${tr('nav.workspace')}</button>
           <div class="settings-group" role="group" aria-labelledby="agent-settings-heading">
             <div class="settings-group-title" id="agent-settings-heading">${tr('nav.agent')}</div>
-            <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'checks', 'flow', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
+            <div class="settings-submenu">${['run', 'targets', 'prompts', 'env', 'checks', 'flow', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
           </div>
           ${['refresh', 'lang', 'theme', 'lanes', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
         </nav>
@@ -1594,6 +1590,12 @@ async function openSettings() {
             <p class="muted">${tr('s.opencodeHosts.help')}</p>
             <div class="form-row"><label>${tr('s.opencodeRuns')}</label><input data-cfg="opencodeRuns" spellcheck="false" value="${esc(cfg.opencodeRuns || '')}"></div>
             <p class="muted">${tr('s.opencodeRuns.help')}</p>
+          </div>
+          <div data-claude ${(cfg.agent || 'claude') === 'claude' ? '' : 'hidden'}>
+            <div class="form-row"><label title="${esc(tr('s.model.title'))}">${tr('s.model')}</label><input data-cfg="model" list="model-list" placeholder="opus" value="${esc(cfg.model || '')}"><datalist id="model-list"><option value="opus"><option value="sonnet"><option value="haiku"></datalist></div>
+            <div class="form-row"><label>effort</label><select data-cfg="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => `<option value="${v}" ${(cfg.effort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
+            <p class="muted">${tr('s.claudeTools.help')}</p>
+            <div class="form-row"><label title="${esc(tr('s.skillEdits.title'))}"><input type="checkbox" data-cfg="skillEdits" ${cfg.skillEdits ? 'checked' : ''}> ${tr('s.skillEdits')}</label></div>
           </div>
           <h4>${tr('s.commit')}</h4>
           <p class="muted">${tr('s.commit.help')}</p>
@@ -1677,8 +1679,9 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.plansDir')}</label><input data-cfg="plansDir" value="${esc(cfg.plansDir ?? '')}" placeholder="~/docket-plans"></div>
           ${resetBtn('agent-roadmap')}
         </div>
-        <div class="settings-pane" data-pane-body="agent-claude"><h3>${tr('toolSettings', { tool: 'Claude' })}</h3>
-          <div data-agent-tools>${agentToolSettings()}</div>${resetBtn('agent-claude')}</div>
+        <div class="settings-pane" data-pane-body="agent-env"><h3>${tr('agent.env')}</h3>
+          <p class="muted">${tr('agent.env.help')}</p>
+          <div data-agent-tools>${agentToolSettings()}</div>${resetBtn('agent-env')}</div>
         <div class="settings-pane" data-pane-body="refresh">
           <h4>${tr('sec.screen')}</h4>
           <div class="form-row"><label>${tr('s.refresh')}${allWs}</label><input data-cfg="refreshSeconds" type="number" min="1" value="${esc(cfg.refreshSeconds)}"></div>
@@ -1758,6 +1761,7 @@ async function openSettings() {
     if (t.matches('[data-ws-name]')) wsName = t.value;
     if (t.matches('[data-agent-pick]')) {
       dlg.querySelector('[data-opencode]').hidden = t.value !== 'opencode';
+      dlg.querySelector('[data-claude]').hidden = t.value !== 'claude';
       cfg.agent = t.value;
       ocInfo();
     }
@@ -2046,7 +2050,7 @@ async function openSettings() {
       for (const k of PANE_KEYS[reset] || []) cfg[k] = structuredClone(board.defaults[k]);
       // The repositories' own step skills go with the workspace's
       if (reset === 'agent-prompts') for (const m of Object.values(cfg.repos)) if (m && typeof m === 'object') { delete m.steps; delete m.stepsLegacy; }
-      if (reset === 'agent-claude') {
+      if (reset === 'agent-env') {
         for (const [repo, mapping] of Object.entries(cfg.repos)) {
           const defaults = board.defaults.repos[repo] || {};
           for (const key of ['setup', 'network']) {
