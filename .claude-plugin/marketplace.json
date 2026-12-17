@@ -1,0 +1,12 @@
+{
+  "name": "docket-gits",
+  "owner": { "name": "ruridev" },
+  "description": "docket-gits' skills as a Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "docket-gits",
+      "source": "./",
+      "description": "The skills docket-gits runs are made of, in three layers: function skills (one action each, such as a docket-act action on the pull request, a review or a fix of one finding), module skills (function skills bundled) and step skills (one step of a flow, made of both)."
+    }
+  ]
+}

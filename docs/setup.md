@@ -2,15 +2,25 @@
 
 ## Requirements
 
-- Node.js 22 or later
-- macOS or Linux (Windows is not supported). On Linux the repository setup command and the browser for Playwright are not available, since they need macOS `sandbox-exec`
-- [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`
-- `claude` (Claude Code), logged in. AI runs use its [sandbox](https://docs.anthropic.com/en/docs/claude-code/sandboxing), which is built in on macOS and needs `bubblewrap` and `socat` on Linux; runs refuse to start without it
-- `git`. AI runs work in a git worktree of the pull request; tests that need a database or other service use the one you already run on `localhost` (turn on **Let AI runs use local ports** in Claude settings for that). Tests that start containers themselves (for example `docker compose run`) can't run inside the sandbox: start the services first
+- Node.js 22 or later.
+- macOS, Linux or Windows. On Linux, install `bubblewrap` and `socat` for the sandbox (for example `sudo apt install bubblewrap socat`). Without them, or where user namespaces are turned off, runs go without a sandbox, as on [Windows](#windows).
+- `git`.
+- For repositories on GitHub, the [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`. Not needed for a workspace on git only. When `gh` does its git over SSH (`gh config get git_protocol` is `ssh`), docket-gits pushes over SSH too, with your SSH key and agent, like your own pushes; it reads over HTTPS with the `gh` login. A key that asks for a passphrase needs to be in the agent.
+- One AI agent, set up as you already use it:
+  - **Claude Code** (`claude`), logged in.
+  - **OpenCode** (`opencode`), with your own config, model and keys. Also install `ripgrep` (`rg`): inside the sandbox OpenCode can't download it.
+
+docket-gits finds `opencode` on `PATH`, or at a path you give in the settings. It uses your model and provider as they are. If it can't tell which hosts your provider needs, the settings ask you to list them. What each agent can read and reach in a run: [SECURITY.md](SECURITY.md#the-rules).
+
+Tests that need a database or another service use the one you already run on `localhost`. Turn on **Let AI runs use local ports** for that. Tests that start containers themselves can't run in the sandbox: start the services first.
+
+## Windows
+
+Windows has no OS sandbox that docket-gits or Claude Code can use, so every step runs without one, as you. Use docket-gits there only for your own repositories and requirements. The header shows **No sandbox**. What that opens: [SECURITY.md](SECURITY.md#without-an-os-sandbox).
 
 ## First run
 
-1. Clone the repository and start the server:
+1. Clone the repository and start the server. There are no dependencies to install.
 
    ```bash
    git clone https://github.com/ruridev/docket-gits.git
@@ -18,24 +28,25 @@
    npm start
    ```
 
-   There are no dependencies, so there is no `npm install`.
-
 2. Open http://127.0.0.1:4649 and create your account (see [Signing in](usage.md#signing-in)).
-3. Read the notice about the risks and agree to it. Nothing that starts `claude` works until you do.
-4. Open **Settings** from the account menu at the top right, then under **Agent settings**:
-   - **Work targets**: set the working directory where your skills live, and the repositories to watch (`owner/name`, one per line). Runs refuse to start until a working directory is set, and never run in your home directory or `/`.
-   - **Claude settings**: pick a review skill per repository, or use the built-in review prompt. You can also choose whether AI runs may use local ports (for test databases) and which repositories' runs may reach package registries to install dependencies (none by default); see [Security](SECURITY.md#local-ports-and-package-registries).
+3. Read the notice about the risks and agree to it. AI runs don't start until you do.
+4. Open **Settings** from the account menu at the top right and fill in:
+   - **This workspace**: the Git hosting (GitHub or git only) and the AI (Claude Code or OpenCode).
+   - **Agent settings → Work targets**: the working directory and the repositories to watch (`owner/name`, one per line).
+   - **Agent settings → Run environment**: each repository's setup and test commands, and for git only its remote. The requirements flow merges nothing without a test command. These settings apply to every AI, not only Claude.
 5. Press **Refresh** in the left sidebar. Review requests show up under **Requested**.
+
+The other settings are described in [Usage](usage.md#configuration).
 
 ## Environment variables
 
-| Environment variable | Default | |
+| Variable | Default | |
 | --- | --- | --- |
 | `PORT` | `4649` | Port to listen on |
-| `DOCKET_DATA` | `./data` | Where settings, state and logs are stored (created with mode 0700) |
-| `DOCKET_HOME` | `~/.docket-gits` | docket-gits' clones of your repositories, the worktree of each pull request, and the package cache of AI runs |
-| `DOCKET_FRAME_ANCESTORS` | `'self' http://localhost:4600 http://127.0.0.1:4600` | Pages allowed to embed docket-gits in a frame (`Content-Security-Policy: frame-ancestors`). Set `"'self'"` to allow no other page |
+| `DOCKET_DATA` | `./data` | Settings, state and logs |
+| `DOCKET_HOME` | `~/.docket-gits` | docket-gits' clones of your repositories, worktrees and the package cache of AI runs |
+| `DOCKET_HOST` | `127.0.0.1` | Address to listen on. Don't change it: another address opens docket-gits to other machines |
 
 ## Troubleshooting
 
-If you start the server without a login shell (from launchd, for example), `gh` and `claude` may not be on `PATH` (`spawn claude ENOENT`). Add the directories that `which gh claude` prints to `PATH`.
+If you start the server without a login shell (from launchd, for example), `gh` and `claude` may not be on `PATH` (`spawn claude ENOENT`). Add the folders that `which gh claude` prints to `PATH`.

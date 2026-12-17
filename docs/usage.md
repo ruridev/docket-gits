@@ -1,22 +1,16 @@
 # Using docket-gits
 
-How to sign in, review pull requests, handle the reviews you get, plan a roadmap, and configure docket-gits. For setup, see [Setup](setup.md).
+How to sign in, review pull requests, handle the reviews you get, run requirements, plan a roadmap, and set docket-gits up for your work. For installation, see [Setup](setup.md).
 
 ## Signing in
 
-The first time you open docket-gits, it asks you to create an account: a name and a password of 8 characters or more. There is one account and no email, because nothing is ever sent out and the account only guards this app on this PC. From then on every API call needs the signed-in session.
+The first time you open docket-gits, you create an account: a name and a password of 8 characters or more. There is one account and no email. It only guards this app on this PC.
 
-- Creating the account needs a setup code. While there is no account, the server prints a link with the code when it starts (`Create the account: http://127.0.0.1:4649/?setup=...`), and the code is also in `data/setup-code` (readable by your user only). Opening the link fills in the code; the code is removed once the account exists.
-- The account is kept in `data/auth.json` (0600): a scrypt hash of the password and the secret that signs the session cookie. A session lasts 30 days and survives restarts.
-- Browsers send `localhost` cookies to every port, so the cookie alone is not a session: signing in also gives the page an API token, kept in this browser's storage for this address only and sent with every API call. Another browser or a cleared storage asks you to sign in again.
-- **Sign out** ends every session of this account, in every browser.
-- Forgot the password? Run `node server.js --reset-password` in this folder. It removes only the account and prints a new setup code; your data stays.
+- Creating the account needs a setup code. While there is no account, the server prints a link with the code when it starts.
+- A session lasts 30 days. **Sign out** ends every session, in every browser.
+- Forgot the password? Run `node server.js --reset-password` in this folder. It removes only the account and prints a new setup code. Your data stays.
 
-## How it works
-
-AI runs cost money. Costs are shown per pull request and in total.
-
-### Review
+## Review
 
 ```mermaid
 flowchart LR
@@ -28,20 +22,16 @@ flowchart LR
   C -->|review requested again| R
 ```
 
-1. **Review** runs your skill (for example `claude -p "/<skill> <args>"`) and tells it not to post, but to return its findings as JSON.
+1. **Review** runs the review skill on the pull request.
 2. You decide on each finding:
    - **Agree**: it is posted. A reason you add is reflected in the text.
-   - **Disagree with a reason**: your reason is posted as your own opinion, marked with `🙅💭`.
+   - **Disagree with a reason**: your reason is posted as your own opinion.
    - **Disagree without a reason**: nothing is posted.
-3. **Comment** has a new AI session with no tools write the text from the findings and your decisions only (it never sees the pull request), and docket-gits posts it as one review with your `gh` login.
+3. **Comment** has the AI write one review from the findings and your decisions, and posts it with your login.
 
-The board lists open pull requests matching `user-review-requested:@me` (requests to a team are not included). It fetches every 5 minutes by default while the page is open (you can limit it to certain hours in **Settings → Refresh**) (and right away when you come back to it), and the **Refresh** button fetches at any time. Each fetch lists the pull requests first and reads full details only for those updated since the last fetch. A pull request comes back to **Requested** when a review is requested again, or when the author has answered all of your comments.
+The board lists open pull requests that request your review. A pull request comes back to **Requested** when a review is requested again, or when the author has answered all your comments. Drag a card to **Done** to skip it.
 
-You can drag cards between lanes. Dragging to **Done** skips the pull request, and dragging from **Done** to **Reviewing** reviews it again.
-
-On both boards, **+** in the sidebar adds filters: repository, author, approved, merged, labels and milestone. Each tab keeps its own filters in this browser.
-
-### Get reviewed
+## Get reviewed
 
 ```mermaid
 flowchart LR
@@ -54,35 +44,55 @@ flowchart LR
   K -->|Publish: push, open, post, reply| M
 ```
 
-- **Self-review** runs your self-review skill. Findings you agree with are fixed; after you check the result, they are posted, the fixes pushed, and each one answered with the commit SHA.
-- When a review or self-review could not run a check because its worktree lacked something (a file that isn't in git, such as a generated or linked spec), the result lists it. **Suggest a setup command** has a read-only AI run look at the worktree and your clones and propose a new setup command for the repository. The suggestion keeps going if you close the dialog. Nothing changes until you read it and press **Apply**, which saves it and runs the review again with it. If nothing was missing and the review simply did not run the checks, it gives the steps to run them instead; **Run the review again with these steps** passes them to the next review once. See [The setup command](SECURITY.md#the-setup-command).
-- **Address comments** first lists the unanswered comments *without* the AI, so you form your own view before reading the AI's. For each one you agree, disagree (with a reason) or skip.
-- **Have the AI plan** returns a plan per comment without changing anything: fix, reply, defer, split into another pull request, create a follow-up issue, or rebut (when the AI thinks your disagreement is wrong).
-- You review the plans, then **Comment** has the AI carry them out in the pull request's worktree: it fixes, runs the tests and commits, and writes the replies, issues and split pull requests. Only a run that changes code runs the tests; planning and reply-only runs just read the code. It can't publish anything itself.
-- **Check and publish** shows what it made: the commits with their diff, the replies, the issues and the Draft pull requests. Changes to CI or repository settings (`.github/`, `.gitattributes`, ...) and executable files are flagged and need an extra confirmation, since they run with the repository's secrets once pushed. **Publish** pushes exactly those commits (never forced; it stops if the branch moved since the run), then creates the issues and pull requests and posts the replies with your `gh` login. If something fails, publishing again does only the rest.
+- **Self-review** runs your self-review skill and fixes the findings you agree with.
+- **Address comments** lists the unanswered comments first, without the AI, so you form your own view. Then **Have the AI plan** proposes what to do with each: fix, reply, defer, split off, or open an issue.
+- **Comment** carries out the plans you accepted: fixes, tests, commits and draft replies. It publishes nothing itself.
+- **Check and publish** shows everything before it goes out. **Publish** pushes and posts it.
 
-A comment counts as unanswered while you are not the last one to have written in its thread. Fix runs on your own pull requests go one at a time per repository.
+## Auto mode
 
-### Auto mode
+**Auto mode** in the board's sidebar lets an AI make your decisions for a repository: it reviews and posts, plans and publishes fixes on your pull requests, and a comment that is exactly `Self-review` starts a self-review loop. It is off by default, works only while the board is open, and everything it posts says an AI decided it.
 
-**Auto mode** in the board's sidebar turns on, per repository, an AI that makes your decisions for you. It is off by default, and it works only while the board is open in a browser: close the page and it stops at the next decision, which then waits for you like any other card. The header shows **Auto mode · N** while any repository has it on, and **Turn all off** turns every one off.
+It hands a card back to you (**Over to you**) when:
 
-While a repository has it on:
+- someone outside the repository wrote the pull request or a comment, bots included,
+- the fixes touch a flagged path or make a file executable,
+- findings remain after the last allowed self-review,
+- a step fails, or the branch moved.
 
-- **Review requests** that come in after you turned it on are reviewed, every finding is agreed with, and the review is posted. It approves only when every finding is `imo` or `nit` (or there are none); otherwise it comments.
-- **Comments on your pull requests** are planned without your triage (the plan run decides whether each comment is valid), every plan is agreed with, and the fixes and replies are published.
-- **Self-review**: write a pull request comment that is exactly `Self-review` (case-sensitive; Draft pull requests too). It self-reviews, fixes and publishes, and reviews again until a review has no findings, up to 5 reviews. It then comments `Self-review Done! (N cycles)` and, if the pull request is a Draft, marks it ready for review. To run it again, comment `Self-review` again.
+Read [the rules](SECURITY.md#the-rules) before you turn it on.
 
-Everything auto mode posts ends with a line saying an AI decided it without a human check, and never says a human read the code. A card it is working on shows **AI decides**; acting on the card yourself takes it back.
+## Requirements
 
-It leaves a card to you (**Over to you**, with the reason on hover) when:
+The **Requirements** tab takes a finished requirements document and turns it into a draft pull request and a report, with no human step unless something needs you (the flow merges it only when the settings let it).
 
-- the pull request or one of its open comments was written by someone outside the repository (anyone not an owner, member or collaborator, bots included),
-- the fixes change CI or repository settings or make a file executable,
-- a self-review still has findings after 5 reviews,
-- a step fails, or the pull request branch moved since the run.
+1. **+ Requirement** adds one: the repository, the branch to merge into, and the text.
+2. The workspace's checks read the text and may ask questions. Answer them and press **Start**. The text is pinned from then on.
+3. The flow runs on its own:
+   - **Plan** splits the work into tickets and names the tests that show each done condition.
+   - **Code** writes the tickets with tests and opens the pull request, as a draft.
+   - **Review and fix**, then an **independent review** by a run that can't change the code. With **Post the flow's reviews** on in the settings (off by default), their findings are posted on the pull request's lines with your login, and each fixed one gets a reply naming the commit.
+   - **Tests** run the repository's test command. Failures and open findings start another round.
+   - **Update** merges in the latest target branch and tests again.
+   - **Show** (off until you pick a skill for it in the settings) shows what the change does; the images and videos it makes (inside the worktree, within GitHub's size limits) are uploaded to the pull request.
+   - When the repository has a pull request template, an AI then rewrites the pull request's description in it from the plan, tickets, rounds, tests and what was shown, with the uploaded videos in place (once per tested head).
+   - **Gate**: changes to CI, dependencies, migrations, sign-in or permission files wait for you.
+   - **Merge**, only when the settings turn it on (off by default: the pull request stays a draft for a person to review and merge): exactly the tested head, the draft marked ready for review just before. Then a **report** of each done condition and what confirmed it.
+4. When a job needs you, the card says **Waiting for you** and names the button to press. When a step fails, **Retry from** runs that step again and keeps what the steps before it made; **Start over** plans again on a new branch.
 
-### Roadmap
+To track a requirement in an issue you already have, give its URL in **+ Requirement** (an issue of the same owner, in any of its repositories). Then the flow makes no issues for its tickets. Instead:
+
+- The plan drafts the issues it splits the work into under that issue on the **Roadmap**, each with its goal, its development plan and its tickets in the body. It leaves out the work of the issues next to it there. With several repositories, every repository plans first, and the flow waits once for all of them. Review and edit them there, **Apply to GitHub**, then press **Go on** on the card. A start over doesn't draft them again.
+- Once you go on, each repository that drafted issues goes on as one pull request per applied issue, each closing its issue and with its own code, reviews and tests. A repository's pull requests are stacked: each is based on the branch of the one before it until that one merges. A repository that drafted none has one pull request, linked to the tracked issue's **Development**, whatever branch it merges into.
+- Each repository's report goes on the issue, and the last one closes it.
+
+Each repository needs a **test command** (**Settings → Run environment**). Without one, nothing is merged. The command gets `DOCKET_BASE`, the branch the change goes into (for a stacked pull request, the one below it), so it can test only what the change touched, for example the specs in `git diff --name-only origin/$DOCKET_BASE...HEAD`.
+
+You can add or reorder steps, wait for yourself after any step, pick the AI per step, and set the merge method and the form of the pull request titles (such as a prefix your repository's checks ask for: `[Roadmap]{title}`) under **Settings → Requirements flow**. A requirement can also span several repositories; every repository plans first, then each gets its own branch, pull request and checks.
+
+**Git only.** If your repositories aren't on GitHub, set **Git hosting** to **Git only** in **Settings → This workspace** and give each repository a **Remote**. The flow then pushes and merges branches without pull requests or issues.
+
+## Roadmap
 
 A plan is one Markdown file. Heading depth is the issue tree, the text under a heading is the issue description, and attributes go in `{...}` at the end of the heading:
 
@@ -96,42 +106,47 @@ Description
 ## Docs {issue=#41 repo=acme/docs}
 ```
 
-- The first time you open a GitHub Project, choose which of its Date fields hold the start and end dates, and which Iteration field holds the plan's iteration (`sprint=` in the Markdown). Nothing is guessed from field names, and **Field settings** changes the choice later. A field left as **Not used** stays in the plan only.
-- A Project without Date fields can still be planned. Add Date fields to it later and choose them in **Field settings**: the plan's dates then show as changes, and the next **Push changes** writes them to GitHub.
-- Filters also offer the Project's own fields: text (contains), number and date (range), single select and iteration.
-- Edit plans on a timeline: drag bars to move them or change their dates, add sub-issues, or import existing issues by URL.
-- **Apply to GitHub** creates the issues (parents first), links sub-issues and can add them to a GitHub Project with dates and iteration. **Push changes** updates them later.
-- Changes made on GitHub are pulled back in. A field changed on both sides is shown as a conflict for you to resolve, and pushing stops instead of overwriting newer changes on GitHub.
-- Plans are stored under `~/docket-plans` by default, one folder per GitHub Project, in a git repository so you can see what changed.
+Edit the plan on a timeline, then **Apply to GitHub** creates the issues and can add them to a Project. Changes made on GitHub come back in; a field changed on both sides is a conflict for you to resolve.
 
 ## Configuration
 
-All settings are in **Settings**, from the account menu at the top right. They are saved when you press **Save**, and can be exported to and imported from `docket-settings.json`.
+All settings are in **Settings**, from the account menu, and belong to the current workspace unless marked **All workspaces**. They can be exported to and imported from `docket-settings.json`. Most explain themselves on the screen; the ones below need a word.
 
-- **Execution & logs**: how many runs at once (2), how long to keep logs (30 days).
-- **Work targets**: working directory, repositories (each can have its own working directory), pull request authors to show, how long merged and done pull requests stay on the board.
-- **Shared prompts**: the built-in review and address-comments prompts, for repositories without a skill of their own.
-- **Claude settings**: model, effort, and the skills per repository for review, self-review and addressing comments. Reviews and self-reviews only read the code by default (the author has run the tests); **Run the tests in reviews too** has them run the checks as well.
-- **Roadmap**: GitHub Projects, iterations and periods to list, plan folder.
-- **Refresh**: how often the screen and GitHub are refreshed, and during which hours.
-- **Language**: display language (English / 日本語 / 한국어), the language the AI writes in, a language per pull request author, and the agree / disagree marks.
-- **Theme** and **Terms** (lane names).
+### Claude Code or OpenCode
 
-Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}` and `{full-repo-name}`, for example `{pr-number} --repo {repo-name}`.
+**Settings → This workspace → AI** picks the AI for every run of the workspace: **Claude Code** (the default) or **OpenCode**. OpenCode runs as you already set it up; to change the model, change its own config. If docket-gits can't tell which hosts your provider needs, list them under **Hosts OpenCode runs may reach**. Costs are shown only for Claude Code runs.
 
-### Claude
+### Skills
 
-- Skills are read from `.claude/skills` in the working directories and your home directory.
-- Every run works in the pull request's worktree (see [SECURITY.md](SECURITY.md#claude-settings-and-worktrees)), with your working directory added read-only so its other repositories can be read. Its skills are passed to the run as a plugin (still invoked as `/<skill>`); the settings, hooks, skills and plugins in the pull request's own `.claude/` are not loaded (its `CLAUDE.md` still is, as text like the rest of the code). Bash commands run in Claude Code's sandbox and need no allow list; `allowed-tools` in a skill is not needed for docket-gits (it still applies when you use the skill yourself).
-- Steps of a skill that write outside the worktree (for example `git fetch` or `git worktree add` in a clone under your working directory) fail. The worktree is already at the pull request head, with the base branch fetched (`origin/<base>`), so skills can work in the current directory.
-- Steps that publish (posting, pushing, replying, opening pull requests, creating issues) fail too, since `gh` in a run can only read. docket-gits tells fix runs to hand those back instead, and publishes them after you check them.
+Runs are made of skills from docket-gits' own Claude Code plugin ([skills/](../skills)), in three layers:
 
-### Several GitHub accounts
+- **Function skills** do one action, such as `review` or `plan`.
+- **Module skills** combine function skills, such as `self-review-loop`.
+- **Step skills** are the steps of the flows, such as `step-review` or `step-code`.
 
-docket-gits uses whichever account is active in `gh`: it fetches, posts and pushes as that account (pushes go over HTTPS with `gh`'s credentials), and AI runs read GitHub as that account through docket-gits. To switch, make sure nothing is running, run `gh auth switch`, then press **Refresh**.
+**Settings → Skills** picks the step skill for each step, for the workspace or per repository. Your own skill qualifies if it declares the step's layer, input and output; saving says why if not. **Copy to customise** copies a default skill under a new name into your skills folder, to edit.
 
-`data/` is not split per account. To keep accounts apart, run a second instance:
+To use docket-gits' skills in Claude Code yourself:
 
-```bash
-DOCKET_DATA=~/docket-data-other PORT=4650 node server.js
 ```
+/plugin marketplace add ruridev/docket-gits
+/plugin install docket-gits@docket-gits
+```
+
+For your own OpenCode, press **Install in OpenCode**.
+
+### Check steps
+
+A check step is your own check, for example a security check, that runs before a review is posted or a fix is published. Add them under **Settings → Checks before publishing**, each with a skill or instructions and the repositories it applies to. A failed check doesn't block: you confirm you read the reason to go on. Skill arguments can use `{pr-number}`, `{pr-url}`, `{repo-name}`, `{owner-name}` and `{full-repo-name}`.
+
+### Approvals
+
+What an AI run asks to send to someone else's pull request (a comment, a reply, a push) waits under **Approvals** in the header. On your own pull requests it waits too, unless **Writes to your own pull requests** is on. Each item shows exactly what will be sent; **Approve and send** sends it and **Reject** drops it.
+
+## Workspaces
+
+A workspace is a separate world on one PC, for example work and personal: its own repositories, Git hosting login, settings, skills and data. The switcher in the header shows the current one and creates new ones. The sign-in, theme and run limits are shared.
+
+### GitHub login per workspace
+
+Under **Settings → This workspace**, set the GitHub login each workspace uses: a server environment variable holding a token (only its name is saved), or an account signed in with `gh auth login`. With both empty, it uses the account active in `gh`. docket-gits never uses another workspace's login.

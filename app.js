@@ -14,49 +14,78 @@ const STAR = '<svg viewBox="0 0 40 40" aria-hidden="true"><path fill="#f7d84a" o
 document.querySelectorAll('.consent .star').forEach((el) => (el.innerHTML = STAR.repeat(3)));
 document.querySelectorAll('.consent li > div').forEach((el) => el.insertAdjacentHTML('beforeend', `<label class="got"><input type="checkbox"> ${tr('consent.got')}</label>`));
 
-const LANES = [
-  { id: 'requested', label: tr('lane.requested'), color: 'var(--ok)', statuses: ['requested'], badge: true },
-  { id: 'reviewing', label: tr('lane.reviewing'), color: 'var(--warn)', statuses: ['queued', 'reviewing'], badge: true },
-  { id: 'reviewed', label: tr('lane.reviewed'), color: 'var(--accent)', statuses: ['reviewed', 'posting'] },
-  { id: 'commented', label: tr('lane.done'), color: 'var(--merged)', statuses: ['commented'] },
-];
-// Being reviewed (my PRs)
-const MINE_LANES = [
-  // Drafts go in the same lane too (marked as Draft on the card, and moved to the bottom of the lane unless sorted by stack)
-  { id: 'mine', label: tr('lane.mine'), color: 'var(--ok)', match: (e) => e.status === 'idle' && !e.pending, badge: true },
-  { id: 'pending', label: tr('lane.pending'), color: 'var(--danger)', match: (e) => e.status === 'idle' && e.pending > 0, badge: true },
-  { id: 'running', label: tr('lane.running'), color: 'var(--warn)', match: (e) => ['queued', 'running', 'applying', 'publishing'].includes(e.status), badge: true },
-  { id: 'planned', label: tr('lane.planned'), color: 'var(--accent)', match: (e) => ['planned', 'ready'].includes(e.status), badge: true },
-];
-// Lane order and names are saved per browser. Drag to reorder and rename only in "Edit lanes" mode
-// Names only override the display; key is `${view}:${lane id}`. Falls back to the default name
-const LANE_NAMES_KEY = 'docket-lane-names';
-const laneNames = () => { try { return JSON.parse(localStorage.getItem(LANE_NAMES_KEY)) || {}; } catch { return {}; } };
-const saveLaneNames = (names) => {
-  try { localStorage.setItem(LANE_NAMES_KEY, JSON.stringify(Object.fromEntries(Object.entries(names).map(([k, n]) => [k, n.trim()]).filter(([, n]) => n)))); } catch {}
+// The workspace this page shows. Kept per browser; the server answers for its first workspace if unknown
+const WS_KEY = 'docket-workspace';
+let workspaceId = (() => { try { return localStorage.getItem(WS_KEY) || ''; } catch { return ''; } })();
+// Filters, lane layout and drafts are kept per workspace in this browser. The default workspace keeps the keys
+// used before workspaces, so nothing saved then is lost
+const wsKey = (k) => (!workspaceId || workspaceId === 'default' ? k : `${k}@${workspaceId}`);
+const wsStore = {
+  getItem: (k) => localStorage.getItem(wsKey(k)),
+  setItem: (k, v) => localStorage.setItem(wsKey(k), v),
+  removeItem: (k) => localStorage.removeItem(wsKey(k)),
 };
-const laneLabel = (v, lane) => laneNames()[`${v}:${lane.id}`] || lane.label;
-const laneOrderKey = (v) => `docket-lane-order:${v}`;
+
+// Board lanes come from the workspace's settings (lanes.js); these are the look and names of the default ones
+const LANE_LOOK = {
+  review: { requested: ['var(--ok)', 'lane.requested'], reviewing: ['var(--warn)', 'lane.reviewing'], reviewed: ['var(--accent)', 'lane.reviewed'], commented: ['var(--merged)', 'lane.done'] },
+  receive: { mine: ['var(--ok)', 'lane.mine'], pending: ['var(--danger)', 'lane.pending'], running: ['var(--warn)', 'lane.running'], planned: ['var(--accent)', 'lane.planned'] },
+};
+// Tab badges count cards waiting on someone: review requests and reviews under way, and every lane of my pull requests
+const BADGE_STATES = ['requested', 'queued', 'reviewing'];
+// The requirements board's look is flowpage.js' (REQ_LANE_LOOK)
+const defaultLaneName = (v, id) => {
+  const look = (v === 'requirements' ? REQ_LANE_LOOK : LANE_LOOK[v])[id];
+  return look ? tr(look[1]) : '';
+};
+const laneDefs = (v, lanes = board.config?.lanes) => DocketLanes.lanesOf(lanes, v).map((l) => ({
+  ...l, view: v, label: l.name || defaultLaneName(v, l.id) || l.id, color: LANE_LOOK[v][l.id]?.[0] || 'var(--muted)',
+  badge: v === 'receive' || l.states.some((st) => BADGE_STATES.includes(st)),
+}));
+const laneLabel = (v, lane) => lane.label;
+// While "Edit lanes" is on, the order being dragged
 function lanesFor(v) {
-  const lanes = v === 'receive' ? MINE_LANES : LANES;
-  let order = laneEdit || [];
-  if (!laneEdit) try { order = JSON.parse(localStorage.getItem(laneOrderKey(v))) || []; } catch {}
-  const rank = (l) => (order.includes(l.id) ? order.indexOf(l.id) : order.length + lanes.indexOf(l));
+  const lanes = laneDefs(v);
+  if (!laneEdit) return lanes;
+  const rank = (l) => (laneEdit.includes(l.id) ? laneEdit.indexOf(l.id) : laneEdit.length + lanes.indexOf(l));
   return [...lanes].sort((a, b) => rank(a) - rank(b));
 }
 // A card moved by hand stays in that lane until something changes (manualLane is decided by the server)
-const laneMatch = (lane) => (p) => (p.manualLane ? p.manualLane === lane.id : lane.match ? lane.match(p) : lane.statuses.includes(p.status));
+const laneMatch = (lane) => (p) => (p.manualLane ? p.manualLane === lane.id : lane.states.includes(DocketLanes.stateOf(lane.view, p)));
 let laneEdit = null; // lane id array being edited
-let laneNameEdit = null; // Lane names being edited (same shape as laneNames)
+let laneNameEdit = null; // Lane names being edited: { [lane id]: name }
 // Repository / author filters (the hidden ones) are also saved per tab and per browser. kind is the multiSelect key
 const hiddenKey = (kind, v) => `docket-hidden-${kind}:${v}`;
 function hiddenOf(kind, v) {
-  try { return JSON.parse(localStorage.getItem(hiddenKey(kind, v))) || []; } catch { return []; }
+  try { return JSON.parse(wsStore.getItem(hiddenKey(kind, v))) || []; } catch { return []; }
 }
 // Archive: takes PRs you do not need to watch now off the board. Saves repo#number per tab and per browser
-const archivedOf = (v) => { try { return JSON.parse(localStorage.getItem(`docket-archived:${v}`)) || []; } catch { return []; } };
+const archivedOf = (v) => { try { return JSON.parse(wsStore.getItem(`docket-archived:${v}`)) || []; } catch { return []; } };
 // Only items not in the archive (used for tab counts and home totals)
 const unarchived = (v) => { const a = archivedOf(v); return (v === 'receive' ? board.mine : board.prs).filter((p) => !a.includes(prId(p.pr))); };
+// A tab's filters (saved per tab and per browser) as one test of a pull request entry: the board shows only those that
+// pass, and the tab's counts count only those. Approved, draft and merged: '' all, 'only', 'exclude'
+function filterOf(v) {
+  const three = (key, fallback = '') => {
+    let x = fallback;
+    try { x = wsStore.getItem(key) ?? fallback; } catch {}
+    x = { APPROVED: 'only', notApproved: 'exclude' }[x] || x; // values saved by a short-lived review state select
+    return ['', 'only', 'exclude'].includes(x) ? x : fallback;
+  };
+  const mine = v === 'receive';
+  const hidden = hiddenOf('repos', v);
+  const hiddenAuthors = mine ? [] : hiddenOf('authors', v);
+  const approved = three(`docket-approved:${v}`);
+  const draft = three(`docket-draft:${v}`);
+  // Merged: the reviewing side only (the receiving side fetches only open ones), excluded when nothing is saved
+  const merged = mine ? '' : three('docket-merged:review', 'exclude');
+  const values = Object.keys(BOARD_VALUES).map((kind) => [kind, hiddenOf(kind, v)]);
+  const pick = (mode, yes) => (mode === 'only' ? yes : mode === 'exclude' ? !yes : true);
+  return (p) => !hidden.includes(p.pr.repo) && !hiddenAuthors.includes(p.pr.author?.login)
+    && pick(approved, p.pr.reviews.some((r) => r.state === 'APPROVED'))
+    && values.every(([kind, hid]) => BOARD_VALUES[kind](p.pr).some((x) => !hid.includes(x)))
+    && pick(draft, p.pr.isDraft) && pick(merged, p.pr.state === 'MERGED');
+}
 let archiveView = false; // Showing only archived PRs
 const ARCH_ICON = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="3.5" rx="1"/><path d="M2.5 6v6.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V6M6.5 9h3"/></svg>';
 const UNARCH_ICON = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V2.5M5 5.5l3-3 3 3M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg>';
@@ -64,7 +93,7 @@ let laneDrag = null;
 // The roadmap moved into the plan screen. Redirect old roadmap bookmarks (by sprint, by period, etc.) there
 const OLD_ROADMAP = ['#sprint', '#period', '#milestone', '#repo'];
 if (OLD_ROADMAP.includes(location.hash)) location.replace('#plan');
-const PAGES = ['about', 'tips', 'settings'];
+const PAGES = ['about', 'tips', 'settings', 'pending', 'requirements'];
 const view = () => (!location.hash ? 'home' : location.hash === '#receive' ? 'receive' : location.hash === '#plan' ? 'plan' : PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'review');
 const REVIEW_ICON = { APPROVED: '✅', CHANGES_REQUESTED: '🔴', COMMENTED: '💬', DISMISSED: '⚪', PENDING: '⏳' };
 
@@ -111,6 +140,8 @@ function toast(msg, ok = false) {
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// An error as HTML
+const errHtml = (err) => esc(errText(err));
 // URLs from Claude output also end up in href, so allow only https to avoid javascript: and the like
 const safeUrl = (u) => (/^https:\/\//i.test(u || '') ? u : '#');
 
@@ -123,7 +154,7 @@ async function api(path, opts = {}) {
   // Even when the server is down or the response is not JSON, show the message in the UI language, not the browser's English one
   const res = await fetch(path, {
     ...opts,
-    headers: { 'Content-Type': 'application/json', 'X-Docket': apiToken() },
+    headers: { 'Content-Type': 'application/json', 'X-Docket': apiToken(), ...(workspaceId && { 'X-Docket-Workspace': workspaceId }) },
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   }).catch(() => { throw new Error(tr('err.network')); });
   // Signed out (or the session ran out): reloading shows the sign-in page
@@ -131,6 +162,36 @@ async function api(path, opts = {}) {
   const json = await res.json().catch(() => { throw new Error(tr('err.badResponse', { status: res.status })); });
   if (!res.ok) throw new Error(errText(json.error) || res.statusText);
   return json;
+}
+
+// The server answers for the workspace the page asked for, or its first one: remember which, and move lane names
+// and order saved in this browser before lanes were settings into the default workspace, once
+function adoptWorkspace(next) {
+  if (!next.workspace) return;
+  if (next.workspace.id !== workspaceId) {
+    workspaceId = next.workspace.id;
+    try { localStorage.setItem(WS_KEY, workspaceId); } catch {}
+  }
+  if (workspaceId !== 'default') return;
+  let names;
+  let orders;
+  try {
+    names = JSON.parse(localStorage.getItem('docket-lane-names') || 'null');
+    orders = Object.fromEntries(['review', 'receive'].map((v) => [v, JSON.parse(localStorage.getItem(`docket-lane-order:${v}`) || 'null')]));
+  } catch { return; }
+  if (!names && !orders.review && !orders.receive) return;
+  const lanes = { ...next.config.lanes };
+  for (const v of ['review', 'receive']) {
+    if (lanes[v] || (!orders[v] && !Object.keys(names || {}).some((k) => k.startsWith(`${v}:`)))) continue;
+    const order = orders[v] || [];
+    const rank = (l, i) => (order.includes(l.id) ? order.indexOf(l.id) : order.length + i);
+    lanes[v] = DocketLanes.DEFAULT_LANES[v].map((l, i) => ({ ...l, name: (names?.[`${v}:${l.id}`] || '').slice(0, 40), rank: rank(l, i) }))
+      .sort((a, b) => a.rank - b.rank).map(({ rank: _r, ...l }) => l);
+  }
+  api('/api/config', { method: 'PUT', body: { lanes } }).then(() => {
+    try { for (const k of ['docket-lane-names', 'docket-lane-order:review', 'docket-lane-order:receive']) localStorage.removeItem(k); } catch {}
+    load();
+  }).catch(() => {});
 }
 
 // Return empty for old data without a timestamp, so render as a whole does not crash
@@ -164,6 +225,7 @@ async function load(refresh = false, quiet = false) {
     const unchanged = quiet && text === lastBoardText && !board.fetchError && Date.now() - lastLoadRenderAt < SAME_BOARD_RENDER_MS;
     lastBoardText = text;
     board = next;
+    adoptWorkspace(next);
     // The server picks the default shared prompts in the UI language, so tell it the current language
     if (board.config.uiLang !== lang) api('/api/config', { method: 'PUT', body: { uiLang: lang } }).catch(() => {});
     if (unchanged) return;
@@ -188,6 +250,19 @@ const release = () => {
 for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, release, true);
 window.addEventListener('blur', release);
 
+// The switcher in the header: this workspace, the others, and "Create workspace"
+function renderWorkspaces() {
+  const menu = $('#ws-menu');
+  const cur = board.workspace;
+  menu.hidden = !cur;
+  if (!cur || menu.open) return; // Rebuilding the open menu would lose the click
+  // Where there is no OS sandbox every run is unfenced (runmode.js): always marked
+  const noSandbox = board.run && !board.run.sandbox ? `<span class="nosb-chip" title="${esc(tr('nosb.chip.title'))}">${tr('nosb.chip')}</span>` : '';
+  menu.querySelector('summary').innerHTML = `<span>${esc(cur.name)}</span>${noSandbox}`;
+  menu.querySelector('nav').innerHTML = (board.workspaces || []).map((w) => `<a data-ws="${esc(w.id)}" class="${w.id === cur.id ? 'on' : ''}">${esc(w.name)}</a>`).join('')
+    + `<hr><a data-ws-create>${tr('ws.create')}</a>`;
+}
+
 function render() {
   if (dragging || laneDrag) return; // Redrawing would interrupt the drag
   if (board.consentVersion && (board.config.consentVersion || 0) < board.consentVersion) openConsent(true);
@@ -195,6 +270,7 @@ function render() {
   renderSkipped = false;
   for (const el of document.querySelectorAll('[data-disagree-icon]')) el.textContent = disagreeIcon();
   $('#viewer').innerHTML = board.viewer ? `<img class="avatar" src="${esc(board.viewer.avatarUrl)}" alt=""> ${esc(board.viewer.login)}` : '';
+  renderWorkspaces();
   // Manual refresh button that also shows the fetch time (same look as roadmap spRefetch)
   $('#refresh').disabled = refreshing;
   $('#refresh').innerHTML = `${refreshing ? '<span class="spin"></span> ' : '<span class="hint">↻ </span>'}${board.lastFetchedAt ? tr('fetchedAgo', { ago: ago(board.lastFetchedAt) }) : tr('refreshNow')}`;
@@ -209,12 +285,22 @@ function render() {
   document.querySelectorAll('nav.tabs a[data-view]').forEach((a) => {
     const v = a.dataset.view;
     if (v === 'plan') return a.classList.toggle('on', v === view());
+    if (v === 'requirements') {
+      const n = (board.requirements || []).filter((r) => [r.job, ...(r.more || []).map((m) => m.job)].some((j) => j?.state === 'held')).length;
+      a.querySelector('.badges').innerHTML = n ? `<span class="badge" style="background:var(--warn)" title="${esc(tr('req.held'))}">${n}</span>` : '';
+      return a.classList.toggle('on', v === view());
+    }
+    if (v === 'pending') {
+      const n = (board.pending || []).length;
+      a.querySelector('.badges').innerHTML = n ? `<span class="badge" style="background:var(--warn)" title="${esc(tr('pend.head'))}">${n}</span>` : '';
+      return a.classList.toggle('on', v === view());
+    }
     if (board.lastFetchedAt && (v === view() || seenSig[v] === undefined)) seenSig[v] = tabSig(v);
     a.title = board.lastFetchedAt ? tr('lastFetched', { ago: ago(board.lastFetchedAt) }) : '';
     a.classList.toggle('on', v === view());
     a.classList.toggle('changed', seenSig[v] !== undefined && seenSig[v] !== tabSig(v));
-    // Show remaining work counts in the lane color (hide zero)
-    const entries = unarchived(v);
+    // Show remaining work counts in the lane color (hide zero), of what the tab's filters show
+    const entries = unarchived(v).filter(filterOf(v));
     a.querySelector('.badges').innerHTML = lanesFor(v).filter((l) => l.badge).map((l) => {
       const n = entries.filter(laneMatch(l)).length;
       return n ? `<span class="badge" style="background:${l.color}" title="${esc(laneLabel(v, l))}">${n}</span>` : '';
@@ -230,6 +316,8 @@ function render() {
   $('#home').hidden = !home;
   if (about && !$('#about').innerHTML) renderAbout(); // Changing the language reloads the page, so draw this only once
   if (home) renderHome();
+  if (view() === 'pending') renderPending();
+  if (view() === 'requirements') renderRequirements();
   renderAuto(Object.keys(board.config.repos || {}));
   if (page || home || plan) return;
   const hidden = hiddenOf('repos', view());
@@ -260,8 +348,7 @@ function render() {
   }
   // Filter to PRs approved by at least one person / all others (latestReviews, so still approved now). Saved per tab
   let approved = '';
-  try { approved = localStorage.getItem(`docket-approved:${view()}`) || ''; } catch {}
-  const isApproved = (p) => p.pr.reviews.some((r) => r.state === 'APPROVED');
+  try { approved = wsStore.getItem(`docket-approved:${view()}`) || ''; } catch {}
   // One button that cycles all -> only -> exclude on each press
   const APPROVED = { '': tr('all'), only: tr('approved.only'), exclude: tr('approved.exclude') };
   approved = { APPROVED: 'only', notApproved: 'exclude' }[approved] || approved; // values saved by a short-lived review state select
@@ -270,13 +357,12 @@ function render() {
   // Merged PRs use the same 3 states. Reviewing side only (the receiving side fetches only open). Excluded when nothing is saved
   let merged = '';
   if (!mine) {
-    try { merged = localStorage.getItem('docket-merged:review') ?? 'exclude'; } catch { merged = 'exclude'; }
+    try { merged = wsStore.getItem('docket-merged:review') ?? 'exclude'; } catch { merged = 'exclude'; }
     if (!(merged in APPROVED)) merged = 'exclude';
   }
-  const isMerged = (p) => p.pr.state === 'MERGED';
   // Draft PRs use the same 3 states. Saved per tab
   let draftF = '';
-  try { draftF = localStorage.getItem(`docket-draft:${view()}`) || ''; } catch {}
+  try { draftF = wsStore.getItem(`docket-draft:${view()}`) || ''; } catch {}
   if (!(draftF in APPROVED)) draftF = '';
   const draftSeg = field('Draft', `<button data-draft="${draftF}"${draftF ? ' class="primary"' : ''} title="${esc(tr('approved.title'))}">${APPROVED[draftF]}</button>`);
   const mergedSeg = field(tr('merged'), `<button data-merged="${merged}"${merged ? ' class="primary"' : ''} title="${esc(tr('approved.title'))}">${APPROVED[merged]}</button>`);
@@ -308,11 +394,8 @@ function render() {
   $('#board-side').classList.toggle('closed', sideClosed);
   $('#board-side').classList.toggle('filtering', !!(approved || merged || draftF || hiddenAuthors.length || repos.some((r) => hidden.includes(r)) || extra.some((f) => f.active)));
   $('#board-fold').textContent = sideClosed ? '›' : '‹';
-  const prs = all.filter((p) => isArchived(p) === archiveView && !hidden.includes(p.pr.repo) && !hiddenAuthors.includes(p.pr.author?.login)
-    && (approved === 'only' ? isApproved(p) : approved === 'exclude' ? !isApproved(p) : true)
-    && extra.every((f) => BOARD_VALUES[f.kind](p.pr).some((v) => !f.hid.includes(v)))
-    && (draftF === 'only' ? p.pr.isDraft : draftF === 'exclude' ? !p.pr.isDraft : true)
-    && (merged === 'only' ? isMerged(p) : merged === 'exclude' ? !isMerged(p) : true)).sort((a, b) => new Date(b.pr.updatedAt) - new Date(a.pr.updatedAt));
+  const passes = filterOf(view());
+  const prs = all.filter((p) => isArchived(p) === archiveView && passes(p)).sort((a, b) => new Date(b.pr.updatedAt) - new Date(a.pr.updatedAt));
   $('#edit-lanes').hidden = !!laneEdit;
   $('#stack-order').classList.toggle('primary', stackOrder);
   $('#lane-save').hidden = $('#lane-cancel').hidden = !laneEdit;
@@ -328,7 +411,7 @@ function render() {
     else cards = [...cards.filter((c) => !c.pr.isDraft), ...cards.filter((c) => c.pr.isDraft)];
     return `<section class="lane" data-lane="${lane.id}" ${laneEdit ? 'draggable="true"' : ''}>
       <h2><span class="dot" style="border-color:${lane.color}"></span>${laneEdit
-        ? `<input class="lane-name" data-lane-name="${lane.id}" value="${esc(laneNameEdit[`${view()}:${lane.id}`] || '')}" placeholder="${esc(lane.label)}">`
+        ? `<input class="lane-name" data-lane-name="${lane.id}" value="${esc(laneNameEdit[lane.id] ?? lane.name)}" placeholder="${esc(defaultLaneName(view(), lane.id) || lane.label)}">`
         : esc(laneLabel(view(), lane))}<span class="count">${cards.length}</span></h2>
       ${cards.map(mine ? mineCardHtml : cardHtml).join('') || `<div class="muted" style="padding:4px">${tr('none')}</div>`}
     </section>`;
@@ -384,13 +467,20 @@ function fmtTokens(n) {
   return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 }
 
+// Why a card's run waits for a local-model run or for memory on this PC (server runWaits): '' when it doesn't
+function waitNote(key) {
+  const w = board.waits?.[key];
+  if (!w) return '';
+  return `<div class="muted wait-note">${esc(waitText(w))}</div>`;
+}
+
 function cardHtml(e) {
   const mapping = board.config.repos[e.pr.repo] || {};
   let action = '';
   if (e.status === 'requested') {
-    action = actionSkill(e.pr.repo, 'review')
-      ? `${runButton(tr('btn.review'), e, 'review')}${mapping.skill && mapping.skill !== PROMPT_SKILL ? `<span class="muted">${esc(mapping.skill)}</span>` : `<a href="#settings" data-settings-pane="agent-prompts" title="${esc(tr('opt.prompt'))}">${tr('default')}</a>`}`
-      : `<button disabled>${tr('btn.review')}</button><a href="#settings" data-settings>${tr('skillMissing')}</a>`;
+    // The review step's skill for this repository: its own pick, else the workspace's (Settings → Skills)
+    const step = mapping.steps?.review || board.config.steps?.review;
+    action = `${runButton(tr('btn.review'), e, 'review')}${step ? `<a href="#settings" data-settings-pane="agent-prompts" class="muted">${esc(step)}</a>` : `<a href="#settings" data-settings-pane="agent-prompts">${tr('default')}</a>`}`;
     action += `<div class="skip-row"><button data-skip="${esc(e.key)}" title="${esc(tr('skip.title'))}">${tr('skip')}</button></div>`;
   } else if (e.status === 'queued') {
     action = `<span class="muted"><span class="spin"></span> ${tr('queued')}</span><button data-cancel="${esc(e.key)}">${armedLabel(`cancel:${e.key}`, tr('cancel'), tr('confirmCancel'))}</button>`;
@@ -401,9 +491,12 @@ function cardHtml(e) {
   } else if (e.status === 'posting') {
     action = `<span class="muted"><span class="spin"></span> ${tr('posting')}</span><button data-log="${esc(e.key)}">${tr('log')}</button>`;
   } else if (e.status === 'commented') {
-    action = `${e.postedUrl ? `<a href="${esc(safeUrl(e.postedUrl))}" target="docket-viewer">${tr('postedReview')}</a>` : `<span class="muted">${e.skipped ? tr('skipped') : tr('posted')}</span>`}<button data-dismiss="${esc(e.key)}" title="${esc(tr('dismiss.title'))}">×</button>`;
+    // A run whose skill posted with docket-act owns its posting: sent, or waiting in the pending list
+    const waiting = e.postedBy === 'run' && !e.postedUrl;
+    action = `${e.postedUrl ? `<a href="${esc(safeUrl(e.postedUrl))}" target="docket-viewer">${tr('postedReview')}</a>` : waiting ? `<a href="#pending">${tr('postedByRun')}</a>` : `<span class="muted">${e.skipped ? tr('skipped') : tr('posted')}</span>`}<button data-dismiss="${esc(e.key)}" title="${esc(tr('dismiss.title'))}">×</button>`;
   }
 
+  action += waitNote(e.key);
   const clickable = e.status === 'reviewed';
   // Can be moved by hand to any lane. Not moved while posting (see the drop handler for behavior)
   const draggable = e.status !== 'posting';
@@ -411,8 +504,6 @@ function cardHtml(e) {
 }
 
 const MINE_RUNNING = { self: tr('running.self'), fix: tr('running.fix') };
-// Same fallback as repoTool in prompts.js: an action without a skill uses the shared prompt
-const actionSkill = (repo, action) => board.config.repos[repo]?.[{ review: 'skill', self: 'selfSkill', fix: 'fixSkill' }[action]] || PROMPT_SKILL;
 const runButton = (label, entry, action) => `<button data-run-action="${action}" data-key="${esc(entry.key)}">${label}</button>`;
 document.addEventListener('click', (ev) => {
   const button = ev.target.closest('[data-run-action]');
@@ -425,12 +516,11 @@ document.addEventListener('click', (ev) => {
 function mineCardHtml(e) {
   const cancel = `<button data-mine-cancel="${esc(e.key)}">${armedLabel(`cancel:${e.key}`, tr('cancel'), tr('confirmCancel'))}</button>`;
   let action = '';
-  if (e.status === 'idle') {
-    const buttons = [
-      actionSkill(e.pr.repo, 'self') && runButton(tr('selfReview'), e, 'self'),
-      actionSkill(e.pr.repo, 'fix') && runButton(tr('fixComments'), e, 'fix'),
-    ].filter(Boolean);
-    action = buttons.length ? `<span class="btns">${buttons.join('')}</span>` : `<a href="#settings" data-settings>${tr('skillMissing')}</a>`;
+  // A pull request a requirement's flow opened: its steps review and fix it, the card only leads there
+  if (e.flow && ['idle', 'planned'].includes(e.status)) {
+    action = `<span class="muted">${tr('rf.inFlow', { title: esc(e.flow.title) })}</span><button data-req-open="${esc(e.flow.id)}">${tr('rf.openReq')}</button>`;
+  } else if (e.status === 'idle') {
+    action = `<span class="btns">${runButton(tr('selfReview'), e, 'self')}${runButton(tr('fixComments'), e, 'fix')}</span>`;
   } else if (e.status === 'queued') {
     action = `<span class="muted"><span class="spin"></span> ${tr('queued')}</span>${cancel}`;
   } else if (e.status === 'running') {
@@ -444,6 +534,7 @@ function mineCardHtml(e) {
   } else if (e.status === 'publishing') {
     action = `<span class="muted"><span class="spin"></span> ${tr('pub.running')}</span>`;
   }
+  action += waitNote(e.key);
   const clickable = e.status === 'planned';
   // Can be moved by hand to any lane. Not moved while running (see the drop handler for behavior)
   const draggable = !['queued', 'running', 'applying', 'publishing'].includes(e.status);
@@ -503,7 +594,7 @@ document.addEventListener('input', (ev) => {
 // Close on outside click
 document.addEventListener('click', (ev) => {
   if (boardFilterMenu && !ev.target.closest('.pl-addf')) { boardFilterMenu = false; render(); }
-  for (const d of document.querySelectorAll('details.ms[open], .user-menu[open]')) if (!d.contains(ev.target) || ev.target.closest('.user-menu a')) d.open = false;
+  for (const d of document.querySelectorAll('details.ms[open], .user-menu[open], .ws[open]')) if (!d.contains(ev.target) || ev.target.closest('.user-menu a, .ws a')) d.open = false;
 });
 
 const prId = (pr) => `${pr.repo}#${pr.number}`;
@@ -568,12 +659,13 @@ function cardShell(e, action, attrs, showError) {
       ${e.error ? `<span class="chip err" title="${esc(errText(e.error))}">${tr('error')}</span>` : ''}
       ${e.auto ? `<span class="chip auto" title="${esc(tr('auto.card.title'))}">${e.selfLoop ? tr('auto.card.self', { n: e.selfLoop.round }) : tr('auto.card')}</span>` : ''}
       ${e.autoHold ? `<span class="chip hold" title="${esc(tr(`auto.hold.${e.autoHold}`))}">${tr('auto.hold')}</span>` : ''}
+      ${e.checking ? `<span class="chip auto">${tr('checks.running', { name: esc(e.checking) })}</span>` : (e.checks || []).some((c) => !c.pass) ? `<span class="chip err">${tr('checks.failedChip')}</span>` : ''}
       ${pr.labels.map((l) => `<span class="chip label" style="border-color:#${esc(l.color)}">${esc(l.name)}</span>`).join('')}
     </div>
     ${stackHtml(pr)}
     ${pr.issues.map((i) => `<a class="issue" href="${esc(safeUrl(i.url))}" target="docket-viewer">◎ ${esc(i.repo.split('/')[1])} #${i.number} ${esc(i.title)}</a>`).join('')}
     <div class="reviewers">${reviewers}</div>
-    ${e.error && showError ? `<div class="muted" style="color:var(--danger)">${esc(errText(e.error))}${e.lastLog && !e.run ? ` <button data-log="${esc(e.key)}">${tr('log')}</button>` : ''}</div>` : ''}
+    ${e.error && showError ? `<div class="muted" style="color:var(--danger)">${errHtml(e.error)}${e.lastLog && !e.run ? ` <button data-log="${esc(e.key)}">${tr('log')}</button>` : ''}</div>` : ''}
     ${e.usage || (e.status === 'idle' && e.appliedAt) ? `<div class="chips foot">
       ${e.usage ? `<span class="usage" title="${esc(tr('usage.title'))}">${fmtTokens(e.usage.tokens)} tok · ${formatCost(e.usage.costUsd)}</span>` : ''}
       ${e.status === 'idle' && e.appliedAt ? `<span class="time" title="${esc(new Date(e.appliedAt).toLocaleString(lang))}">${tr('appliedAgo', { ago: ago(e.appliedAt) })}</span>` : ''}
@@ -614,14 +706,84 @@ document.addEventListener('click', (ev) => {
   if (ev.target.closest('[data-auto-off]')) setAuto({ all: false });
 });
 
+// ---------- Pending list (docket-act) ----------
+// What AI runs asked to send to the Git hosting and docket-gits holds for the user: shown exactly as it will be sent.
+// Approving sends it as is; rejecting drops it. Below, the latest writes, approvals and refusals
+
+const pendingOk = new Set(); // Items whose failed check steps the user ticked
+let pendingShown = '';
+const actLabel = (a) => (['comment', 'line-comment', 'reply', 'push', 'merge'].includes(a) ? tr(`pend.act.${a}`) : a);
+function pendingItemHtml(i) {
+  const t = i.target || {};
+  const where = `<a href="${esc(safeUrl(t.url))}" target="docket-viewer">${esc(t.repo)}#${esc(t.number)}</a>`;
+  let what = '';
+  if (i.action === 'push') {
+    const p = i.push || {};
+    what = `<div>${tr('pend.pushTo', { n: (p.commits || []).length, branch: `<code>${esc(t.branch)}</code>` })}</div>
+      <ul>${(p.commits || []).map((c) => `<li><code>${esc(c.sha.slice(0, 7))}</code> ${esc(c.subject)}</li>`).join('')}</ul>
+      <div class="muted">${(p.files || []).map(esc).join(', ')}</div>
+      ${p.risky?.length ? `<div class="banner" style="margin:8px 0 0">${tr('pend.risky', { files: p.risky.map(esc).join(', ') })}</div>` : ''}`;
+  } else {
+    const loc = i.action === 'line-comment' ? `<div class="muted"><code>${esc(i.path)}:${esc(i.line)}</code></div>`
+      : i.action === 'reply' ? `<div class="muted"><a href="${esc(safeUrl(i.to))}" target="docket-viewer">${tr('pend.thread')}</a></div>` : '';
+    what = `${loc}<pre class="pending-body">${esc(i.body)}</pre>`;
+  }
+  return `<section class="finding pending-item" data-pending="${esc(i.id)}">
+    <div class="pending-head"><b>${where}</b> <span class="chip">${esc(actLabel(i.action))}</span> <span class="muted">${tr(t.mine ? 'pend.mine' : 'pend.others')} · ${esc(ago(i.at))}</span></div>
+    ${what}
+    ${i.checks ? checksHtml(i, pendingOk.has(i.id)) : ''}
+    ${i.status === 'failed' ? `<div class="banner" style="margin:8px 0 0">${tr('pend.failed', { msg: esc(i.error || '') })}</div>` : ''}
+    <div class="pending-actions"><button class="primary" data-pending-approve="${esc(i.id)}" ${checksFailedOf(i) && !pendingOk.has(i.id) ? 'disabled' : ''}>${tr('pend.approve')}</button><button data-pending-reject="${esc(i.id)}">${tr('pend.reject')}</button></div>
+  </section>`;
+}
+function renderPending() {
+  const items = board.pending || [];
+  const acts = [...(board.acts || [])].reverse();
+  const sig = JSON.stringify([items, acts, [...pendingOk], lang]);
+  if (sig === pendingShown) return;
+  pendingShown = sig;
+  $('#pending').innerHTML = `<h2>${tr('pend.head')}</h2>
+    <p class="muted">${tr('pend.help')}</p>
+    ${items.map(pendingItemHtml).join('') || `<p class="muted">${tr('pend.none')}</p>`}
+    <h2>${tr('pend.recent')}</h2>
+    ${acts.length ? `<table class="pending-acts"><tbody>${acts.map((a) => `<tr><td class="muted">${esc(new Date(a.at).toLocaleString(lang))}</td><td>${esc(a.repo)}#${esc(a.number)}</td><td>${esc(actLabel(a.action))}</td>
+      <td>${tr(`pend.out.${['sent', 'queued', 'refused', 'approved', 'rejected', 'failed'].includes(a.outcome) ? a.outcome : 'failed'}`)}</td>
+      <td>${a.url ? `<a href="${esc(safeUrl(a.url))}" target="docket-viewer">${esc(a.url.replace(/^https:\/\/[^/]+\//, ''))}</a>` : `<span class="muted">${esc(a.reason || '')}</span>`}</td></tr>`).join('')}</tbody></table>` : `<p class="muted">${tr('pend.none')}</p>`}`;
+}
+document.addEventListener('change', (ev) => {
+  const item = ev.target.closest?.('[data-pending]');
+  if (!item || !ev.target.matches('[data-checks-ok]')) return;
+  if (ev.target.checked) pendingOk.add(item.dataset.pending);
+  else pendingOk.delete(item.dataset.pending);
+  renderPending();
+});
+document.addEventListener('click', async (ev) => {
+  const t = ev.target.closest('[data-pending-approve], [data-pending-reject]');
+  if (!t) return;
+  const approve = t.matches('[data-pending-approve]');
+  const id = approve ? t.dataset.pendingApprove : t.dataset.pendingReject;
+  t.disabled = true;
+  try {
+    await api(`/api/pending/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: { id, confirmChecks: pendingOk.has(id) } });
+    pendingOk.delete(id);
+    if (approve) toast(tr('pend.sent'), true);
+  } catch (err) {
+    toast(err.message);
+  }
+  pendingShown = '';
+  await load();
+});
+
+// ---------- Requirements: flowpage.js ----------
+
 // ---------- Decision dialog ----------
 
 const draftKey = (key) => `docket:decisions:${key}`;
 function loadDraft(key) {
-  try { return JSON.parse(localStorage.getItem(draftKey(key))) || {}; } catch { return {}; }
+  try { return JSON.parse(wsStore.getItem(draftKey(key))) || {}; } catch { return {}; }
 }
 function saveDraft(key, draft) {
-  try { localStorage.setItem(draftKey(key), JSON.stringify(draft)); } catch {}
+  try { wsStore.setItem(draftKey(key), JSON.stringify(draft)); } catch {}
 }
 
 // What the last review couldn't check for lack of something in its folder, and the setup command AI proposes for it.
@@ -665,12 +827,22 @@ async function setupClick(t, key) {
 }
 const liveEntry = (key, fallback) => [...board.prs, ...board.mine].find((p) => p.key === key) || fallback;
 
+// The results of the workspace's check steps on a card. A failed one asks for a tick before posting or publishing
+const checksFailedOf = (e) => (e?.checks || []).some((c) => !c.pass);
+function checksHtml(e, ok) {
+  if (!e?.checks?.length) return '';
+  const failed = checksFailedOf(e);
+  return `<div class="${failed ? 'banner' : 'finding'}" style="margin:0 0 12px"><b>${tr('checks.head')}</b>${e.checks.map((c) => `<div class="check-row"><span class="chip ${c.pass ? '' : 'err'}">${tr(c.pass ? 'checks.pass' : 'checks.fail')}</span> <b>${esc(c.name)}</b>${c.summary || c.error ? ` <span>${esc(c.summary || c.error)}</span>` : ''}${c.items?.length ? `<ul>${c.items.map((i) => `<li>${esc(i.title)}${i.detail ? ` <span class="muted">${esc(i.detail)}</span>` : ''}</li>`).join('')}</ul>` : ''}</div>`).join('')}
+    ${failed ? `<label><input type="checkbox" data-checks-ok ${ok ? 'checked' : ''}> ${tr('checks.anyway')}</label>` : ''}</div>`;
+}
+
 function openReview(key) {
   openKey = key;
   const e = board.prs.find((p) => p.key === key);
   const draft = { decisions: {}, approve: false, humanRead: false, ...loadDraft(key) };
   const dlg = $('#review-dlg');
   const findings = e.findings;
+  let checksOk = false;
 
   const renderDlg = () => {
     armed = null; // Redrawing resets the button label, so also clear any pending "press again"
@@ -684,7 +856,8 @@ function openReview(key) {
         <button data-close>${tr('close')}</button>
       </div>
       <div class="dlg-body">
-        ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${e.error ? `<div class="banner" style="margin:0 0 12px">${errHtml(e.error)}</div>` : ''}
+        ${checksHtml(e, checksOk)}
         ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}
         ${unverifiedHtml(live)}
         ${findings ? (findings.length ? findings.map((f) => findingHtml(f, draft.decisions[f.no] || {}, undefined, true)).join('') : `<p class="muted">${tr('noFindings')}</p>`)
@@ -700,7 +873,7 @@ function openReview(key) {
         ${findings ? `<span class="muted">${tr('decided', { n: decided, total: findings.length })}</span>` : ''}
         <label title="${esc(tr('humanRead.title'))}"><input type="checkbox" data-human-read ${draft.humanRead ? 'checked' : ''} ${findings ? '' : 'disabled'}> ${tr('humanRead')}</label>
         <label><input type="checkbox" data-approve ${draft.approve ? 'checked' : ''} ${findings ? '' : 'disabled'}> ${tr('approve')}</label>
-        <button class="primary" data-submit ${ready ? '' : 'disabled'}>${tr('submit')}</button>
+        <button class="primary" data-submit ${ready && (checksOk || !checksFailedOf(e)) ? '' : 'disabled'}>${tr('submit')}</button>
       </div>`;
   };
 
@@ -709,6 +882,10 @@ function openReview(key) {
     if (t.matches('[data-close]')) return dlg.close();
     if (t.matches('[data-log]')) return openLog(key);
     if (await setupClick(t, key)) return;
+    if (t.matches('[data-checks-ok]')) {
+      checksOk = t.checked;
+      return renderDlg();
+    }
     if (t.matches('[data-verdict]')) {
       const no = t.dataset.no;
       draft.decisions[no] = { ...draft.decisions[no], verdict: t.dataset.verdict };
@@ -746,7 +923,7 @@ function openReview(key) {
       const label = draft.approve ? tr('confirmApprove') : tr('confirmPost');
       if (!confirmTwice(t, `submit:${key}`, label)) return;
       try {
-        await api('/api/post', { method: 'POST', body: { key, decisions: draft.decisions, approve: draft.approve, humanRead: draft.humanRead, note: draft.note || '' } });
+        await api('/api/post', { method: 'POST', body: { key, decisions: draft.decisions, approve: draft.approve, humanRead: draft.humanRead, note: draft.note || '', confirmChecks: checksOk } });
         saveDraft(key, {});
         dlg.close();
         load();
@@ -786,6 +963,7 @@ function openResult(key) {
   const shown = new Set(); // branch keys whose diff is open
   let patches = null; // from /api/mine/patches, loaded on the first "Show diff"
   let riskyOk = false;
+  let checksOk = false;
 
   const renderDlg = () => {
     armed = null;
@@ -813,7 +991,8 @@ function openResult(key) {
       </div>
       <div class="dlg-body">
         <p class="muted">${tr('pub.desc')}</p>
-        ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${e.error ? `<div class="banner" style="margin:0 0 12px">${errHtml(e.error)}</div>` : ''}
+        ${checksHtml(e, checksOk)}
         ${r.risky.length ? `<div class="banner" style="margin:0 0 12px">${tr('pub.risky')}<ul>${r.risky.map((f) => `<li><code>${esc(f)}</code></li>`).join('')}</ul><label><input type="checkbox" data-risky-ok ${riskyOk ? 'checked' : ''}> ${tr('pub.riskyOk')}</label></div>` : ''}
         ${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
         ${r.branches.map(branch).join('')}
@@ -826,7 +1005,7 @@ function openResult(key) {
         <button data-discard>${tr('pub.discard')}</button>
         ${e.lastLog ? `<button data-log="${esc(key)}">${tr('log')}</button>` : ''}
         <span style="flex:1"></span>
-        <button class="primary" data-publish ${r.risky.length && !riskyOk ? 'disabled' : ''}>${tr('pub.publish')}</button>
+        <button class="primary" data-publish ${(r.risky.length && !riskyOk) || (checksFailedOf(e) && !checksOk) ? 'disabled' : ''}>${tr('pub.publish')}</button>
       </div>`;
   };
 
@@ -836,6 +1015,10 @@ function openResult(key) {
     if (t.matches('[data-log]')) return openLog(key);
     if (t.matches('[data-risky-ok]')) {
       riskyOk = t.checked;
+      return renderDlg();
+    }
+    if (t.matches('[data-checks-ok]')) {
+      checksOk = t.checked;
       return renderDlg();
     }
     if (t.matches('[data-diff]')) {
@@ -854,7 +1037,7 @@ function openResult(key) {
     if (t.matches('[data-publish]')) {
       if (!confirmTwice(t, `publish:${key}`, tr('pub.confirmPublish'))) return;
       try {
-        await api('/api/mine/publish', { method: 'POST', body: { key, confirmRisky: riskyOk } });
+        await api('/api/mine/publish', { method: 'POST', body: { key, confirmRisky: riskyOk, confirmChecks: checksOk } });
         dlg.close();
         load();
       } catch (err) {
@@ -879,11 +1062,6 @@ function openResult(key) {
   dlg.showModal();
 }
 
-// Same value as PROMPT_SKILL in server.js. Use the review prompt from settings instead of a skill
-const PROMPT_SKILL = '(prompt)';
-const skillLabel = (s) => (s === PROMPT_SKILL ? tr('opt.prompt') : s);
-// If still the default (in any language), show it as empty and put the current-language default in the placeholder
-const ownPrompt = (cfg, key) => (Object.values(board.defaultPrompts).some((p) => p[key] === cfg[key]?.trim()) ? '' : cfg[key] ?? '');
 const disagreeIcon = () => board.config?.disagreeIcon?.trim() || '🙅💭';
 function findingHtml(f, d, placeholders = { agree: tr('ph.agree'), disagree: tr('ph.disagree', { icon: disagreeIcon() }) }, skippable = false) {
   const loc = f.path ? `${f.path}${f.line ? `:${f.line}` : ''}` : '';
@@ -892,6 +1070,7 @@ function findingHtml(f, d, placeholders = { agree: tr('ph.agree'), disagree: tr(
     <div class="head"><strong>#${esc(f.no)}</strong>${f.severity ? `<span class="chip">${esc(f.severity)}</span>` : ''}<span class="grow">${esc(f.title)}</span></div>
     ${loc || f.url ? `<div class="muted">${esc(loc)} ${f.url ? `<a href="${esc(safeUrl(f.url))}" target="docket-viewer">${tr('origComment')}</a>` : ''}</div>` : ''}
     <pre>${esc(f.body)}</pre>
+    ${f.fix ? `<div class="muted">${tr('howToFix')}</div><pre>${esc(f.fix)}</pre>` : ''}
     <div class="verdict">
       <button class="agree ${d.verdict === 'agree' ? 'on' : ''}" data-verdict="agree" data-no="${esc(f.no)}">${tr('agree')}</button>
       <button class="disagree ${d.verdict === 'disagree' ? 'on' : ''}" data-verdict="disagree" data-no="${esc(f.no)}">${tr('disagree')}</button>
@@ -931,7 +1110,7 @@ function openMine(key) {
   const findings = e.findings && (e.mode === 'fix' ? e.findings.map(planToFinding) : e.findings);
   const runLabel = e.mode === 'self' ? tr('rerunSelf') : tr('rerunFix');
   // New comments added to the PR while waiting for a decision. Allow starting pre-judgment -> addressing comments from here
-  const newCount = actionSkill(e.pr.repo, 'fix') ? e.newCount || 0 : 0;
+  const newCount = e.newCount || 0;
 
   const renderDlg = () => {
     armed = null; // Redrawing resets the button label, so also clear any pending "press again"
@@ -947,7 +1126,7 @@ function openMine(key) {
       <div class="dlg-body">
         <p class="muted">${e.mode === 'self' ? tr('desc.self') : tr('desc.fix')}</p>
         ${newCount ? `<div class="banner" style="margin:0 0 12px">${esc(tr('newComments', { n: newCount }))}</div>` : ''}
-        ${e.error ? `<div class="banner" style="margin:0 0 12px">${esc(errText(e.error))}</div>` : ''}
+        ${e.error ? `<div class="banner" style="margin:0 0 12px">${errHtml(e.error)}</div>` : ''}
         ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}
         ${unverifiedHtml(live)}
         ${findings ? (findings.length ? findings.map((f) => findingHtml(f, draft.decisions[f.no] || {}, MINE_PLACEHOLDER[e.mode])).join('') : `<p class="muted">${tr('noMineFindings')}</p>`)
@@ -1135,34 +1314,19 @@ async function openSettings() {
   let uiLang = lang;
   const fetchSkills = async () => {
     const dirs = [cfg.workdir, ...Object.values(cfg.repos).map((m) => m.cwd)].filter(Boolean);
-    return (await api(`/api/skills?${new URLSearchParams(dirs.map((d) => ['dir', d]))}`)).skills;
+    const params = [...dirs.map((d) => ['dir', d]), ['agent', cfg.agent || 'claude']];
+    return (await api(`/api/skills?${new URLSearchParams(params)}`)).skills;
   };
   let skills = await fetchSkills();
+  // docket-gits' own skills (its Claude Code plugin) with their layers, the steps with their input, output and default,
+  // the user's own step skills for the AI being edited, and whether Claude Code has the plugin
+  const fetchAppSkills = (fresh = false) => api(`/api/skills/app?${new URLSearchParams([['agent', cfg.agent || 'claude'], ...(fresh ? [['fresh', '1']] : [])])}`);
+  let appSk = await fetchAppSkills();
+  await FlowSettings.loadSuggestions().catch(() => {});
   let logs = await api('/api/logs');
   // A line removed from the textarea and then restored uses its settings from before removal
   const known = { ...cfg.repos };
 
-  const skillOptions = (current) => {
-    const list = skills.includes(current) || !current || current === PROMPT_SKILL ? skills : [current, ...skills];
-    return `<option value="">${tr('defaultParen')}</option>`
-      + `<option value="${PROMPT_SKILL}" ${current === PROMPT_SKILL ? 'selected' : ''}>${tr('opt.prompt')}</option>` + list.map((s) => `<option ${s === current ? 'selected' : ''}>${esc(s)}</option>`).join('');
-  };
-  // Expand the argument template with a sample PR and show the actual command below the input
-  const ARG_SKILL = { args: 'skill', selfArgs: 'selfSkill', fixArgs: 'fixSkill' };
-  const preview = (r, field) => {
-    const m = cfg.repos[r];
-    const [owner, name] = r.split('/');
-    const filled = (m[field] || '{pr-number}')
-      .replaceAll('{pr-number}', '123')
-      .replaceAll('{pr-url}', `https://github.com/${r}/pull/123`)
-      .replaceAll('{repo-name}', name)
-      .replaceAll('{owner-name}', owner)
-      .replaceAll('{full-repo-name}', r);
-    if ((m[ARG_SKILL[field]] || PROMPT_SKILL) === PROMPT_SKILL) return `→ ${tr('opt.prompt')}`;
-    return `→ /${m[ARG_SKILL[field]]} ${filled}`;
-  };
-  const argInput = (r, field) => `<input data-repo="${esc(r)}" data-field="${field}" value="${esc(cfg.repos[r][field] || '{pr-number}')}">`
-    + `<div class="muted" data-preview="${esc(r)}|${field}">${esc(preview(r, field))}</div>`;
   const repoWorkdirs = () => {
     const repos = Object.keys(cfg.repos);
     return `
@@ -1171,66 +1335,200 @@ async function openSettings() {
         </tbody></table>
 `;
   };
+  // The skills' copies in the user's own OpenCode (it can't read the plugin): installed only by the button;
+  // a new version is told by its hash, and copies the user edited are replaced only when pressed twice
+  const installRow = (agent) => {
+    const i = appSk.installs?.[agent];
+    if (!i) return '';
+    const p = { agent: 'OpenCode', dir: esc(i.dir) };
+    const state = i.current + i.old + i.edited.length === 0 ? 'none' : i.missing + i.old > 0 ? 'new' : 'ok';
+    return `<p class="muted">${tr(`sk.inst.${state}`, p)}${state === 'ok' ? '' : ` <button data-sk-install="${agent}">${tr('sk.inst.btn', p)}</button>`}</p>
+          ${i.edited.length ? `<p class="muted">${tr('sk.inst.edited', { n: i.edited.length, names: i.edited.map((n) => `<code>${esc(n)}</code>`).join(', ') })} <button data-sk-install="${agent}" data-sk-replace>${armedLabel(`skinst:${agent}`, tr('sk.inst.replace'), tr('sk.inst.confirmReplace'))}</button></p>` : ''}`;
+  };
   const agentToolSettings = () => {
     const repos = Object.keys(cfg.repos);
     return `
-          <div class="form-row"><label title="${esc(tr('s.model.title'))}">${tr('s.model')}</label><input data-cfg="model" list="model-list" placeholder="opus" value="${esc(cfg.model || '')}"><datalist id="model-list"><option value="opus"><option value="sonnet"><option value="haiku"></datalist></div>
-          <div class="form-row"><label>effort</label><select data-cfg="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => `<option value="${v}" ${(cfg.effort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
-          <p class="muted">${tr('s.claudeTools.help')}</p>
-          <div class="form-row"><label title="${esc(tr('s.skillEdits.title'))}"><input type="checkbox" data-cfg="skillEdits" ${cfg.skillEdits ? 'checked' : ''}> ${tr('s.skillEdits')}</label></div>
           <h4>${tr('s.runNet')}</h4>
           <p class="muted">${tr('s.runNet.help')}</p>
           <div class="form-row"><label><input type="checkbox" data-cfg="runLocalhost" ${cfg.runLocalhost === true ? 'checked' : ''}> ${tr('s.runLocalhost')}</label></div>
+          <p class="muted">${tr('s.runLocalhost.help')}</p>
           <div class="form-row"><label>${tr('s.runDomains')}</label><textarea data-cfg="runDomains" rows="6" placeholder="registry.npmjs.org">${esc((cfg.runDomains || []).join('\n'))}</textarea></div>
           <div class="form-row"><label>${tr('s.runNetRepos')}</label><div>${repos.map((r) => `<label><input type="checkbox" style="width:auto" data-repo="${esc(r)}" data-field="network"${cfg.repos[r].network === true ? 'checked' : ''}> ${esc(r)}</label>`).join('<br>') || '—'}</div></div>
           <p class="muted">${tr('s.runNetRepos.help')}</p>
           <div class="form-row"><label>${tr('s.runEnv')}</label><textarea data-cfg="runEnv" rows="3" placeholder="DB_PASSWORD=..." spellcheck="false">${esc(cfg.runEnv || '')}</textarea></div>
           <p class="muted">${tr('s.runEnv.help')}</p>
+          <div class="form-row"><label>${tr('s.runDenyRead')}</label><textarea data-cfg="runDenyRead" rows="3" placeholder="~/.config/example" spellcheck="false">${esc((cfg.runDenyRead || []).join('\n'))}</textarea></div>
+          <p class="muted">${tr('s.runDenyRead.help')}</p>
           <div class="form-row"><label><input type="checkbox" data-cfg="runBrowser" ${cfg.runBrowser === true ? 'checked' : ''}> ${tr('s.runBrowser')}</label></div>
           <p class="muted">${tr('s.runBrowser.help')}</p>
           <div class="form-row"><label><input type="checkbox" data-cfg="reviewChecks" ${cfg.reviewChecks === true ? 'checked' : ''}> ${tr('s.reviewChecks')}</label></div>
           <p class="muted">${tr('s.reviewChecks.help')}</p>
-          <h4>${tr('s.repoSkills')}</h4>
-          <p class="muted">${tr('s.repoSkills.help')}</p>
-          <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('th.skill')}</th><th>${tr('th.args')}</th></tr></thead>
-            <tbody>${repos.map((r) => {
-              const m = cfg.repos[r];
-              return `<tr><td>${esc(r)}</td><td><select data-repo="${esc(r)}" data-field="skill">${skillOptions(m.skill)}</select></td><td>${argInput(r, 'args')}</td></tr>`;
-            }).join('')}</tbody>
-          </table>
-          <h4>${tr('s.mine')}</h4>
-          <p class="muted">${tr('s.mine.help')}</p>
-          <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('selfReview')}</th><th>${tr('th.args')}</th><th>${tr('th.fix')}</th><th>${tr('th.args')}</th></tr></thead>
-            <tbody>${repos.map((r) => {
-              const m = cfg.repos[r];
-              return `<tr><td>${esc(r)}</td><td><select data-repo="${esc(r)}" data-field="selfSkill">${skillOptions(m.selfSkill)}</select></td><td>${argInput(r, 'selfArgs')}</td><td><select data-repo="${esc(r)}" data-field="fixSkill">${skillOptions(m.fixSkill)}</select></td><td>${argInput(r, 'fixArgs')}</td></tr>`;
-            }).join('')}</tbody>
-          </table>
           <h4>${tr('s.setup')}</h4>
           <p class="muted">${tr('s.setup.help')}</p>
           <table class="repos">
-            <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th></tr></thead>
-            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" value="${esc(cfg.repos[r].setup || '')}"></td></tr>`).join('')}</tbody>
-          </table>`;
+            <thead><tr><th>${tr('repo')}</th><th>${tr('s.setup')}</th><th title="${esc(tr('s.test.help'))}">${tr('s.test')}</th><th title="${esc(tr('s.remote.help'))}">${tr('s.remote')}</th><th title="${esc(tr('s.unrelated.help'))}">${tr('s.unrelated')}</th><th title="${esc(tr('s.fixStart.help'))}">${tr('s.fixStart')}</th></tr></thead>
+            <tbody>${repos.map((r) => `<tr><td>${esc(r)}</td><td><input data-repo="${esc(r)}" data-field="setup" data-setup-cmd value="${esc(cfg.repos[r].setup || '')}"></td><td><input data-repo="${esc(r)}" data-field="test" placeholder="npm test" value="${esc(cfg.repos[r].test || '')}"></td><td><input data-repo="${esc(r)}" data-field="remote" spellcheck="false" placeholder="https://github.com/${esc(r)}.git" value="${esc(cfg.repos[r].remote || '')}"></td><td><select data-repo="${esc(r)}" data-field="unrelatedFailures">${['wait', 'merge', 'ask'].map((v) => `<option value="${v}" ${(cfg.repos[r].unrelatedFailures || 'wait') === v ? 'selected' : ''}>${tr(`s.unrelated.${v}`)}</option>`).join('')}</select></td><td><select data-repo="${esc(r)}" data-field="fixStart">${['intake', 'auto'].map((v) => `<option value="${v}" ${(cfg.repos[r].fixStart || 'intake') === v ? 'selected' : ''}>${tr(`s.fixStart.${v}`)}</option>`).join('')}</select></td></tr>`).join('')}</tbody>
+          </table>
+          ${registryHtml()}`;
   };
-  const PANES = ['agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-roadmap', 'refresh', 'lang', 'theme', 'terms'];
-  // Settings restored by "Reset all to defaults" (terms and UI language are handled separately)
+  // The workspace's registry credentials (registries.js on the server), next to the setup commands that sign in with
+  // them. Shown once a repository has a setup command or one is listed: the server reads them, never the page
+  const needsRegistries = () => Object.values(cfg.repos).some((m) => m?.setup?.trim()) || (cfg.registryAuth || []).length > 0 || (cfg.registryNotice || []).length > 0;
+  const registryHtml = () => {
+    const list = cfg.registryAuth || [];
+    const row = (e, i) => {
+      const file = typeof e.file === 'string';
+      return `<tr>
+              <td><input data-reg="url" data-reg-i="${i}" spellcheck="false" placeholder="https://npm.pkg.github.com/" value="${esc(e.url || '')}" aria-label="${esc(tr('s.reg.url'))}"></td>
+              <td><select data-reg="from" data-reg-i="${i}" aria-label="${esc(tr('s.reg.from'))}"><option value="env" ${file ? '' : 'selected'}>${tr('s.reg.env')}</option><option value="file" ${file ? 'selected' : ''}>${tr('s.reg.file')}</option></select></td>
+              <td><input data-reg="where" data-reg-i="${i}" spellcheck="false" placeholder="${file ? '/home/me/.npmrc' : 'NPM_TOKEN'}" value="${esc(file ? e.file : e.env || '')}" aria-label="${esc(tr('s.reg.where'))}"></td>
+              <td><select data-reg="scheme" data-reg-i="${i}" aria-label="${esc(tr('s.reg.scheme'))}">${['bearer', 'basic'].map((v) => `<option ${(e.scheme || 'bearer') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+              <td><input data-reg="id" data-reg-i="${i}" spellcheck="false" placeholder="${esc(tr('s.reg.id'))}" value="${esc(e.id || '')}" style="width:9em" aria-label="${esc(tr('s.reg.id'))}"></td>
+              <td><button data-reg-del="${i}">${tr('s.reg.del')}</button></td></tr>`;
+    };
+    const notice = (cfg.registryNotice || []).length ? `<div class="pending-body"><p>${tr('s.reg.moved')}</p>
+            <ul>${cfg.registryNotice.map((n) => `<li><code>${esc(n.url)}</code> ← <code>${esc(n.file)}</code></li>`).join('')}</ul>
+            <button data-reg-notice>${tr('s.reg.movedOk')}</button></div>` : '';
+    return `<div data-reg-box ${needsRegistries() ? '' : 'hidden'}>
+          <h4>${tr('s.reg')}</h4>
+          ${notice}
+          <p class="muted">${tr('s.reg.help')}</p>
+          ${list.length ? `<table class="repos">
+            <thead><tr><th>${tr('s.reg.url')}</th><th>${tr('s.reg.from')}</th><th>${tr('s.reg.where')}</th><th>${tr('s.reg.scheme')}</th><th>${tr('s.reg.id')}</th><th></th></tr></thead>
+            <tbody>${list.map(row).join('')}</tbody>
+          </table>` : ''}
+          <button data-reg-add>${tr('s.reg.add')}</button></div>`;
+  };
+  // The skill of each step (the server's slots), by flow: the plugin's step skills and the user's own that declare the
+  // step's input and output; the cell next to it says which function and module skills the picked one uses
+  const STEP_FLOWS = ['review', 'requirements'];
+  const LAYER_ORDER = ['step', 'module', 'function'];
+  const skillOf = (ref) => (ref.startsWith('docket-gits:') ? appSk.skills.find((s) => `docket-gits:${s.name}` === ref) : appSk.user.find((s) => s.name === ref));
+  const stepOptions = (slot) => {
+    const cur = cfg.steps?.[slot.id] || '';
+    const fits = (s) => s.layer === 'step' && s.input === slot.input && s.output === slot.output;
+    const list = [...appSk.skills.filter(fits).map((s) => `docket-gits:${s.name}`).filter((r) => slot.off || r !== slot.skill), ...appSk.user.filter(fits).map((s) => s.name)];
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    return `<option value="">${esc(slot.off ? tr('sk.off') : tr('sk.default', { name: slot.skill }))}</option>` + list.map((r) => `<option ${r === cur ? 'selected' : ''}>${esc(r)}</option>`).join('');
+  };
+  const usesHtml = (slot) => {
+    const ref = cfg.steps?.[slot.id] || (slot.off ? '' : slot.skill);
+    if (!ref) return '<span class="muted">—</span>';
+    const s = skillOf(ref);
+    if (!s) return (cfg.stepsLegacy || []).includes(slot.id) ? `<span class="muted">${tr('sk.legacy')}</span>` : '<span class="muted">—</span>';
+    if (!s.uses.length) return `<span class="muted">${tr('sk.usesNone')}</span>`;
+    return s.uses.map((u) => {
+      const used = appSk.skills.find((x) => x.name === u);
+      return `<code>${esc(u)}</code>${used ? ` <span class="muted">(${tr(`sk.layer.${used.layer}`)})</span>` : ''}`;
+    }).join(', ');
+  };
+  const ioHtml = (s) => `<code>${esc(s.input || '?')}</code> → <code>${esc(s.output || '?')}</code>`;
+  // A repository's own pick per step ('': the workspace's), among the skills that fit the step
+  const repoStepOptions = (r, slot) => {
+    const m = cfg.repos[r] || {};
+    const cur = m.steps?.[slot.id] || '';
+    const fits = (s) => s.layer === 'step' && s.input === slot.input && s.output === slot.output;
+    const list = [...appSk.skills.filter(fits).map((s) => `docket-gits:${s.name}`), ...appSk.user.filter(fits).map((s) => s.name)];
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    const carried = (x) => (x === cur && (m.stepsLegacy || []).includes(slot.id) ? ` ${tr('sk.carried')}` : '');
+    return `<option value="">${esc(tr('sk.asWorkspace'))}</option>` + list.map((x) => `<option value="${esc(x)}" ${x === cur ? 'selected' : ''}>${esc(x + carried(x))}</option>`).join('');
+  };
+  const repoStepsTable = () => {
+    const repos = Object.keys(cfg.repos);
+    if (!repos.length) return '';
+    return `<h4>${tr('sk.repoSteps')}</h4>
+          <p class="muted">${tr('sk.repoSteps.help')}</p>
+          <div style="overflow-x:auto"><table class="repos flow-grid"><thead><tr><th></th>${appSk.slots.map((slot) => `<th>${tr(`sk.step.${slot.id}`)}</th>`).join('')}</tr></thead>
+            <tbody>${repos.map((r) => `<tr><th>${esc(r)}</th>${appSk.slots.map((slot) => `<td><select data-rstep="${esc(slot.id)}" data-rstep-repo="${esc(r)}" aria-label="${esc(`${r} ${tr(`sk.step.${slot.id}`)}`)}">${repoStepOptions(r, slot)}</select></td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+  };
+  // What moved onto the steps from older settings (per-repository skills, your own prompts): shown until seen
+  const noticeHtml = () => (cfg.stepsNotice?.length ? `<div class="pending-body">
+          <p><b>${tr('sk.moved')}</b></p>
+          <ul>${cfg.stepsNotice.map((n) => `<li>${tr('sk.moved.from', { from: `<code>${esc(n.from)}</code>` })} → ${(n.to || []).map((t) => `${tr(`sk.step.${t.slot}`)}: <code>${esc(t.skill)}</code>`).join(', ')}${n.args ? ` <span class="muted">${tr('sk.moved.args', { args: `<code>${esc(n.args)}</code>` })}</span>` : ''}${n.dir ? ` <span class="muted">${tr('sk.moved.dir', { dir: `<code>${esc(n.dir)}</code>` })}</span>` : ''}</li>`).join('')}</ul>
+          <button data-sk-notice>${tr('sk.moved.ok')}</button></div>` : '');
+  const skillsPane = () => `
+          ${noticeHtml()}
+          <p class="muted">${tr('sk.help')}</p>
+          <h4>${tr('sk.steps')}</h4>
+          ${STEP_FLOWS.map((f) => `<p><b>${tr(`sk.flow.${f}`)}</b></p>
+          <table class="repos"><thead><tr><th></th><th>${tr('th.skill')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th></tr></thead>
+            <tbody>${appSk.slots.filter((slot) => slot.flow === f).map((slot) => `<tr><td>${tr(`sk.step.${slot.id}`)}</td><td><select data-step="${esc(slot.id)}">${stepOptions(slot)}</select></td><td>${ioHtml(slot)}</td><td data-uses="${esc(slot.id)}">${usesHtml(slot)}</td></tr>`).join('')}</tbody></table>`).join('')}
+          ${repoStepsTable()}
+          <h4>${tr('sk.app')}</h4>
+          <p class="muted">${tr(`sk.plugin.${appSk.plugin}`)} <button data-sk-plugin>${tr('sk.plugin.check')}</button></p>
+          <p class="muted">${tr('sk.plugin.how')}</p>
+          <pre>/plugin marketplace add ruridev/docket-gits
+/plugin install docket-gits@docket-gits</pre>
+          ${['opencode'].map(installRow).join('')}
+          <p class="muted">${tr('sk.copy.help', { dir: tr('sk.dir.claude') })}</p>
+          <table class="repos">
+            <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th><th>${tr('sk.copy')}</th></tr></thead>
+            <tbody>${LAYER_ORDER.map((layer) => `<tr><th colspan="4">${tr(`sk.layer.${layer}`)}</th></tr>${appSk.skills.filter((s) => s.layer === layer).map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td><td>${s.fixed ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}`).join('')}</tbody>
+          </table>
+          ${appSk.user.some((s) => !s.kept) ? `<h4>${tr('sk.mine')}</h4>
+          <table class="repos"><tbody>${appSk.user.filter((s) => !s.kept).map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table>` : ''}
+          ${appSk.user.some((s) => s.kept) ? `<h4>${tr('sk.kept')}</h4>
+          <p class="muted">${tr('sk.kept.help')}</p>
+          <table class="repos"><tbody>${appSk.user.filter((s) => s.kept).map((s) => `<tr><td title="${esc(s.description)}"><code>${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td><button data-sk-kept="${esc(s.name)}">${tr('sk.kept.copy')}</button></td></tr>`).join('')}</tbody></table>` : ''}`;
+  const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-env', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
+  // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'reviewPrompt', 'fixPrompt'],
-    'agent-run': ['maxConcurrent', 'logKeepDays'],
-    'agent-targets': ['workdir', 'repos', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
-    'agent-prompts': ['reviewPrompt', 'fixPrompt'],
+    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'opencodeHosts', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch', 'model', 'effort', 'skillEdits'],
+    'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
+    'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMerge', 'flowPostReviews', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
+    agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'minFreeGB', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
+    'agent-run': ['maxConcurrent', 'minFreeGB', 'localMax', 'localMinFreeGB', 'runMaxTurns', 'runMaxMinutes', 'logKeepDays'],
+    'agent-targets': ['workdir', 'repos', 'reviewReposOnly', 'authors', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit'],
+    'agent-prompts': ['steps', 'stepsLegacy'],
     'agent-roadmap': ['projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir'],
-    'agent-claude': ['model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks'],
+    'agent-env': ['runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'registryAuth'],
     refresh: ['refreshSeconds', 'pollMinutes', 'pollStartHour', 'pollEndHour'],
     lang: ['outputLang', 'authorLangs', 'agreeIcon', 'disagreeIcon', 'noteIcon'],
   };
   const resetBtn = (p) => `<p><button data-pane-reset="${p}">${tr('pane.reset')}</button></p>`;
-  let terms = laneNames();
-  const termRows = (v, lanes) => `<h4>${tr(`tab.${v}`)}</h4>${lanes.map((l) => `<div class="form-row"><label>${esc(l.label)}</label>`
-    + `<input data-term="${v}:${l.id}" placeholder="${esc(l.label)}" value="${esc(terms[`${v}:${l.id}`] || '')}"></div>`).join('')}`;
+  // The workspace's name, saved with the rest; shown here so it is clear which workspace these settings are for
+  let wsName = board.workspace?.name || '';
+  // Marks a setting that is the same in every workspace
+  const allWs = `<span class="all-ws">${tr('allWs')}</span>`;
+  // Lanes being edited: the three boards, valid by construction (every state picks exactly one lane). The
+  // requirements board's states are the steps being edited (flowsteps.js): its lanes are fitted to them
+  const VIEWS = ['review', 'receive', 'requirements'];
+  const reqStepsNow = () => DocketFlowSteps.stepsOf(cfg);
+  const lanesOfView = (lanes, v) => (v === 'requirements' ? DocketFlowSteps.lanesFor(lanes?.requirements, reqStepsNow()) : DocketLanes.lanesOf(lanes, v));
+  const statesOfView = (v) => (v === 'requirements' ? DocketFlowSteps.statesOf(reqStepsNow()) : DocketLanes.STATES[v]);
+  const stateLabel = (v, st) => (v === 'requirements' ? reqStateLabel(st, reqStepsNow()) : tr(`st.${v}.${st}`));
+  let lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(lanesOfView(cfg.lanes, v))]));
+  let lanesChanged = false;
+  const lanesToSave = () => ({ ...lanesDraft, requirements: DocketFlowSteps.lanesFor(lanesDraft.requirements, reqStepsNow()) });
+  const lanesEditor = () => VIEWS.map((v) => {
+    if (v === 'requirements') lanesDraft.requirements = DocketFlowSteps.lanesFor(lanesDraft.requirements, reqStepsNow());
+    const lanes = lanesDraft[v];
+    const label = (l) => l.name || defaultLaneName(v, l.id) || l.id;
+    return `<h4>${tr(`tab.${v}`)}</h4>
+      <table class="repos lanes-edit"><tbody>${lanes.map((l, i) => `<tr><td><input data-lane-v="${v}" data-lane-i="${i}" maxlength="40" value="${esc(l.name)}" placeholder="${esc(defaultLaneName(v, l.id) || tr('lanes.newName'))}"></td>
+        <td class="lane-btns"><button data-lane-move="-1" data-lane-v="${v}" data-lane-i="${i}" title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}" ${i === 0 ? 'disabled' : ''}>↑</button><button data-lane-move="1" data-lane-v="${v}" data-lane-i="${i}" title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}" ${i === lanes.length - 1 ? 'disabled' : ''}>↓</button><button data-lane-del data-lane-v="${v}" data-lane-i="${i}" ${lanes.length === 1 ? 'disabled' : ''}>${tr('lanes.remove')}</button></td></tr>`).join('')}</tbody></table>
+      <p><button data-lane-add="${v}" ${lanes.length >= DocketLanes.MAX_LANES ? 'disabled' : ''}>${tr('lanes.add')}</button></p>
+      <table class="repos"><thead><tr><th>${tr('lanes.state')}</th><th>${tr('lanes.states')}</th></tr></thead><tbody>${statesOfView(v).map((st) => `<tr><td>${esc(stateLabel(v, st))}</td>
+        <td><select data-state-v="${v}" data-state="${st}">${lanes.map((l, i) => `<option value="${i}" ${l.states.includes(st) ? 'selected' : ''}>${esc(label(l))}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
+  }).join('');
+  const redrawLanes = () => { dlg.querySelector('[data-lanes-edit]').innerHTML = lanesEditor(); };
+  // Check steps being edited (saved with the rest). Repositories: none ticked runs the check on all of them
+  cfg.checks = structuredClone(cfg.checks || []);
+  const checksEditor = () => `${cfg.checks.map((c, i) => `<div class="finding check-edit">
+      <div class="form-row"><label>${tr('chk.name')}</label><input data-chk="name" data-chk-i="${i}" maxlength="60" value="${esc(c.name)}"></div>
+      <div class="form-row"><label>${tr('chk.at')}</label><select data-chk="at" data-chk-i="${i}">${['review', 'fix'].map((a) => `<option value="${a}" ${c.at === a ? 'selected' : ''}>${tr(`chk.at.${a}`)}</option>`).join('')}</select></div>
+      <div class="form-row"><label>${tr('chk.skill')}</label><select data-chk="skill" data-chk-i="${i}"><option value="">${tr('chk.ownPrompt')}</option>${[...new Set([...(c.skill ? [c.skill] : []), ...skills])].map((s) => `<option ${s === c.skill ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>
+      ${c.skill ? `<div class="form-row"><label>${tr('th.args')}</label><input data-chk="args" data-chk-i="${i}" placeholder="{pr-url}" value="${esc(c.args || '')}"></div>`
+        : `<div class="form-row"><label>${tr('chk.prompt')}</label><textarea data-chk="prompt" data-chk-i="${i}" rows="4">${esc(c.prompt || '')}</textarea></div>`}
+      <div class="form-row"><label>${tr('chk.repos')}</label><div>${Object.keys(cfg.repos).map((r) => `<label><input type="checkbox" style="width:auto" data-chk-repo="${esc(r)}" data-chk-i="${i}" ${c.repos?.includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join('<br>') || '—'}</div></div>
+      <div class="form-row"><label><input type="checkbox" data-chk="on" data-chk-i="${i}" ${c.on !== false ? 'checked' : ''}> ${tr('chk.on')}</label><span class="lane-btns"><button data-chk-move="-1" data-chk-i="${i}" ${i === 0 ? 'disabled' : ''} title="${esc(tr('lanes.moveUp'))}" aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-chk-move="1" data-chk-i="${i}" ${i === cfg.checks.length - 1 ? 'disabled' : ''} title="${esc(tr('lanes.moveDown'))}" aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-chk-del data-chk-i="${i}">${tr('lanes.remove')}</button></span></div>
+    </div>`).join('')}<p><button data-chk-add ${cfg.checks.length >= 10 ? 'disabled' : ''}>${tr('chk.add')}</button></p>`;
+  const redrawChecks = () => { dlg.querySelector('[data-checks-edit]').innerHTML = checksEditor(); };
+  // The steps edited there are the requirements board's states: its lanes are drawn again with them
+  const redrawFlow = () => {
+    dlg.querySelector('[data-flow-settings]').innerHTML = FlowSettings.html(cfg, appSk);
+    redrawLanes();
+  };
   let pane = nextSettingsPane || PANES[0];
   nextSettingsPane = null;
   // Unlike other settings, the screen theme is applied and saved immediately (so you can preview while choosing)
@@ -1258,19 +1556,72 @@ async function openSettings() {
       <h2>${tr('settings')}</h2>
       <div class="settings-body">
         <nav class="settings-nav">
+          <button data-pane="workspace" class="${pane === 'workspace' ? 'on' : ''}">${tr('nav.workspace')}</button>
           <div class="settings-group" role="group" aria-labelledby="agent-settings-heading">
             <div class="settings-group-title" id="agent-settings-heading">${tr('nav.agent')}</div>
-            <div class="settings-submenu">${['run', 'targets', 'prompts', 'claude', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'claude' ? tr('toolSettings', { tool: 'Claude' }) : p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
+            <div class="settings-submenu">${['run', 'targets', 'prompts', 'env', 'checks', 'flow', 'roadmap'].map((p) => `<button data-pane="agent-${p}" class="${pane === `agent-${p}` ? 'on' : ''}">${p === 'roadmap' ? tr('tab.roadmap') : tr(`agent.${p}`)}</button>`).join('')}</div>
           </div>
-          ${['refresh', 'lang', 'theme', 'terms', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
+          ${['refresh', 'lang', 'theme', 'lanes', 'account'].map((p) => `<button data-pane="${p}" class="${p === pane ? 'on' : ''}">${tr(`nav.${p}`)}</button>`).join('')}
         </nav>
+        <div class="settings-pane" data-pane-body="workspace">
+          <h3>${esc(board.workspace?.name || '')}</h3>
+          <p class="muted">${tr('ws.help')}</p>
+          <div class="form-row"><label>${tr('ws.name')}</label><input data-ws-name maxlength="40" value="${esc(wsName)}"></div>
+          <h4>${tr('s.ghLogin')}</h4>
+          <p class="muted">${tr('s.gh.help')}</p>
+          <div class="form-row"><label>${tr('s.ghTokenEnv')}</label><input data-cfg="ghTokenEnv" spellcheck="false" placeholder="WORK_GH_TOKEN" value="${esc(cfg.ghTokenEnv || '')}"></div>
+          <div class="form-row"><label>${tr('s.ghUser')}</label><input data-cfg="ghUser" spellcheck="false" placeholder="octocat" value="${esc(cfg.ghUser || '')}"></div>
+          <div class="form-row"><label>${tr('s.hosting')}</label><select data-cfg="hosting">${['github', 'git'].map((h) => `<option value="${h}" ${(cfg.hosting || 'github') === h ? 'selected' : ''}>${tr(`s.hosting.${h}`)}</option>`).join('')}</select></div>
+          <p class="muted">${tr('s.hosting.help')}</p>
+          ${board.run?.sandbox ? '' : `<h4>${tr('s.noSandbox')}</h4>
+          <div class="nosb-warn">
+            <p>${tr('s.noSandbox.help')}</p>
+            <ul>${['open', 'token', 'others', 'own', 'yours'].map((k) => `<li>${tr(`nosb.${k}`)}</li>`).join('')}</ul>
+          </div>`}
+          <h4>${tr('s.agent')}</h4>
+          <p class="muted">${tr('s.agent.help')}</p>
+          <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${[['claude', 'Claude Code'], ['opencode', 'OpenCode']].map(([a, name]) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${name}</option>`).join('')}</select></div>
+          <div data-opencode ${cfg.agent === 'opencode' ? '' : 'hidden'}>
+            <p class="muted">${tr('s.opencode.help')}</p>
+            <div class="form-row"><label>${tr('s.opencodeBin')}</label><input data-cfg="opencodeBin" spellcheck="false" placeholder="opencode" value="${esc(cfg.opencodeBin || '')}"></div>
+            <div data-oc-info><p class="muted">${tr('s.oc.reading')}</p></div>
+            <div data-oc-override>${ocOverride()}</div>
+            <div class="form-row"><label>${tr('s.opencodeHosts')}</label><textarea data-cfg="opencodeHosts" rows="2" spellcheck="false" placeholder="llm.example.com:8443">${esc((cfg.opencodeHosts || []).join('\n'))}</textarea></div>
+            <p class="muted">${tr('s.opencodeHosts.help')}</p>
+            <div class="form-row"><label>${tr('s.opencodeRuns')}</label><input data-cfg="opencodeRuns" spellcheck="false" value="${esc(cfg.opencodeRuns || '')}"></div>
+            <p class="muted">${tr('s.opencodeRuns.help')}</p>
+          </div>
+          <div data-claude ${(cfg.agent || 'claude') === 'claude' ? '' : 'hidden'}>
+            <div class="form-row"><label title="${esc(tr('s.model.title'))}">${tr('s.model')}</label><input data-cfg="model" list="model-list" placeholder="opus" value="${esc(cfg.model || '')}"><datalist id="model-list"><option value="opus"><option value="sonnet"><option value="haiku"></datalist></div>
+            <div class="form-row"><label>effort</label><select data-cfg="effort">${['', 'low', 'medium', 'high', 'xhigh', 'max'].map((v) => `<option value="${v}" ${(cfg.effort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
+            <p class="muted">${tr('s.claudeTools.help')}</p>
+            <div class="form-row"><label title="${esc(tr('s.skillEdits.title'))}"><input type="checkbox" data-cfg="skillEdits" ${cfg.skillEdits ? 'checked' : ''}> ${tr('s.skillEdits')}</label></div>
+          </div>
+          <h4>${tr('s.commit')}</h4>
+          <p class="muted">${tr('s.commit.help')}</p>
+          <div class="form-row"><label>${tr('s.commitName')}</label><input data-cfg="commitName" value="${esc(cfg.commitName || '')}"></div>
+          <div class="form-row"><label>${tr('s.commitEmail')}</label><input data-cfg="commitEmail" spellcheck="false" value="${esc(cfg.commitEmail || '')}"></div>
+          <div class="form-row"><label>${tr('s.commitTrailers')}</label><textarea data-cfg="commitTrailers" rows="2" spellcheck="false" placeholder="Co-Authored-By: Claude &lt;noreply@anthropic.com&gt;">${esc(cfg.commitTrailers || '')}</textarea></div>
+          <div class="form-row"><label>${tr('s.splitBranch')}</label><input data-cfg="splitBranch" spellcheck="false" placeholder="{head}-{name}" value="${esc(cfg.splitBranch || '')}"></div>
+          <p class="muted">${tr('s.splitBranch.help')}</p>
+          ${resetBtn('workspace')}
+        </div>
         <div class="settings-pane" data-pane-body="agent-run">
           <h3>${tr('agent.run')}</h3>
-          <div class="form-row"><label>${tr('s.concurrent')}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
+          <div class="form-row"><label>${tr('s.concurrent')}${allWs}</label><input data-cfg="maxConcurrent" type="number" min="1" value="${esc(cfg.maxConcurrent)}"></div>
+          <div class="form-row"><label>${tr('s.minFree')}${allWs}</label><input data-cfg="minFreeGB" type="number" min="0" step="0.5" value="${esc(cfg.minFreeGB ?? 2)}"></div>
+          <p class="muted">${tr('s.minFree.help')}</p>
+          ${board.run?.memoryGB ? `<p class="muted">${esc(board.run.measured ? tr('s.minFree.now', { gb: board.run.memoryGB, n: board.run.measured }) : tr('s.minFree.default', { gb: board.run.memoryGB }))}</p>` : ''}
+          <div class="form-row"><label>${tr('s.localMax')}${allWs}</label><input data-cfg="localMax" type="number" min="1" max="32" value="${esc(cfg.localMax ?? 1)}"></div>
+          <div class="form-row"><label>${tr('s.localMinFree')}${allWs}</label><input data-cfg="localMinFreeGB" type="number" min="0" step="0.5" value="${esc(cfg.localMinFreeGB ?? 2)}"></div>
+          <p class="muted">${tr('s.local.help')}</p>
+          <div class="form-row"><label>${tr('s.runMaxTurns')}</label><input data-cfg="runMaxTurns" type="number" min="0" value="${esc(cfg.runMaxTurns ?? 200)}"></div>
+          <div class="form-row"><label>${tr('s.runMaxMinutes')}</label><input data-cfg="runMaxMinutes" type="number" min="0" value="${esc(cfg.runMaxMinutes ?? 120)}"></div>
+          <p class="muted">${tr('s.runLimits.help')}</p>
           <h4>${tr('sec.logs')}</h4>
-          <div class="form-row"><label title="${esc(tr('s.logKeep.title'))}">${tr('s.logKeep')}</label><input data-cfg="logKeepDays" type="number" min="1" value="${esc(cfg.logKeepDays ?? 30)}"></div>
+          <div class="form-row"><label title="${esc(tr('s.logKeep.title'))}">${tr('s.logKeep')}</label><input data-cfg="logKeepDays" type="number" min="0" placeholder="${esc(tr('s.logKeep.never'))}" value="${cfg.logKeepDays >= 1 ? esc(cfg.logKeepDays) : ''}"></div>
           <div class="form-row"><label>${tr('logs.stats', { count: logs.count, size: fmtBytes(logs.bytes) })}</label><span>
-            <button data-logs-clear="old">${tr('logs.clearOld', { n: esc(cfg.logKeepDays ?? 30) })}</button>
+            <button data-logs-clear="old" ${cfg.logKeepDays >= 1 ? '' : 'hidden'}>${tr('logs.clearOld', { n: esc(cfg.logKeepDays) })}</button>
             <button data-logs-clear="all">${tr('logs.clearAll')}</button>
           </span></div>
           ${resetBtn('agent-run')}
@@ -1281,6 +1632,8 @@ async function openSettings() {
           <div class="form-row"><label>${tr('workdir')}</label><input data-cfg="workdir" value="${esc(cfg.workdir)}"></div>
           <h4>${tr('sec.repos')}</h4>
           <div class="form-row"><label>${tr('s.repos')}</label><textarea data-cfg="repos" rows="4" placeholder="docket/webapp">${esc(Object.keys(cfg.repos).join('\n'))}</textarea></div>
+          <div class="form-row"><label><input type="checkbox" data-cfg="reviewReposOnly" ${cfg.reviewReposOnly === true ? 'checked' : ''}> ${tr('s.reviewReposOnly')}</label></div>
+          <p class="muted">${tr('s.reviewReposOnly.help')}</p>
           <div data-repo-workdirs>${repoWorkdirs()}</div>
           <h4>${tr('sec.board')}</h4>
           <div class="form-row"><label>${tr('s.mergedDays')}</label><input data-cfg="mergedDays" type="number" min="0" value="${esc(cfg.mergedDays)}"></div>
@@ -1292,13 +1645,30 @@ async function openSettings() {
         </div>
         <div class="settings-pane" data-pane-body="agent-prompts">
           <h3>${tr('agent.prompts')}</h3>
-          <h4>${tr('s.reviewPrompt')}</h4>
-          <p class="muted">${tr('s.reviewPrompt.help')}</p>
-          <textarea data-cfg="reviewPrompt" rows="8" style="width:100%" placeholder="${esc(board.defaultPrompts[lang].reviewPrompt)}">${esc(ownPrompt(cfg, 'reviewPrompt'))}</textarea>
-          <h4>${tr('s.fixPrompt')}</h4>
-          <p class="muted">${tr('s.fixPrompt.help')}</p>
-          <textarea data-cfg="fixPrompt" rows="10" style="width:100%" placeholder="${esc(board.defaultPrompts[lang].fixPrompt)}">${esc(ownPrompt(cfg, 'fixPrompt'))}</textarea>
+          <div data-skills-pane>${skillsPane()}</div>
           ${resetBtn('agent-prompts')}
+        </div>
+        <div class="settings-pane" data-pane-body="agent-checks">
+          <h3>${tr('agent.checks')}</h3>
+          <h4>${tr('chk.title')}</h4>
+          <p class="muted">${tr('chk.help')}</p>
+          <div data-checks-edit>${checksEditor()}</div>
+          <h4>${tr('s.riskyPaths')}</h4>
+          <p class="muted">${tr('s.riskyPaths.help')}</p>
+          <textarea data-cfg="riskyPaths" rows="7" style="width:100%" spellcheck="false" placeholder=".github/**">${esc((cfg.riskyPaths || []).join('\n'))}</textarea>
+          <h4>${tr('auto')}</h4>
+          <div class="form-row"><label>${tr('s.selfReviewMax')}</label><input data-cfg="selfReviewMax" type="number" min="1" max="20" value="${esc(cfg.selfReviewMax ?? 5)}"></div>
+          <div class="form-row"><label><input type="checkbox" data-cfg="autoHoldRisky" ${cfg.autoHoldRisky !== false ? 'checked' : ''}> ${tr('s.autoHoldRisky')}</label></div>
+          <p class="muted">${tr('s.autoHolds.help')}</p>
+          <h4>${tr('s.actMine')}</h4>
+          <div class="form-row"><label><input type="checkbox" data-cfg="actMineAuto" ${cfg.actMineAuto === true ? 'checked' : ''}> ${tr('s.actMineAuto')}</label></div>
+          <div class="form-row"><label>${tr('s.actMineMax')}</label><input data-cfg="actMineMax" type="number" min="0" max="100" value="${esc(cfg.actMineMax ?? 10)}"></div>
+          <p class="muted">${tr('s.actMine.help')}</p>
+          ${resetBtn('agent-checks')}
+        </div>
+        <div class="settings-pane" data-pane-body="agent-flow">
+          <div data-flow-settings>${FlowSettings.html(cfg, appSk)}</div>
+          ${resetBtn('agent-flow')}
         </div>
         <div class="settings-pane" data-pane-body="agent-roadmap">
           <h3>${tr('tab.roadmap')}</h3>
@@ -1309,18 +1679,19 @@ async function openSettings() {
           <div class="form-row"><label>${tr('s.plansDir')}</label><input data-cfg="plansDir" value="${esc(cfg.plansDir ?? '')}" placeholder="~/docket-plans"></div>
           ${resetBtn('agent-roadmap')}
         </div>
-        <div class="settings-pane" data-pane-body="agent-claude"><h3>${tr('toolSettings', { tool: 'Claude' })}</h3>
-          <div data-agent-tools>${agentToolSettings()}</div>${resetBtn('agent-claude')}</div>
+        <div class="settings-pane" data-pane-body="agent-env"><h3>${tr('agent.env')}</h3>
+          <p class="muted">${tr('agent.env.help')}</p>
+          <div data-agent-tools>${agentToolSettings()}</div>${resetBtn('agent-env')}</div>
         <div class="settings-pane" data-pane-body="refresh">
           <h4>${tr('sec.screen')}</h4>
-          <div class="form-row"><label>${tr('s.refresh')}</label><input data-cfg="refreshSeconds" type="number" min="1" value="${esc(cfg.refreshSeconds)}"></div>
+          <div class="form-row"><label>${tr('s.refresh')}${allWs}</label><input data-cfg="refreshSeconds" type="number" min="1" value="${esc(cfg.refreshSeconds)}"></div>
           <h4>${tr('sec.fetch')}</h4>
           <div class="form-row"><label>${tr('s.poll')}</label><input data-cfg="pollMinutes" type="number" min="1" value="${esc(cfg.pollMinutes)}"></div>
           <div class="form-row"><label title="${esc(tr('s.pollHours.title'))}">${tr('s.pollHours')}</label><span><input data-cfg="pollStartHour" type="number" min="0" max="23" style="width:5em" value="${esc(cfg.pollStartHour ?? 9)}"> – <input data-cfg="pollEndHour" type="number" min="0" max="24" style="width:5em" value="${esc(cfg.pollEndHour ?? 19)}"></span></div>
           ${resetBtn('refresh')}
         </div>
         <div class="settings-pane" data-pane-body="lang">
-          <div class="form-row"><label>${tr('s.uiLang')}</label><select data-ui-lang>${Object.entries(LANGS).map(([v, l]) => `<option value="${v}" ${uiLang === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="form-row"><label>${tr('s.uiLang')}${allWs}</label><select data-ui-lang>${Object.entries(LANGS).map(([v, l]) => `<option value="${v}" ${uiLang === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <div class="form-row"><label title="${esc(tr('s.outLang.title'))}">${tr('s.outLang')}</label><select data-cfg="outputLang">${Object.entries(LANGS).map(([v, l]) => `<option value="${v}" ${(cfg.outputLang || 'en') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
           <div class="form-row"><label>${tr('s.authorLangs')}</label><div><textarea data-cfg="authorLangs" rows="4" placeholder="tanaka ja&#10;nguyen en">${esc(Object.entries(cfg.authorLangs || {}).map(([a, l]) => `${a} ${l}`).join('\n'))}</textarea><p class="muted" style="margin:4px 0 0">${tr('s.authorLangs.hint')}</p></div></div>
           <div class="form-row"><label title="${esc(tr('s.agreeIcon.title'))}">${tr('s.agreeIcon')}</label><input data-cfg="agreeIcon" placeholder="🙆💭" style="width:8em" value="${esc(cfg.agreeIcon ?? '🙆💭')}"></div>
@@ -1329,14 +1700,14 @@ async function openSettings() {
           ${resetBtn('lang')}
         </div>
         <div class="settings-pane" data-pane-body="theme">
-          <p class="muted">${tr('theme.help')}</p>
+          <p class="muted">${tr('theme.help')}${allWs}</p>
           <div class="theme-grid" role="radiogroup" aria-label="${esc(tr('nav.theme'))}">${themeCards()}</div>
           ${resetBtn('theme')}
         </div>
-        <div class="settings-pane" data-pane-body="terms">
-          <p class="muted">${tr('terms.help')}</p>
-          ${termRows('review', LANES)}${termRows('receive', MINE_LANES)}
-          ${resetBtn('terms')}
+        <div class="settings-pane" data-pane-body="lanes">
+          <p class="muted">${tr('lanes.help')}</p>
+          <div data-lanes-edit>${lanesEditor()}</div>
+          ${resetBtn('lanes')}
         </div>
         <div class="settings-pane" data-pane-body="account">
           <p>${esc(tr('account.signedInAs', { name: user || '' }))}</p>
@@ -1346,13 +1717,88 @@ async function openSettings() {
         </div>
       </div>
       <div class="dlg-foot"><button data-export>${tr('cfg.export')}</button><button data-import-pick>${tr('cfg.import')}</button><input type="file" accept=".json,application/json" data-import hidden><span style="flex:1"></span><button class="primary" data-save>${tr('save')}</button></div>`;
-    dlg.querySelector(`[data-pane-body="${pane}"]`).classList.add('on');
+    dlg.querySelector(`[data-pane-body="${pane}"]`).classList.add('on');  ocInfo();
   };
 
+  // The user's own OpenCode as a run would use it (GET /api/opencode): where it is, its version, model and the hosts
+  // runs connect to. Asked again when the AI or OpenCode's path changes
+  function ocOverride() {
+    if (cfg.opencodeBaseUrl && cfg.opencodeModel) return `<p class="muted">${esc(tr('s.oc.override', { base: cfg.opencodeBaseUrl, model: cfg.opencodeModel }))} <button data-oc-clear>${tr('s.oc.clear')}</button></p>`;
+    return cfg.opencodeMoved === 'dropped' ? `<p class="muted">${esc(tr('s.oc.dropped'))}</p>` : '';
+  }
+  async function ocInfo() {
+    const box = dlg.querySelector('[data-oc-info]');
+    if (!box || (cfg.agent || 'claude') !== 'opencode') return;
+    box.innerHTML = `<p class="muted">${tr('s.oc.reading')}</p>`;
+    let d;
+    try {
+      d = await api(`/api/opencode?${new URLSearchParams({ bin: cfg.opencodeBin || '', hosts: (cfg.opencodeHosts || []).join('\n') })}`);
+    } catch (err) {
+      box.innerHTML = `<p class="oc-warn">${esc(err.message)}</p>`;
+      return;
+    }
+    const lines = [];
+    const line = (text, cls = 'muted') => lines.push(`<p class="${cls}">${esc(text)}</p>`);
+    if (!d.found) line(tr('s.oc.notFound', { bin: cfg.opencodeBin || 'opencode' }), 'oc-warn');
+    else {
+      line(tr('s.oc.found', { bin: d.bin, version: d.version || '?' }));
+      if (!d.verified) line(tr('s.oc.unverified', { checked: d.checked.join(', ') }), 'oc-warn');
+    }
+    line(d.files.length ? tr('s.oc.files', { files: d.files.join(', ') }) : tr('s.oc.noFiles'));
+    if (d.errors.length) line(tr('s.oc.errors', { files: d.errors.join(', ') }), 'oc-warn');
+    if (d.model) line(tr(d.override ? 's.oc.modelOverride' : 's.oc.model', { model: d.model }));
+    else if (d.defaultModel) line(tr('s.oc.modelDefault', { list: d.remote.concat(d.local.map((port) => tr('s.oc.thisPc', { port }))).join(', ') || '—' }));
+    if (d.noTitle) line(tr('s.oc.noTitle'), 'oc-warn');
+    line(tr('s.oc.off', { mcp: d.mcp.join(', ') || '—', plugins: d.plugins.join(', ') || '—' }));
+    if (d.problem) line(d.problem, 'oc-warn');
+    else line(tr('s.oc.net', { list: [...d.local.map((port) => tr('s.oc.thisPc', { port })), ...d.remote].join(', ') || '—' }));
+    box.innerHTML = lines.join('');
+  }
   dlg.oninput = (ev) => {
     const t = ev.target;
+    if (FlowSettings.input(t, cfg, redrawFlow)) redrawFlow();
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
-    if (t.dataset.term) terms[t.dataset.term] = t.value;
+    if (t.matches('[data-ws-name]')) wsName = t.value;
+    if (t.matches('[data-agent-pick]')) {
+      dlg.querySelector('[data-opencode]').hidden = t.value !== 'opencode';
+      dlg.querySelector('[data-claude]').hidden = t.value !== 'claude';
+      cfg.agent = t.value;
+      ocInfo();
+    }
+    if (t.dataset.chk) {
+      const c = cfg.checks[Number(t.dataset.chkI)];
+      c[t.dataset.chk] = t.type === 'checkbox' ? t.checked : t.value;
+      // A skill has arguments, instructions have text: show the right field
+      if (t.dataset.chk === 'skill') redrawChecks();
+    }
+    if (t.dataset.chkRepo) {
+      const c = cfg.checks[Number(t.dataset.chkI)];
+      c.repos = t.checked ? [...new Set([...(c.repos || []), t.dataset.chkRepo])] : (c.repos || []).filter((r) => r !== t.dataset.chkRepo);
+    }
+    if (t.matches('input[data-lane-v]')) {
+      lanesDraft[t.dataset.laneV][Number(t.dataset.laneI)].name = t.value;
+      lanesChanged = true;
+    }
+    if (t.matches('[data-state-v]')) {
+      const lanes = lanesDraft[t.dataset.stateV];
+      for (const l of lanes) l.states = l.states.filter((st) => st !== t.dataset.state);
+      lanes[Number(t.value)].states.push(t.dataset.state);
+      lanesChanged = true;
+    }
+    if (t.dataset.reg) {
+      const list = (cfg.registryAuth = cfg.registryAuth || []);
+      const e = list[Number(t.dataset.regI)];
+      if (!e) return;
+      if (t.dataset.reg === 'from') {
+        const where = e.env ?? e.file ?? '';
+        delete e.env;
+        delete e.file;
+        e[t.value] = where;
+        dlg.querySelector(`[data-reg="where"][data-reg-i="${t.dataset.regI}"]`).placeholder = t.value === 'file' ? '/home/me/.npmrc' : 'NPM_TOKEN';
+      } else if (t.dataset.reg === 'where') e[typeof e.file === 'string' ? 'file' : 'env'] = t.value.trim();
+      else e[t.dataset.reg] = t.value.trim();
+    }
+    if (t.matches('[data-setup-cmd]')) dlg.querySelector('[data-reg-box]').hidden = !needsRegistries();
     if (t.dataset.cfg === 'repos') {
       const names = t.value.split('\n').map((s) => s.trim()).filter((s) => /^[\w.-]+\/[\w.-]+$/.test(s));
       Object.assign(known, cfg.repos);
@@ -1362,17 +1808,51 @@ async function openSettings() {
     } else if (t.dataset.cfg === 'authorLangs') {
       // Pick only "login language" lines. Drop lines whose language is not ja / ko / en
       cfg.authorLangs = Object.fromEntries(t.value.split('\n').map((s) => s.trim().split(/\s+/)).filter(([a, l]) => a && LANGS[l]));
-    } else if (['authors', 'projects', 'runDomains'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    } else if (['authors', 'projects', 'runDomains', 'runDenyRead', 'riskyPaths', 'opencodeHosts'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
     else if (t.dataset.cfg) cfg[t.dataset.cfg] = t.type === 'number' ? Number(t.value) : t.type === 'checkbox' ? t.checked : t.value;
-    if (t.dataset.cfg === 'logKeepDays') dlg.querySelector('[data-logs-clear="old"]').textContent = tr('logs.clearOld', { n: t.value });
+    if (t.dataset.cfg === 'logKeepDays') {
+      const old = dlg.querySelector('[data-logs-clear="old"]');
+      old.hidden = !(cfg.logKeepDays >= 1);
+      old.textContent = tr('logs.clearOld', { n: esc(t.value) });
+    }
+    // A step's skill: a skill picked anew is no longer one carried over from before the layers
+    if (t.dataset.step) {
+      cfg.steps = { ...(cfg.steps || {}), [t.dataset.step]: t.value };
+      cfg.stepsLegacy = (cfg.stepsLegacy || []).filter((k) => k !== t.dataset.step);
+      const slot = appSk.slots.find((x) => x.id === t.dataset.step);
+      const cell = dlg.querySelector(`[data-uses="${CSS.escape(t.dataset.step)}"]`);
+      if (slot && cell) cell.innerHTML = usesHtml(slot);
+    }
+    // The requirement-source MCP: a server config that isn't JSON yet is kept as it was until it is
+    if (t.dataset.mcp) {
+      const m = { name: '', server: null, tools: [], ...(cfg.flowMcp || {}) };
+      if (t.dataset.mcp === 'name') m.name = t.value.trim();
+      if (t.dataset.mcp === 'tools') m.tools = t.value.split('\n').map((x) => x.trim()).filter(Boolean);
+      if (t.dataset.mcp === 'server') {
+        try {
+          m.server = t.value.trim() ? JSON.parse(t.value) : null;
+          t.setCustomValidity('');
+        } catch {
+          t.setCustomValidity(tr('s.flowMcp.json'));
+        }
+      }
+      cfg.flowMcp = m;
+    }
     if (t.dataset.repo) cfg.repos[t.dataset.repo][t.dataset.field] = t.type === 'checkbox' ? t.checked : t.value;
-    if (t.dataset.repo) for (const el of dlg.querySelectorAll('[data-preview]')) {
-      const [r, field] = el.dataset.preview.split('|');
-      if (r === t.dataset.repo) el.textContent = preview(r, field);
+    // A repository's own step skill ('': the workspace's); picked anew, it is no longer one carried over
+    if (t.dataset.rstep) {
+      const m = cfg.repos[t.dataset.rstepRepo];
+      const steps = { ...(m.steps || {}), [t.dataset.rstep]: t.value };
+      if (!t.value) delete steps[t.dataset.rstep];
+      m.steps = steps;
+      m.stepsLegacy = (m.stepsLegacy || []).filter((k) => k !== t.dataset.rstep);
     }
   };
   // Refetch skill candidates when the working directory changes
   dlg.onchange = async (ev) => {
+    if (ev.target.matches('[data-cfg="opencodeBin"], [data-cfg="opencodeHosts"]')) ocInfo();
+    // A renamed lane shows its new name in the lists of where cards go
+    if (ev.target.matches('input[data-lane-v]')) return redrawLanes();
     // Only loads another PC's settings into the inputs; "Save" applies them (the server also filters with sanitizeConfig)
     if (ev.target.matches('[data-import]')) {
       const file = ev.target.files[0];
@@ -1384,10 +1864,10 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMerge', 'flowPostReviews', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'opencodeHosts', 'minFreeGB', 'localMax', 'localMinFreeGB'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
-        for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && kind(v) === kind(board.defaults[k])) cfg[k] = v;
+        for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;
         if (kind(imported.repos) === 'object') {
           for (const [r, m] of Object.entries(cfg.repos)) {
             if (!m || typeof m !== 'object') continue;
@@ -1400,7 +1880,18 @@ async function openSettings() {
             if (localRepos[r]?.network) m.network = true;
           }
         }
-        if (data.terms && typeof data.terms === 'object') terms = data.terms;
+        if (kind(imported.lanes) === 'object') {
+          lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(lanesOfView(imported.lanes, v))]));
+          lanesChanged = true;
+        }
+        // A file from before the layers has roles instead of steps, and maybe its own prompts (the per-repository
+        // skills come with repos): the server moves them onto the steps when it saves
+        if (kind(imported.roles) === 'object' && !('steps' in imported)) {
+          cfg.roles = imported.roles;
+          delete cfg.steps;
+          delete cfg.stepsLegacy;
+        }
+        for (const k of ['reviewPrompt', 'fixPrompt']) if (typeof imported[k] === 'string') cfg[k] = imported[k];
         if (LANGS[data.uiLang]) uiLang = data.uiLang;
         if (typeof data.theme === 'string') setTheme(data.theme);
         skills = await fetchSkills();
@@ -1411,9 +1902,10 @@ async function openSettings() {
       if (skipped.length) toast(tr('cfg.importSkipped', { keys: skipped.join(', ') }));
       return toast(tr('cfg.imported'), true);
     }
-    if (ev.target.dataset.cfg !== 'workdir' && ev.target.dataset.field !== 'cwd') return;
+    if (!['workdir', 'agent'].includes(ev.target.dataset.cfg) && ev.target.dataset.field !== 'cwd') return;
     try {
       skills = await fetchSkills();
+      appSk = await fetchAppSkills();
     } catch (e) {
       return toast(e.message);
     }
@@ -1423,9 +1915,109 @@ async function openSettings() {
     const t = ev.target;
     // A redraw would reformat the textarea being edited, so only toggle visibility
     if (t.dataset.themePick !== undefined) return setTheme(t.dataset.themePick);
+    if (t.closest('[data-flow-settings]') && await FlowSettings.click(t, cfg, appSk)) return redrawFlow();
+    // Copy to customise: a default skill of any layer under a new name into the user's skills folder (a copied step
+    // skill can then be picked for its step)
+    if (t.matches('[data-sk-copy]')) {
+      const as = dlg.querySelector(`[data-sk-as="${CSS.escape(t.dataset.skCopy)}"]`)?.value.trim() || '';
+      try {
+        const res = await api('/api/skills/copy', { method: 'POST', body: { name: t.dataset.skCopy, as } });
+        skills = await fetchSkills();
+        appSk = await fetchAppSkills();
+        dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+        return toast(tr('sk.copied', { name: res.name, dir: res.dir }), true);
+      } catch (err) {
+        return toast(err.message);
+      }
+    }
+    // Copy to my skills: a step skill kept from older settings into the user's skills folder (picks stay as they are)
+    if (t.matches('[data-sk-kept]')) {
+      try {
+        const res = await api('/api/skills/kept/copy', { method: 'POST', body: { ref: t.dataset.skKept } });
+        skills = await fetchSkills();
+        appSk = await fetchAppSkills();
+        dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+        return toast(tr('sk.kept.copied', { name: res.name, dir: res.dir }), true);
+      } catch (err) {
+        return toast(err.message);
+      }
+    }
+    if (t.matches('[data-reg-add], [data-reg-del], [data-reg-notice]')) {
+      if (t.matches('[data-reg-add]')) cfg.registryAuth = [...(cfg.registryAuth || []), { url: '', env: '', scheme: 'bearer' }];
+      if (t.matches('[data-reg-del]')) cfg.registryAuth = (cfg.registryAuth || []).filter((_, i) => i !== Number(t.dataset.regDel));
+      if (t.matches('[data-reg-notice]')) cfg.registryNotice = [];
+      dlg.querySelector('[data-agent-tools]').innerHTML = agentToolSettings();
+      return;
+    }
+    // The user saw what moved: the notice goes once the settings are saved
+    if (t.matches('[data-sk-notice]')) {
+      cfg.stepsNotice = [];
+      dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+      return;
+    }
+    if (t.matches('[data-sk-install]')) {
+      const agent = t.dataset.skInstall;
+      const replaceEdited = t.hasAttribute('data-sk-replace');
+      if (replaceEdited && !confirmTwice(t, `skinst:${agent}`, tr('sk.inst.confirmReplace'))) return;
+      try {
+        const res = await api('/api/skills/install', { method: 'POST', body: { agent, replaceEdited } });
+        appSk = await fetchAppSkills();
+        dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+        return toast(tr('sk.inst.done', { agent: 'OpenCode', n: res.wrote, dir: res.install.dir }), true);
+      } catch (err) {
+        return toast(err.message);
+      }
+    }
+    if (t.matches('[data-sk-plugin]')) {
+      appSk = await fetchAppSkills(true);
+      dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
+      return;
+    }
     if (t.dataset.signOut !== undefined) {
       await api('/api/auth/logout', { method: 'POST' });
       return location.reload();
+    }
+    if (t.matches('[data-oc-clear]')) {
+      cfg.opencodeBaseUrl = '';
+      cfg.opencodeModel = '';
+      dlg.querySelector('[data-oc-override]').innerHTML = ocOverride();
+      return ocInfo();
+    }
+    if (t.dataset.chkMove || t.matches('[data-chk-del]')) {
+      const i = Number(t.dataset.chkI);
+      if (t.dataset.chkMove) {
+        const j = i + Number(t.dataset.chkMove);
+        if (j >= 0 && j < cfg.checks.length) [cfg.checks[i], cfg.checks[j]] = [cfg.checks[j], cfg.checks[i]];
+      } else cfg.checks.splice(i, 1);
+      return redrawChecks();
+    }
+    if (t.matches('[data-chk-add]')) {
+      let id;
+      do id = `c${Math.random().toString(36).slice(2, 8)}`; while (cfg.checks.some((c) => c.id === id));
+      cfg.checks.push({ id, name: tr('chk.newName'), at: 'fix', skill: '', args: '', prompt: '', repos: [], on: true });
+      return redrawChecks();
+    }
+    if (t.dataset.laneMove || t.matches('[data-lane-del]')) {
+      const lanes = lanesDraft[t.dataset.laneV];
+      const i = Number(t.dataset.laneI);
+      if (t.dataset.laneMove) {
+        const j = i + Number(t.dataset.laneMove);
+        if (j >= 0 && j < lanes.length) [lanes[i], lanes[j]] = [lanes[j], lanes[i]];
+      } else if (lanes.length > 1) {
+        // Its cards go to the first lane left, so none leaves the board
+        const [gone] = lanes.splice(i, 1);
+        lanes[0].states.push(...gone.states);
+      }
+      lanesChanged = true;
+      return redrawLanes();
+    }
+    if (t.dataset.laneAdd) {
+      const lanes = lanesDraft[t.dataset.laneAdd];
+      let id;
+      do id = `l${Math.random().toString(36).slice(2, 7)}`; while (lanes.some((l) => l.id === id));
+      if (lanes.length < DocketLanes.MAX_LANES) lanes.push({ id, name: tr('lanes.newName'), states: [] });
+      lanesChanged = true;
+      return redrawLanes();
     }
     if (t.dataset.pane) {
       pane = t.dataset.pane;
@@ -1449,14 +2041,19 @@ async function openSettings() {
     // Nothing applies until saved, so reset the current pane's inputs to defaults without confirmation
     const reset = t.dataset.paneReset;
     if (reset) {
-      if (reset === 'terms') terms = {};
+      if (reset === 'lanes') {
+        lanesDraft = Object.fromEntries(VIEWS.map((v) => [v, structuredClone(lanesOfView(null, v))]));
+        lanesChanged = true;
+      }
       if (reset === 'theme') return setTheme('');
       if (reset === 'lang') uiLang = browserLang();
       for (const k of PANE_KEYS[reset] || []) cfg[k] = structuredClone(board.defaults[k]);
-      if (reset === 'agent-claude') {
+      // The repositories' own step skills go with the workspace's
+      if (reset === 'agent-prompts') for (const m of Object.values(cfg.repos)) if (m && typeof m === 'object') { delete m.steps; delete m.stepsLegacy; }
+      if (reset === 'agent-env') {
         for (const [repo, mapping] of Object.entries(cfg.repos)) {
           const defaults = board.defaults.repos[repo] || {};
-          for (const key of ['skill', 'args', 'selfSkill', 'selfArgs', 'fixSkill', 'fixArgs', 'setup', 'network']) {
+          for (const key of ['setup', 'network']) {
             if (key in defaults) mapping[key] = defaults[key];
             else delete mapping[key];
           }
@@ -1471,7 +2068,7 @@ async function openSettings() {
       // runEnv may hold passwords: it stays on this machine
       const { consentVersion, runEnv: _env, ...config } = cfg;
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([JSON.stringify({ config, terms, uiLang, theme: uiTheme }, null, 2)], { type: 'application/json' }));
+      a.href = URL.createObjectURL(new Blob([JSON.stringify({ config: { ...config, ...(lanesChanged && { lanes: lanesToSave() }) }, uiLang, theme: uiTheme }, null, 2)], { type: 'application/json' }));
       a.download = 'docket-settings.json';
       a.click();
       URL.revokeObjectURL(a.href);
@@ -1480,11 +2077,12 @@ async function openSettings() {
     if (t.matches('[data-save]')) {
       // On failure, keep the dialog open with the inputs intact and notify
       try {
-        await api('/api/config', { method: 'PUT', body: { ...cfg, uiLang } });
+        await api('/api/config', { method: 'PUT', body: { ...cfg, ...(lanesChanged && { lanes: lanesToSave() }), uiLang } });
+        if (wsName.trim() !== board.workspace?.name) await api('/api/workspaces', { method: 'PUT', body: { id: board.workspace.id, name: wsName } });
       } catch (err) {
         return toast(err.message);
       }
-      saveLaneNames(terms);
+      lanesChanged = false;
       if (uiLang !== lang) {
         try { localStorage.setItem('docket-lang', uiLang); } catch {}
         return location.reload();

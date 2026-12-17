@@ -48,6 +48,24 @@
   .home .row .bar i { display: block; height: 100%; }
   .home .row b { text-align: right; }
   header .grow { flex: 1; }
+  /* Workspace switcher: centered in the header, as in the other docket apps */
+  .hdr-mid { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; }
+  .ws { position: relative; min-width: 0; }
+  .ws > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border-radius: 6px; font-weight: 600; white-space: nowrap; }
+  .ws > summary span { overflow: hidden; text-overflow: ellipsis; }
+  .ws > summary::-webkit-details-marker { display: none; }
+  .ws > summary::after { content: ""; flex: none; width: 10px; height: 6px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23656d76' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat; }
+  .ws > summary:hover, .ws[open] > summary { background: var(--lane); }
+  .ws nav { position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 4px); min-width: 180px; padding: 4px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 12px rgb(0 0 0 / .15); z-index: 30; }
+  .ws nav a { padding: 6px 10px; border-radius: 4px; color: var(--text); text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .ws nav a:hover { background: var(--lane); }
+  .ws nav a.on { font-weight: 600; }
+  .ws nav hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+  #ws-dlg { width: min(560px, calc(100vw - 32px)); }
+  .check-row { margin-top: 6px; color: var(--text); }
+  .check-row ul { margin: 4px 0 0; }
+  .check-edit .form-row:last-child { margin-bottom: 0; }
+  .all-ws { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 6px; margin-left: 6px; white-space: nowrap; font-weight: 400; }
   nav.tabs { display: flex; gap: 4px; }
   nav.tabs a { padding: 4px 12px; border-bottom: 2px solid transparent; color: var(--text); white-space: nowrap; }
   nav.tabs a.on { border-bottom-color: var(--accent); }
@@ -105,6 +123,12 @@
   .chip.auto { border-color: var(--accent); color: var(--accent); }
   .chip.hold { border-color: var(--warn); color: var(--warn); cursor: help; }
   .auto-chip { font-size: 12px; border-radius: 10px; padding: 1px 10px; border: 1px solid var(--accent); color: var(--accent); background: var(--chip); white-space: nowrap; }
+  /* No OS sandbox here (runmode.js): marked in the header, and said in the settings */
+  .nosb-chip { font-size: 12px; font-weight: 600; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--warn); color: var(--warn); background: var(--chip); white-space: nowrap; }
+  .ws > summary .nosb-chip { flex: none; }
+  .nosb-warn { margin: 8px 0 12px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 6px; }
+  .nosb-warn p { margin: 0 0 4px; }
+  .nosb-warn ul { margin: 4px 0 8px; padding-left: 20px; }
   #auto-side { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
   #auto-side .auto-row { display: flex; align-items: center; gap: 6px; cursor: pointer; overflow: hidden; }
   #auto-side .auto-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -129,6 +153,7 @@
   .actions:empty { display: none; }
   /* Skip always sits on its own line, so every review card has the same layout whatever the skill name length */
   .actions .skip-row { flex-basis: 100%; }
+  .actions .wait-note { flex-basis: 100%; }
   .card .actions button { font-size: 12px; padding: 2px 8px; }
   .actions .btns { display: flex; flex-wrap: wrap; gap: 6px; }
   .actions a[data-settings] { font-size: 12px; }
@@ -150,6 +175,7 @@
   .cd-sample .time { font-size: 11px; color: var(--muted); }
   .cd-sample .usage { font-size: 11px; color: var(--orange); }
   .muted { color: var(--muted); font-size: 12px; }
+  .oc-warn { color: var(--warn); font-size: 12px; }
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10; max-width: calc(100vw - 32px); background: var(--danger); color: #fff; padding: 8px 16px; border-radius: 6px; white-space: pre-wrap; }
   .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; vertical-align: middle; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -191,6 +217,36 @@
   .settings-submenu { display: flex; flex-direction: column; border-left: 1px solid var(--border); margin-left: 12px; padding-left: 4px; }
   .settings-pane h3 { margin: 0 0 16px; font-size: 16px; }
   .tip { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+  .pending-item .pending-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .pending-item .pending-body { white-space: pre-wrap; word-break: break-word; background: var(--lane); border-radius: 6px; padding: 8px 10px; margin: 6px 0 0; font: inherit; }
+  .pending-item .pending-actions { display: flex; gap: 8px; margin-top: 10px; }
+  .pending-acts { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .req-draft, .req-new textarea { width: 100%; box-sizing: border-box; font: inherit; }
+  .req-new .form-row input:not([type=file]), .req-new .form-row select { min-width: 16em; }
+  /* Requirements: lanes like the boards, a card's dialog with the text beside its questions */
+  #requirements { max-width: none; }
+  .req-bar { display: flex; align-items: center; gap: 8px; }
+  .req-bar h2 { margin: 0; }
+  .req-bar button.on, .req-tabs button.on { border-color: var(--accent); color: var(--accent); }
+  #requirements .req-board { padding: 8px 0 0; }
+  .req-board .lane { min-height: 40vh; }
+  .card.req-card.attn { border-left: 3px solid var(--warn); }
+  .req-dlg { width: min(1100px, calc(100vw - 32px)); }
+  .req-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  .req-split .req-draft { min-height: 50vh; }
+  .req-qs { max-height: 60vh; overflow: auto; }
+  .req-q textarea { width: 100%; box-sizing: border-box; font: inherit; margin: 6px 0 2px; }
+  .req-q p { margin: 4px 0; }
+  .req-q blockquote { margin: 4px 0; padding-left: 8px; border-left: 2px solid var(--border); }
+  .req-decide { border: 1px solid var(--warn); border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
+  .req-decide.err { border-color: var(--danger); }
+  .req-decide p { margin: 0 0 6px; }
+  .req-tabs { margin-bottom: 10px; }
+  .req-text { white-space: pre-wrap; word-break: break-word; }
+  .flow-grid select.set { border-color: var(--accent); }
+  .flow-views input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
+  @media (max-width: 800px) { .req-split { grid-template-columns: 1fr; } }
+  .pending-acts td { padding: 4px 8px 4px 0; border-top: 1px solid var(--border); vertical-align: top; }
   .tip summary { cursor: pointer; font-weight: 600; }
   /* Tip illustrations. Drawn by passing fake data to the real render functions (not interactive) */
   .tip-shot { margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: auto; max-height: 420px; }

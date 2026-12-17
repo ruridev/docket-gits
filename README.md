@@ -4,19 +4,22 @@
 
 <p align="center">Code review with an AI agent. Only what you agree to gets posted.</p>
 
-docket-gits is a local web app for code review with an AI agent. It collects the GitHub pull requests waiting on you into a kanban board, lets [Claude Code](https://claude.com/claude-code) do the review, and posts to GitHub only what you agreed to, one finding at a time.
+<p align="center"><a href="https://github.com/ruridev/docket-gits/releases/latest"><img src="https://img.shields.io/github/v/release/ruridev/docket-gits" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/ruridev/docket-gits" alt="License: MIT"></a></p>
 
-- **Review**: pull requests where your review is requested. The AI reviews; you agree or disagree with each finding before anything is posted.
-- **Get reviewed**: your own open pull requests. Run a self-review, or triage the comments you received and let the AI plan and fix; you check the result before docket-gits pushes and replies.
-- **Roadmap**: plan a feature as an issue / sub-issue tree in a Markdown file, then create or sync it on GitHub in one go.
-- **Home**: what is left to do, decisions waiting on you, unanswered comments and AI cost, at a glance.
-- **Auto mode** (off by default, per repository): the AI makes these decisions and posts, only while the board is open. Your comment `Self-review` starts a self-review loop.
+docket-gits is a local web app for code review with an AI agent you already use: [Claude Code](https://claude.com/claude-code) or [OpenCode](https://opencode.ai). It collects the pull requests waiting on you into a board, lets the AI do the work, and posts or pushes only what you agreed to.
 
-Everything runs on your machine. There are no dependencies to install, and state is kept in plain JSON files.
+- **Review**: the AI reviews pull requests where your review is requested; you agree or disagree with each finding before anything is posted.
+- **Get reviewed**: on your own pull requests, run a self-review, or let the AI plan and fix what reviewers asked for; you check the result before it is pushed.
+- **Requirements**: put in a finished requirements document; the AI plans, writes the code and tests, reviews it, and docket-gits merges it once the tests pass.
+- **Roadmap**: plan a feature as an issue tree in a Markdown file and create it on GitHub in one go.
+
+## Requirements
+
+- Node.js 22+ on macOS, Linux or Windows
+- Claude Code or OpenCode, set up as you already use it
+- Repositories on GitHub, with a logged-in [GitHub CLI](https://cli.github.com/), or on any git remote (git only)
 
 ## Getting started
-
-Needs Node.js 22+, macOS or Linux, and a logged-in [GitHub CLI](https://cli.github.com/) and [Claude Code](https://claude.com/claude-code).
 
 ```bash
 git clone https://github.com/ruridev/docket-gits.git
@@ -24,38 +27,15 @@ cd docket-gits
 npm start
 ```
 
-Open http://127.0.0.1:4649, create your account, then set your working directory and repositories in **Settings**. Details: [docs/setup.md](docs/setup.md).
+Open http://127.0.0.1:4649, create your account, and set your working directory and repositories in **Settings**. Details: [docs/setup.md](docs/setup.md).
 
-## How AI runs are contained
+## Before you use it
 
-Anyone who can open a pull request or write a comment can put instructions in it for the AI. So only the server holds your `gh` login: AI runs work in a sandbox with no credentials, read GitHub through a proxy that refuses writes, and nothing is posted or pushed until you check it on the board.
+- The AI reads pull requests and comments that other people wrote, and may follow instructions hidden in them. So only the server holds your login; AI runs reach the Git hosting only through docket-gits, and nothing goes to someone else's pull request until you approve it.
+- On macOS and Linux, AI runs work in an OS sandbox, away from your credentials. **Windows has no such sandbox**: runs go as you and can read your credentials, so use docket-gits there only for your own repositories.
+- The server listens on `127.0.0.1` only. Don't run it on a PC you share with other people.
 
-```mermaid
-flowchart TB
-  B["Your browser<br/>session cookie + API token"]
-  GH["GitHub API"]
-  REG["Package registries"]
-  subgraph S["docket-gits server: 127.0.0.1 only, holds your gh login"]
-    API["API and sign-in<br/>Host check, API token, CSP"]
-    PUB["Publish<br/>push and post after you approve"]
-    GK["GitHub gatekeeper<br/>reads only, adds your token"]
-    SP["Setup proxy<br/>own CA, GET and HEAD only"]
-    EP["Browser egress proxy<br/>loopback hosts only"]
-  end
-  subgraph J["Sandboxed: no credentials, no docket-gits data"]
-    RUN["AI run, claude -p<br/>Claude Code sandbox, no token"]
-    SET["Setup command<br/>sandbox-exec"]
-    PW["Browser for Playwright<br/>sandbox-exec"]
-  end
-  B --> API
-  PUB --> GH
-  RUN -->|gh over a Unix socket| GK --> GH
-  SET --> SP --> REG
-  PW --> EP
-  RUN -.->|only repositories you allow| REG
-```
-
-The server listens on `127.0.0.1` only. Don't run docket-gits on a PC you share with other people. Details and remaining risks: [docs/SECURITY.md](docs/SECURITY.md).
+How runs are contained, with diagrams, and the remaining risks: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Documentation
 

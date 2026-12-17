@@ -74,7 +74,28 @@ test('startGateway: hands a client with the token to a browser of its version, r
   assert.match(await raw(port, hello(pathname, 'curl/8')), /^HTTP\/1\.1 403/);
 });
 
-test('launchJailed: the browser server can read no credentials, write only its temp folder, reach only loopback', { skip: !require('./jail').available() && 'macOS only' }, async (t) => {
+test('startGateway: reaches a browser server through a Unix socket when it gives one', { skip: process.platform === 'win32' && 'Unix sockets' }, async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-gw-'));
+  const socket = path.join(dir, 'ws.sock');
+  const seen = [];
+  const backend = http.createServer().on('upgrade', (req, sock) => {
+    seen.push([req.url, req.headers.host]);
+    sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nhello');
+    sock.on('end', () => sock.destroy());
+  });
+  await new Promise((r) => backend.listen(socket, r));
+  const gw = await startGateway({ browserFor: async () => ({ url: 'ws://127.0.0.1:9323/abc', socket }) });
+  t.after(() => { backend.close(); gw.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const { port, pathname } = new URL(gw.endpoint);
+  const got = await raw(port, `GET ${pathname} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nUser-Agent: Playwright/1.64.0 (x64)\r\nx-playwright-browser: chromium\r\n\r\n`, /hello/);
+  assert.match(got, /^HTTP\/1\.1 101/);
+  assert.deepEqual(seen, [['/abc', '127.0.0.1:9323']]);
+});
+
+test('launchJailed: the browser server can read no credentials, write only its temp folder, reach only loopback', { skip: !require('./jail').available() && 'needs the OS sandbox (sandbox-exec or bubblewrap)' }, async (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
@@ -83,30 +104,45 @@ test('launchJailed: the browser server can read no credentials, write only its t
   const secret = path.join(root, 'secret');
   fs.mkdirSync(secret);
   fs.writeFileSync(path.join(secret, 'token'), 'TOKEN');
+  // lo stands in for the egress proxy; other is any other loopback port
   const lo = http.createServer((q, s) => s.end('loopback'));
   const loPort = await listen(lo);
-  t.after(() => lo.close());
+  const other = http.createServer((q, s) => s.end('other'));
+  const otherPort = await listen(other);
+  t.after(() => { lo.close(); other.close(); });
   // A stand-in for browser-server.js: tries what a hostile client could make the real one do, then reports
   const script = path.join(root, 'stub.js');
   fs.writeFileSync(script, `
 const fs = require('fs'), http = require('http'), net = require('net');
+const [, , , proxyPort, port] = process.argv;
 const r = { env: process.env.GITHUB_TOKEN || null };
 try { fs.readFileSync(${JSON.stringify(path.join(secret, 'token'))}); r.read = 'ok'; } catch (e) { r.read = e.code; }
 try { fs.writeFileSync(${JSON.stringify(path.join(root, 'outside.txt'))}, 'x'); r.write = 'ok'; } catch (e) { r.write = e.code; }
 fs.writeFileSync(process.env.TMPDIR + '/inside.txt', 'x');
-http.get('http://127.0.0.1:${loPort}/', (res) => { r.loopback = res.statusCode;
-  const c = net.connect(443, '1.1.1.1', () => { r.net = 'ok'; done(); }); c.on('error', (e) => { r.net = e.code; done(); }); });
-function done() { fs.writeFileSync(process.env.TMPDIR + '/result.json', JSON.stringify(r)); console.log(JSON.stringify({ ws: 'ws://127.0.0.1:1/stub' })); process.stdin.resume(); }
+http.get('http://127.0.0.1:' + proxyPort + '/', (res) => { r.loopback = res.statusCode;
+  http.get('http://127.0.0.1:${otherPort}/', (o) => { r.other = o.statusCode; net_(); }).on('error', (e) => { r.other = e.code; net_(); }); });
+function net_() { const c = net.connect(443, '1.1.1.1', () => { r.net = 'ok'; done(); }); c.on('error', (e) => { r.net = e.code; done(); }); }
+// The Playwright server's endpoint: on Linux reached from outside only through launchJailed's socket
+function done() { fs.writeFileSync(process.env.TMPDIR + '/result.json', JSON.stringify(r));
+  http.createServer((q, s) => s.end('endpoint')).listen(Number(port), '127.0.0.1', () => { console.log(JSON.stringify({ ws: 'ws://127.0.0.1:1/stub' })); process.stdin.resume(); }); }
 `);
   process.env.GITHUB_TOKEN = 'server-token';
   t.after(() => { delete process.env.GITHUB_TOKEN; });
   const home = path.join(root, 'home');
   const { launchJailed } = require('./browser');
-  const b = await launchJailed({ pkg: 'unused', proxyPort: 1, home, denyRead: [secret], script });
+  const b = await launchJailed({ pkg: 'unused', proxyPort: loPort, home, denyRead: [secret], script });
   t.after(() => b.close());
   assert.equal(b.wsEndpoint(), 'ws://127.0.0.1:1/stub');
   const r = JSON.parse(fs.readFileSync(path.join(home, 'tmp', 'browser', 'result.json'), 'utf8'));
-  assert.deepEqual(r, { env: null, read: 'EPERM', write: 'EPERM', loopback: 200, net: 'EPERM' });
+  if (process.platform === 'darwin') {
+    assert.deepEqual(r, { env: null, read: 'EPERM', write: 'EPERM', loopback: 200, other: 200, net: 'EPERM' });
+    assert.equal(b.socket, null);
+  } else {
+    // Linux: a loopback of its own; only the proxy port is bridged out, and the endpoint is reached through b.socket
+    assert.deepEqual(r, { env: null, read: 'ENOENT', write: 'EROFS', loopback: 200, other: 'ECONNREFUSED', net: 'ENETUNREACH' });
+    const body = await new Promise((res, rej) => http.get({ socketPath: b.socket, path: '/' }, (x) => { let d = ''; x.on('data', (c) => { d += c; }); x.on('end', () => res(d)); }).on('error', rej));
+    assert.equal(body, 'endpoint');
+  }
   assert.equal(fs.existsSync(path.join(root, 'outside.txt')), false);
 });
 

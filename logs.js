@@ -15,10 +15,20 @@ function parseLines(text) {
   });
 }
 
-// From a running stream-json output, make one line each for the last `limit` Claude messages and tool calls
+// From a running stream-json output, make one line each for the last `limit` messages and tool calls (Claude's
+// or OpenCode's)
 function logLines(text, limit = 50) {
+  const events = parseLines(text);
+  // Not events: show the last lines as they are
+  if (events.length === 0) return text.split('\n').map((l) => l.trimEnd()).filter(Boolean).slice(-limit);
   const lines = [];
-  for (const ev of parseLines(text)) {
+  for (const ev of events) {
+    // OpenCode (--format json): whole parts, a message or a tool call each
+    if (ev.part && (ev.type === 'text' || ev.type === 'tool_use')) {
+      if (ev.type === 'text' && ev.part.text?.trim()) lines.push(`💬 ${ev.part.text.trim()}`);
+      if (ev.type === 'tool_use' && typeof ev.part.tool === 'string') lines.push(`🔧 ${ev.part.tool} ${JSON.stringify(ev.part.state?.input ?? {}).slice(0, 200)}`);
+      continue;
+    }
     if (ev.type === 'item.completed' || ev.type === 'item.started') {
       const item = ev.item || {};
       if (ev.type === 'item.completed' && item.type === 'agent_message' && item.text?.trim()) lines.push(`💬 ${item.text.trim()}`);

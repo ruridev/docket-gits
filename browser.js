@@ -6,10 +6,13 @@
 // Client and browser server must be the same Playwright version, and what the project has installed is only known
 // when it connects, so the gateway reads the version from the connection and starts a browser of that version.
 // The run drives that browser (it can open file:// URLs, and the Playwright server saves files and makes requests
-// for it), so the browser server runs in jail.js's sandbox like a run: it can't read credentials or docket data,
+// for it), so the browser server runs in jail.js's sandbox like a run: it can't read credentials or docket-gits' data,
 // writes only its temp folder, and reaches only loopback. Page traffic goes through a proxy here that only lets
-// through hosts resolving to loopback (the dev server the run started). Without that sandbox (not macOS) there is
-// no browser, and runs are told so.
+// through hosts resolving to loopback (the dev server the run started). On Linux the sandbox has a loopback of its
+// own and reaches only that proxy; its Playwright server is reached through a Unix socket. Without that sandbox
+// (macOS sandbox-exec, Linux bubblewrap) there is no browser, and runs are told so, unless the gateway is started
+// unfenced (fence: false, where there is no sandbox, runmode.js): then the browser server runs as the
+// user, still behind the proxy for page traffic.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -18,6 +21,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const jail = require('./jail');
+const { windowsEnv } = require('./workspace');
 
 // Older Playwright brings an older Chromium. ponytail: fixed floor, raise it as old versions age out
 const MIN = [1, 45];
@@ -103,14 +107,24 @@ async function playwrightOf(version, home) {
   return pkg;
 }
 
-// Starts browser-server.js in the sandbox and resolves with { wsEndpoint(), close() } once it is listening.
-// script: the server to start (tests pass a stand-in)
-function launchJailed({ pkg, proxyPort, home, denyRead, script = path.join(__dirname, 'browser-server.js'), timeoutMs = 120000 }) {
+// The Playwright server's port inside the Linux sandbox's own loopback (nothing else listens there)
+const JAILED_WS_PORT = 9323;
+
+// Starts browser-server.js in the sandbox and resolves with { wsEndpoint(), socket, close() } once it is listening.
+// socket: on Linux, the Unix socket that reaches the endpoint (null where the endpoint is on the host's loopback).
+// script: the server to start (tests pass a stand-in). fence: false starts it without the sandbox
+function launchJailed({ pkg, proxyPort, home, denyRead, script = path.join(__dirname, 'browser-server.js'), timeoutMs = 120000, fence = true }) {
   const tmp = path.join(home, 'tmp', 'browser');
   fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
-  const [cmd, args] = jail.wrap(process.execPath, [script, pkg, String(proxyPort)], { denyRead, allowWrite: [tmp], ports: '*' });
+  // macOS: any loopback port, as before (unchanged where it can't be checked here); the page reaches loopback through
+  // the proxy anyway. Linux: the proxy port only
+  const socket = fence && jail.ownLoopback ? path.join(tmp, 'ws.sock') : null;
+  const [cmd, args] = !fence ? [process.execPath, [script, pkg, String(proxyPort), '0']] : jail.wrap(process.execPath, [script, pkg, String(proxyPort), String(socket ? JAILED_WS_PORT : 0)],
+    { denyRead, allowWrite: [tmp], ...(socket ? { ports: [proxyPort], inward: [{ port: JAILED_WS_PORT, socket }] } : { ports: '*' }) });
   // Only what Chromium needs: none of the server's env (tokens) reaches it
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || 'en_US.UTF-8', TMPDIR: tmp };
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: process.env.LANG || 'en_US.UTF-8', TMPDIR: tmp,
+    // What programs on Windows can't start without
+    ...windowsEnv(), ...(process.platform === 'win32' && { TEMP: tmp, TMP: tmp }) };
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
@@ -130,7 +144,7 @@ function launchJailed({ pkg, proxyPort, home, denyRead, script = path.join(__dir
         child.kill('SIGKILL');
         return reject(new Error(`the browser did not start: ${line}`));
       }
-      resolve({ wsEndpoint: () => ws, close: () => child.kill(), child });
+      resolve({ wsEndpoint: () => ws, socket, close: () => child.kill(), child });
     });
     child.on('exit', (code) => {
       clearTimeout(timer);
@@ -139,19 +153,20 @@ function launchJailed({ pkg, proxyPort, home, denyRead, script = path.join(__dir
   });
 }
 
-// browserFor(version) -> ws endpoint of a browser server of that version (tests pass their own)
-// denyRead: what the browser can't read (the same paths a run can't)
-async function startGateway({ home, browserFor, denyRead = [] } = {}) {
+// browserFor(version) -> ws endpoint of a browser server of that version, or { url, socket } when it is reached
+// through a Unix socket (tests pass their own)
+// denyRead: what the browser can't read (the same paths a run can't). fence: false starts browsers without the sandbox
+async function startGateway({ home, browserFor, denyRead = [], fence = true } = {}) {
   const token = crypto.randomBytes(16).toString('hex');
   let proxy = null;
   const servers = new Map();
   browserFor = browserFor || ((version) => {
     if (!servers.has(version)) {
       const started = (async () => {
-        if (!jail.available()) throw new Error('the browser for AI runs needs the macOS sandbox (sandbox-exec)');
+        if (fence && !jail.available()) throw new Error('the browser for AI runs needs an OS sandbox (sandbox-exec on macOS, bubblewrap on Linux)');
         proxy = proxy || await startEgressProxy();
         const pkg = await playwrightOf(version, home);
-        const server = await launchJailed({ pkg, proxyPort: proxy.address().port, home, denyRead });
+        const server = await launchJailed({ pkg, proxyPort: proxy.address().port, home, denyRead, fence });
         // A browser that stopped is started again next time
         server.child.on('exit', () => servers.delete(version));
         return server;
@@ -160,7 +175,7 @@ async function startGateway({ home, browserFor, denyRead = [] } = {}) {
       started.catch(() => servers.delete(version));
       servers.set(version, started);
     }
-    return servers.get(version).then((s) => s.wsEndpoint());
+    return servers.get(version).then((s) => ({ url: s.wsEndpoint(), socket: s.socket }));
   });
   const gateway = http.createServer((req, res) => res.writeHead(404).end());
   gateway.on('upgrade', async (req, sock, head) => {
@@ -168,8 +183,11 @@ async function startGateway({ home, browserFor, denyRead = [] } = {}) {
     const version = versionOf(req.headers);
     if (req.url !== `/${token}` || !version) return sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
     let target;
+    let socket = null;
     try {
-      target = new URL(await browserFor(version));
+      const found = await browserFor(version);
+      target = new URL(typeof found === 'string' ? found : found.url);
+      socket = typeof found === 'string' ? null : found.socket;
     } catch (e) {
       console.error(`browser ${version}: ${e.message}`);
       return sock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
@@ -177,7 +195,7 @@ async function startGateway({ home, browserFor, denyRead = [] } = {}) {
     // Replay the upgrade request to the browser server with its path, then just pass bytes both ways
     const lines = [`GET ${target.pathname} HTTP/1.1`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${/^host$/i.test(req.rawHeaders[i]) ? target.host : req.rawHeaders[i + 1]}`);
-    const up = net.connect(Number(target.port), target.hostname, () => {
+    const up = net.connect(socket ? { path: socket } : { port: Number(target.port), host: target.hostname }, () => {
       up.write(`${lines.join('\r\n')}\r\n\r\n`);
       up.write(head);
       splice(sock, up);

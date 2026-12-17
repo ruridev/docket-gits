@@ -1,20 +1,26 @@
 'use strict';
 
-// Default settings (config.json holds only what the user changed on top of these) and the default shared prompts
+// Default settings (config.json holds only what the user changed on top of these). What runs are told by default
+// is in the plugin's skills (skills.js)
 
+const crypto = require('node:crypto');
 const { REGISTRIES } = require('./workspace');
+const { RISKY_PATHS } = require('./publish');
 
 const DEFAULT_CONFIG = {
   // Empty = runs fail until set. Home and / are refused (agents must not roam the whole disk)
   workdir: '',
   // Fix runs may edit <working directory>/.claude/skills without asking (off: those edits are denied)
   skillEdits: false,
-  // What AI runs may reach besides GitHub (read-only, through the server): localhost ports, for databases tests use,
+  // What AI runs may reach besides the Git hosting (through docket-act, see act.js): localhost ports, for databases tests use,
   // and these hosts, for installing dependencies. Everything else is blocked by the sandbox
   runLocalhost: false,
   runDomains: REGISTRIES,
   // Env vars for AI runs, KEY=VALUE per line (a local test database's password, ...). The run's commands can read them
   runEnv: '',
+  // Folders runs, setup commands and the browser can't read, on top of the usual places of credentials
+  // (absolute or under ~, one per line; see denyPath in workspace.js)
+  runDenyRead: [],
   // A Chromium for the runs' Playwright tests, started outside the sandbox (browser.js). Off: browser tests can't run
   runBrowser: false,
   // Reviews and self-reviews run the tests themselves (off: they only read the code; the author ran them)
@@ -34,17 +40,34 @@ const DEFAULT_CONFIG = {
   reviewLimit: 100,
   mineLimit: 100,
   maxConcurrent: 10,
+  // PC-wide: the free memory in GB the PC must have before any other run starts (0: no check). See localgate.js
+  minFreeGB: 2,
+  // PC-wide too: how many runs on a local model (OpenCode) run at once across all workspaces, and the
+  // free memory in GB the PC must have before one starts (0: no check). See localgate.js
+  localMax: 1,
+  localMinFreeGB: 2,
   // Empty = everyone. If set, only PRs by these authors are shown (e.g. ["alice", "dependabot[bot]"])
   authors: [],
-  // { "owner/name": { skill: "be-review", args: "{pr-number}", cwd: "", selfSkill: "", selfArgs: "", fixSkill: "", fixArgs: "", setup: "" } }
+  // { "owner/name": { cwd: "", setup: "", test: "", steps: { review: "my-review" }, stepsLegacy: [] } }
   // setup: shell command the server runs in the worktree before each run, outside the sandbox (see runSetup in workspace.js)
-  // selfSkill: self-review of my PRs, fixSkill: handle review comments on my PRs (empty uses the shared prompts)
+  // steps: the repository's own step skills, before the workspace's (see steps); stepsLegacy: those carried over
   repos: {},
-  // Review and self-review instructions for repos that use the "configured prompt" (PROMPT_SKILL) instead of a skill, or have no skill set. Empty = default for the UI language (DEFAULT_PROMPTS)
-  reviewPrompt: '',
-  // Instructions for handling review comments in repos that use the "configured prompt" or have no fix skill. Empty = default for the UI language
-  fixPrompt: '',
-  // UI language (ja / ko / en). Sent when the page opens; picks the default shared prompts
+  // The step skill of each step an AI runs, where a repository picks none (layers.js SLOTS: review, selfReview, fixPlan,
+  // fixApply, selfFix, check, plan, code, loop, show, report): "docket-gits:<name>" for one of the plugin's, else a
+  // skill of the user's own that declares the step's input and output. Missing: the plugin's (show: off)
+  steps: {},
+  // Steps whose skill came over from the settings of before the layers (roles) and declares nothing: it still runs
+  stepsLegacy: [],
+  // What moved onto the steps from the settings of before (per-repository skills, the user's own prompts; layers.js
+  // migrateSettings), shown in the settings until the user has seen it
+  stepsNotice: [],
+  // Step skills moved from the settings of before (layers.js migrateSettings), kept here rather than in a skills
+  // folder, picked as kept:<name>: { [name]: { slot, description, body } }
+  keptSkills: {},
+  // Outer limits of every AI run (module and step skills loop inside it): its turns and minutes. 0: no limit
+  runMaxTurns: 200,
+  runMaxMinutes: 120,
+  // UI language (ja / ko / en). Sent when the page opens
   uiLang: '',
   // URL of the GitHub Project shown on the roadmap screen (e.g. https://github.com/orgs/acme/projects/1)
   projects: [],
@@ -67,70 +90,105 @@ const DEFAULT_CONFIG = {
   agreeIcon: '🙆💭',
   // Icon placed before the reviewer's own note at the top of the overall review comment
   noteIcon: '💬',
-  // Days to keep logs (.log) of finished runs. Older ones are deleted daily
-  logKeepDays: 30,
+  // Logs (.log) of finished runs are the record of what each run did: kept until the user deletes them (0).
+  // A number of days the user sets has older ones deleted daily
+  logKeepDays: 0,
   // Days to keep Done cards whose request was removed. Counted from the day posted or skipped
   doneKeepDays: 7,
   // Accepted version of the "before you use" notice. Below CONSENT_VERSION, claude is not started
   consentVersion: 0,
+  // The GitHub login of this workspace: the name of an environment variable holding a token, else a gh account
+  // (empty: gh's active one). The token itself is never saved
+  ghTokenEnv: '',
+  ghUser: '',
+  // The package registries setup commands sign in to, and where each token is read from (registries.js): the server
+  // adds the header in the setup proxy, so no token enters the sandbox. [{ url, env | file, scheme, id }]
+  registryAuth: [],
+  // What moved into registryAuth from the npmrc of earlier settings, shown in the settings until the user has seen it
+  registryNotice: [],
+  // Who AI runs commit as in this workspace (empty: the user's git config), and lines added to the end of each commit message
+  commitName: '',
+  commitEmail: '',
+  commitTrailers: '',
+  // Show review requests only from the repositories above (my own pull requests always are). On in new workspaces
+  reviewReposOnly: false,
+  // docket-act writes to the workspace's own pull requests (act.js): sent right away (on) or after the user approves
+  // each in the pending list (off), and at most this many a run sent right away. Others' always wait
+  actMineAuto: false,
+  actMineMax: 10,
+  // Changes to these paths need an extra confirmation before publishing, and auto mode doesn't publish them
+  // (glob from the repository root). Executable files always do
+  riskyPaths: RISKY_PATHS,
+  // Auto mode: how many self-review rounds before it leaves the card to the user, and whether risky changes wait
+  selfReviewMax: 5,
+  autoHoldRisky: true,
+  // The GitHub name of a branch a fix run splits off: {pr}, {head} (the pull request's branch), {name} (the run's
+  // short name). Empty: the run names it
+  splitBranch: '',
+  // The AI of this workspace's runs: claude (Claude Code) or opencode (OpenCode; opencode.js), the way to a local model.
+  agent: 'claude',
+  // OpenCode (agent: opencode; opencode.js): the user's own, run with their own config (opencode-user.js). Its command
+  // (a name on PATH or a path), and where the record of each run (its --format json events, one jsonl file per run) is
+  // kept, never deleted by docket-gits. Empty: runs/docket-gits in OpenCode's data folder (~/.local/share/opencode).
+  // opencodeBaseUrl and opencodeModel: a model server on this PC and its model, only as the override kept from older
+  // settings (no field sets them; the settings can remove them)
+  opencodeBin: 'opencode',
+  opencodeBaseUrl: '',
+  opencodeModel: '',
+  opencodeRuns: '',
+  // Hosts OpenCode runs may reach besides those docket-gits can tell from the user's config (host or host:port, 443 by
+  // default): for a provider whose hosts it can't tell, which in the sandbox is refused without them
+  opencodeHosts: [],
+  // The requirements flow (flow.js). flowGate: the gate for risky changes (CI settings, dependencies, migrations,
+  // sign-in and permission files, and riskyPaths) stops a merge until the user approves it. On by default; off lets
+  // whoever can edit a requirement change those files and have them merged once the checks pass.
+  // A repository's machine check is its test command, repos[repo].test, run in the sandbox with no network.
+  // flowMcp: where requirements can be read from: one MCP server ({ name, server: its config as Claude Code's
+  // --mcp-config takes it, with ${VAR} for secrets kept in the environment, tools: the read tools it may use })
+  flowGate: true,
+  flowMcp: { name: '', server: null, tools: [] },
+  // The checks a requirement goes through before the start gate, the waits for the user after steps, the round
+  // limits, which AI runs each step per repository, and the presets of rules: see flowsettings.js. flowViews null:
+  // the samples, in the language of the screen, until the user edits the list
+  flowViews: null,
+  flowHuman: {},
+  // The requirements flow's steps, in order (flowsteps.js): null is docket-gits' own list
+  flowSteps: null,
+  flowWarnRounds: 5,
+  flowStopRounds: 15,
+  flowLoopRounds: 3,
+  flowMethods: [],
+  flowStepMethods: { default: {}, repos: {} },
+  flowPresets: [],
+  // The workspace's Git hosting (hosting.js): 'github', or 'git' (git only: no pull requests, comments or issues; the
+  // requirements flow pushes its branch and merges by moving the base branch to the checked head). A repository's
+  // remote is repos[repo].remote when set (any git address; required where the repository isn't on GitHub)
+  hosting: 'github',
+  // The requirements flow's tickets as issues of the repository, the report commented on them and the issues closed
+  // (off: they stay on the card). Only where the hosting has issues (not git only)
+  flowIssues: false,
+  // The flow merges its pull requests (off: they stay drafts for a person to review and merge; flow.js merge step)
+  flowMerge: false,
+  // The review steps' findings posted on the flow's pull request, and replies when they are fixed (server.js postFindings)
+  flowPostReviews: false,
+  // A requirement over several repositories: 'together' merges none until every one passed its checks and gate, then
+  // all in order; 'each' merges each as soon as it passed (flow.js runRequirement). Pinned when the requirement starts
+  flowMergeMode: 'together',
+  // Check steps of this workspace (checks.js): [{ id, name, at: 'review' | 'fix', skill, args, prompt, repos, on }]
+  checks: [],
+  // Board lanes: { review: [{ id, name, states }], receive: [...] } (see lanes.js). Missing: the default lanes
+  lanes: {},
 };
 
-// Default shared prompts. If the setting is empty, the one for the UI language is used
-const DEFAULT_PROMPTS = {
-  ja: {
-    reviewPrompt: `PR {pr-url} をレビューしてください。
-
-- \`gh pr view {pr-url}\` で概要を、\`gh pr diff {pr-url}\` で差分を確認する。必要なら周辺のコードも読む。
-- 正しさ (バグ・境界値・エラー処理)・セキュリティ・性能・可読性の観点で、修正すべき点を挙げる。好みの問題は避ける。
-- 重要度は must (直さないと壊れる) / want (直した方がよい) / imo (意見) / nit (些細) のいずれかにする。
-- 各指摘は該当するファイルと diff 上の行番号を添え、なぜ問題か・どう直すかを具体的に書く。`,
-    fixPrompt: `PR {pr-url} に付いたレビュー指摘に対応してください。
-
-- カレントディレクトリが対象リポジトリの clone でなければ、何もせず理由を返す。
-- 未コミットの変更があれば、何もせず理由を返す (ユーザーの作業を消さないため)。
-- \`gh pr checkout {pr-url}\` で PR ブランチをチェックアウトする。
-- 未解決のレビュースレッドとPR コメントを \`gh api\` で取得し、指摘ごとに修正・返信のどちらで対応するかを決める。
-- 修正は 1 指摘 1 コミットにし、既存のコミットメッセージの書き方に合わせる。push は force しない。
-- 返信には対応したコミット SHA を含める。スレッドへは \`gh api repos/{full-repo-name}/pulls/{pr-number}/comments/<comment_id>/replies\`、PR コメントへは元のコメントを引用して \`gh pr comment {pr-url}\` で返信する。`,
-  },
-  ko: {
-    reviewPrompt: `PR {pr-url} 를 리뷰해 주세요.
-
-- \`gh pr view {pr-url}\` 로 개요를, \`gh pr diff {pr-url}\` 로 변경 내용을 확인한다. 필요하면 주변 코드도 읽는다.
-- 정확성 (버그·경계값·오류 처리)·보안·성능·가독성 관점에서 고쳐야 할 점을 든다. 취향 문제는 피한다.
-- 중요도는 must (고치지 않으면 깨짐) / want (고치는 편이 좋음) / imo (의견) / nit (사소함) 중 하나로 한다.
-- 각 지적에는 해당 파일과 diff 상의 줄 번호를 붙이고, 왜 문제인지·어떻게 고칠지를 구체적으로 쓴다.`,
-    fixPrompt: `PR {pr-url} 에 달린 리뷰 지적에 대응해 주세요.
-
-- 현재 디렉터리가 대상 저장소의 clone 이 아니면, 아무것도 하지 말고 이유를 돌려준다.
-- 커밋하지 않은 변경이 있으면, 아무것도 하지 말고 이유를 돌려준다 (사용자의 작업을 지우지 않기 위해).
-- \`gh pr checkout {pr-url}\` 로 PR 브랜치를 체크아웃한다.
-- 해결되지 않은 리뷰 스레드와 PR 코멘트를 \`gh api\` 로 가져와, 지적마다 수정·답글 중 어느 쪽으로 대응할지 정한다.
-- 수정은 지적 하나에 커밋 하나로 하고, 기존 커밋 메시지 작성 방식에 맞춘다. push 는 force 하지 않는다.
-- 답글에는 대응한 커밋 SHA 를 넣는다. 스레드에는 \`gh api repos/{full-repo-name}/pulls/{pr-number}/comments/<comment_id>/replies\`, PR 코멘트에는 원래 코멘트를 인용해 \`gh pr comment {pr-url}\` 로 답한다.`,
-  },
-  en: {
-    reviewPrompt: `Please review PR {pr-url}.
-
-- Check the overview with \`gh pr view {pr-url}\` and the changes with \`gh pr diff {pr-url}\`. Read the surrounding code if needed.
-- List what should be fixed in terms of correctness (bugs, edge cases, error handling), security, performance and readability. Avoid matters of taste.
-- Give each one a severity of must (breaks if not fixed) / want (better fixed) / imo (opinion) / nit (minor).
-- Attach the file and the line number in the diff to each finding, and write concretely why it is a problem and how to fix it.`,
-    fixPrompt: `Please address the review comments on PR {pr-url}.
-
-- If the current directory is not a clone of the target repository, do nothing and return the reason.
-- If there are uncommitted changes, do nothing and return the reason (so the user's work is not lost).
-- Check out the PR branch with \`gh pr checkout {pr-url}\`.
-- Fetch the unresolved review threads and PR comments with \`gh api\`, and decide for each one whether to fix it or reply.
-- Make one commit per comment, following the style of the existing commit messages. Do not force push.
-- Include the SHA of the fixing commit in each reply. Reply to threads with \`gh api repos/{full-repo-name}/pulls/{pr-number}/comments/<comment_id>/replies\`, and to PR comments by quoting the original with \`gh pr comment {pr-url}\`.`,
-  },
-};
-// Defaults used to be saved verbatim in config.json, so treat a value equal to any language's default as empty
+// The default prompts of earlier versions (sha256 of the text, first 16 hex): before the plugin's skills took their
+// place, a default was saved verbatim in config.json, so such a value is no instruction of the user's
+const EARLIER_DEFAULTS = new Set(['2b26042e399d8ae6', '97b7a1aacfaa5dc4', 'bf47ed1908cd2307', '63b49761b3452865', '1945959e0e32f622', 'eb1d1c9af4d1956c',
+  'de6d813cda0ee3d7', '3e5cbb7d7ef01c63', '867dc63746a5b6ea', '992a0ee690e601a1', 'f12d3f825f7c31df', 'e4271b6d1739fb86']);
+const hashOf = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+// The user's own prompt for key (reviewPrompt / fixPrompt, settings of before the layers), or '': none of theirs
 function sharedPrompt(cfg, key) {
   const value = (cfg[key] || '').trim();
-  const isDefault = !value || Object.values(DEFAULT_PROMPTS).some((p) => p[key] === value);
-  return isDefault ? (DEFAULT_PROMPTS[cfg.uiLang] || DEFAULT_PROMPTS.en)[key] : value;
+  return !value || EARLIER_DEFAULTS.has(hashOf(value)) ? '' : value;
 }
 
-module.exports = { DEFAULT_CONFIG, DEFAULT_PROMPTS, sharedPrompt };
+module.exports = { DEFAULT_CONFIG, sharedPrompt };

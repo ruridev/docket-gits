@@ -15,16 +15,20 @@ async function runMine(key, mode, decisions) {
   load();
 }
 
-// Refetch only while open. Auto-follow the end only when already viewing the end
-async function openLog(key) {
+// A card's run log
+const openLog = (key) => openLogAt(`/api/log?key=${encodeURIComponent(key)}`);
+
+// A log ({ running, lines } at url), read again every few seconds while the run goes on and the dialog is open.
+// Auto-follow the end only when already viewing the end
+async function openLogAt(url) {
   const dlg = $('#log-dlg');
   const pre = dlg.querySelector('pre');
   pre.textContent = tr('loading');
   dlg.showModal();
-  const token = (openLog.token = {});
-  while (dlg.open && openLog.token === token) {
+  const token = (openLogAt.token = {});
+  while (dlg.open && openLogAt.token === token) {
     try {
-      const { running, lines } = await api(`/api/log?key=${encodeURIComponent(key)}`);
+      const { running, lines } = await api(url);
       const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
       pre.textContent = lines.length ? lines.join('\n') : running ? tr('noOutputYet') : tr('runEnded');
       if (atBottom) pre.scrollTop = pre.scrollHeight;
@@ -47,20 +51,6 @@ async function review(key) {
 }
 
 $('#banner').addEventListener('click', (ev) => { if (ev.target.matches('[data-settings-pane]')) nextSettingsPane = ev.target.dataset.settingsPane; });
-// Inside the docket portal, ask the portal to open docket-viewer links. A tab opened by this iframe
-// can't be found again once the portal page reloads (the iframe is recreated), so the next click would
-// open a new tab. The portal's own window survives a reload, so tabs it opens stay reusable.
-let portalOpens = false;
-window.addEventListener('message', (ev) => {
-  if (ev.source === window.parent && ev.source !== window && ev.data?.type === 'docket:portal') portalOpens = true;
-});
-document.addEventListener('click', (ev) => {
-  const a = ev.target.closest?.('a[target="docket-viewer"]');
-  if (!portalOpens || !a || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
-  ev.preventDefault();
-  // '*' is fine: the link is already on screen, and frame-ancestors limits which pages can frame us
-  window.parent.postMessage({ type: 'docket:open', url: a.href }, '*');
-});
 
 $('#board').addEventListener('click', async (ev) => {
   const t = ev.target;
@@ -70,7 +60,7 @@ $('#board').addEventListener('click', async (ev) => {
   if (arch) {
     // Each press toggles archive in ⇄ out
     const list = archivedOf(view());
-    try { localStorage.setItem(`docket-archived:${view()}`, JSON.stringify(list.includes(arch) ? list.filter((x) => x !== arch) : [...list, arch])); } catch {}
+    try { wsStore.setItem(`docket-archived:${view()}`, JSON.stringify(list.includes(arch) ? list.filter((x) => x !== arch) : [...list, arch])); } catch {}
     return render();
   }
   const jump = t.closest('[data-jump]');
@@ -216,7 +206,7 @@ $('#repo-filter').onclick = $('#repo-filter').onchange = (ev) => {
   if (del) {
     boardFx[view()].delete(del);
     // Merged falls back to exclude when nothing is saved, so save "All" when clearing
-    try { del === 'merged' ? localStorage.setItem('docket-merged:review', '') : localStorage.removeItem(['approved', 'draft'].includes(del) ? `docket-${del}:${view()}` : hiddenKey(del, view())); } catch {}
+    try { del === 'merged' ? wsStore.setItem('docket-merged:review', '') : wsStore.removeItem(['approved', 'draft'].includes(del) ? `docket-${del}:${view()}` : hiddenKey(del, view())); } catch {}
     return render();
   }
   const seg = ev.type === 'click' && ev.target.closest('[data-approved], [data-merged], [data-draft]');
@@ -224,7 +214,7 @@ $('#repo-filter').onclick = $('#repo-filter').onchange = (ev) => {
     const kind = ['merged', 'draft'].find((k) => k in seg.dataset) || 'approved';
     if (kind === 'merged') boardFx.review.add('merged'); // This row is shown from the start, so treat it as added so it does not vanish when set to "All"
     const next = { '': 'only', only: 'exclude', exclude: '' }[seg.dataset[kind]];
-    try { localStorage.setItem(kind === 'merged' ? 'docket-merged:review' : `docket-${kind}:${view()}`, next); } catch {}
+    try { wsStore.setItem(kind === 'merged' ? 'docket-merged:review' : `docket-${kind}:${view()}`, next); } catch {}
     return render();
   }
   const r = ev.type === 'change' && ev.target.dataset.msValue;
@@ -234,7 +224,7 @@ $('#repo-filter').onclick = $('#repo-filter').onchange = (ev) => {
   const hidden = hiddenOf(kind, view());
   const next = bulk === 'all' ? [] : bulk === 'none' ? [...new Set((view() === 'receive' ? board.mine : board.prs).flatMap((p) => filterValues(kind, p.pr)))]
     : ev.target.checked ? hidden.filter((x) => x !== r) : [...hidden, r];
-  try { localStorage.setItem(hiddenKey(kind, view()), JSON.stringify(next)); } catch {}
+  try { wsStore.setItem(hiddenKey(kind, view()), JSON.stringify(next)); } catch {}
   render();
 };
 window.addEventListener('hashchange', () => {
@@ -251,20 +241,57 @@ function enterView() {
   if (view() === 'settings') openSettings().catch((e) => toast(e.message));
   if (view() === 'tips') renderTipShots();
 }
+// Each workspace is its own page: switching reloads it with the other workspace's board and settings
+function switchWorkspace(id) {
+  try { localStorage.setItem(WS_KEY, id); } catch {}
+  location.reload();
+}
+$('#ws-menu nav').onclick = (ev) => {
+  const a = ev.target.closest('a');
+  if (!a) return;
+  if (a.dataset.wsCreate !== undefined) {
+    $('#ws-name').value = '';
+    $('#ws-copy').innerHTML = `<option value="">${tr('ws.copyNone')}</option>${(board.workspaces || []).map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('')}`;
+    $('#ws-dlg').showModal();
+    return $('#ws-name').focus();
+  }
+  if (a.dataset.ws && a.dataset.ws !== board.workspace?.id) switchWorkspace(a.dataset.ws);
+};
+$('#ws-dlg').onclick = (ev) => {
+  if (ev.target.matches('[data-close]')) $('#ws-dlg').close();
+};
+const createWorkspace = async () => {
+  try {
+    const { workspace } = await api('/api/workspaces', { method: 'POST', body: { name: $('#ws-name').value, copyFrom: $('#ws-copy').value } });
+    switchWorkspace(workspace.id);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+$('#ws-create').onclick = createWorkspace;
+$('#ws-name').onkeydown = (ev) => {
+  if (ev.key === 'Enter' && !ev.isComposing) createWorkspace();
+};
 $('#edit-lanes').onclick = () => {
   laneEdit = lanesFor(view()).map((l) => l.id);
-  laneNameEdit = laneNames();
+  laneNameEdit = {};
   render();
 };
 $('#board').addEventListener('input', (ev) => {
   const id = ev.target.dataset.laneName;
-  if (id) laneNameEdit[`${view()}:${id}`] = ev.target.value;
+  if (id) laneNameEdit[id] = ev.target.value;
 });
-$('#lane-save').onclick = () => {
-  try { localStorage.setItem(laneOrderKey(view()), JSON.stringify(laneEdit)); } catch {}
-  saveLaneNames(laneNameEdit);
+// Order and names are the workspace's lane settings, saved on the server
+$('#lane-save').onclick = async () => {
+  const v = view();
+  const lanes = lanesFor(v).map(({ id, name, states }) => ({ id, name: (laneNameEdit[id] ?? name).trim(), states }));
+  try {
+    await api('/api/config', { method: 'PUT', body: { lanes: { ...board.config.lanes, [v]: lanes } } });
+  } catch (e) {
+    return toast(e.message);
+  }
   laneEdit = null;
-  render();
+  await load();
 };
 $('#lane-cancel').onclick = () => {
   laneEdit = null;
@@ -378,10 +405,10 @@ const TIP_SHOTS = {
   },
 };
 // Redraw on every open (to reflect language, settings and lane name changes).
-// Cards show buttons based on repo-to-skill mapping, so temporarily assign skills to the fake repos too
+// Cards name the repository's review step skill, so temporarily give the fake repository one too
 function withTipRepo(fn) {
   const repos = board.config.repos;
-  board.config.repos = { ...repos, [TIP_REPO]: { skill: 'review', selfSkill: 'self-review', fixSkill: 'review-fix' } };
+  board.config.repos = { ...repos, [TIP_REPO]: { steps: { review: 'my-review' } } };
   try { return fn(); } finally { board.config.repos = repos; }
 }
 function tipShotEl(name) {
@@ -426,8 +453,8 @@ const PLAN_PARTS = ['assignees', 'number', 'prs', 'status', 'sprint'];
 const PLAN_HIDDEN_DEFAULT = ['status', 'sprint'];
 const partsOf = (v) => (v === 'plan' ? PLAN_PARTS : CARD_PARTS);
 const cardHiddenKey = (v) => `docket-card-hidden:${v}`;
-const cardHiddenOf = (v) => { try { return JSON.parse(localStorage.getItem(cardHiddenKey(v))) || (v === 'plan' ? PLAN_HIDDEN_DEFAULT : []); } catch { return v === 'plan' ? PLAN_HIDDEN_DEFAULT : []; } };
-const saveCardHidden = (v, list) => { try { localStorage.setItem(cardHiddenKey(v), JSON.stringify(list)); } catch {} };
+const cardHiddenOf = (v) => { try { return JSON.parse(wsStore.getItem(cardHiddenKey(v))) || (v === 'plan' ? PLAN_HIDDEN_DEFAULT : []); } catch { return v === 'plan' ? PLAN_HIDDEN_DEFAULT : []; } };
+const saveCardHidden = (v, list) => { try { wsStore.setItem(cardHiddenKey(v), JSON.stringify(list)); } catch {} };
 const applyCardHidden = () => { const h = cardHiddenOf(view()); CARD_PARTS.forEach((p) => document.body.classList.toggle(`hide-${p}`, h.includes(p))); };
 applyCardHidden();
 const otherBoard = () => (view() === 'review' ? 'receive' : 'review');

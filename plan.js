@@ -6,8 +6,8 @@ const PL_DEPTH = 6; // up to the md heading depth
 const PL_FIELDS = ['labels', 'milestone', 'sprint']; // fields that can be added with "+" in details
 const PL_FILTERS = ['repo', 'as', 'st', 'state', ...PL_FIELDS]; // fields that can be added with "+" in filters
 const pl = { fieldSetup: false, list: null, dir: '', doc: null, opts: null, titles: {}, ranges: null, live: null, f: { repo: '', as: '', st: '', state: '' }, fx: new Set(), filterMenu: false, addMenu: null, sel: new Set(), anchor: null, collapsed: new Set(), extra: {}, fieldMenu: false, bulk: null, range: null, drag: null, error: null, saveTimer: null, saving: Promise.resolve(), seq: 0 };
-const plGet = (k) => { try { return localStorage.getItem(`docket-plan:${k}`); } catch { return null; } };
-const plSet = (k, v) => { try { localStorage.setItem(`docket-plan:${k}`, v); } catch {} };
+const plGet = (k) => { try { return wsStore.getItem(`docket-plan:${k}`); } catch { return null; } };
+const plSet = (k, v) => { try { wsStore.setItem(`docket-plan:${k}`, v); } catch {} };
 const plProject = () => {
   const list = board.config.projects || [];
   return list.includes(plGet('project')) ? plGet('project') : list[0];

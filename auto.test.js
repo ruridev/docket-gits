@@ -75,6 +75,15 @@ test('autoStep: a Self-review comment starts the loop; it goes on until no findi
 test('autoStep: publishes a fix result unless it touches CI / repository settings', () => {
   assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: [] }, pr: pr() }, SINCE), { do: 'publish' });
   assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: ['.github/workflows/ci.yml'] }, pr: pr() }, SINCE), { hold: 'risky' });
+  // The workspace may let auto mode publish those too; the round limit is its setting
+  const planned = (round, findings) => ({ auto: true, mode: 'self', status: 'planned', findings, selfLoop: { round, trigger: 't1' }, pr: pr() });
+  assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: ['.github/workflows/ci.yml'] }, pr: pr() }, SINCE, { holdRisky: false }), { do: 'publish' });
+  assert.deepEqual(autoStep('mine', { auto: true, status: 'ready', result: { risky: ['bin/run (executable)'] }, pr: pr() }, SINCE, { holdRisky: false }), { hold: 'risky' });
+  assert.deepEqual(autoStep('mine', planned(2, [{ no: 1 }]), SINCE, { maxRounds: 2 }), { hold: 'limit' });
+  assert.notDeepEqual(autoStep('mine', planned(2, [{ no: 1 }]), SINCE, { maxRounds: 3 }), { hold: 'limit' });
+  // Nonsense limits fall back to the default, and never go above 20
+  assert.deepEqual(autoStep('mine', planned(SELF_REVIEW_MAX, [{ no: 1 }]), SINCE, { maxRounds: 0 }), { hold: 'limit' });
+  assert.deepEqual(autoStep('mine', planned(20, [{ no: 1 }]), SINCE, { maxRounds: 999 }), { hold: 'limit' });
   assert.equal(autoStep('mine', { status: 'ready', result: { risky: [] }, pr: pr() }, SINCE), null, 'a result the user is checking');
   assert.deepEqual(autoStep('mine', { auto: true, mode: 'fix', status: 'planned', findings: [], pr: pr() }, SINCE), { do: 'idle' });
 });
@@ -115,7 +124,7 @@ test('mergeBoard: a new or repeated request records when it came', () => {
 });
 
 test('buildFixPlanPrompt: comments no human judged are decided by the plan run, without a rebuttal', () => {
-  const text = buildFixPlanPrompt({ url: 'https://github.com/acme/api/pull/1', repo: 'acme/api', number: 1, author: { login: 'me' } }, { fixSkill: '(prompt)' }, autoTriage([{ no: 1, url: 'u', author: 'bob', comment: 'fix this', kind: undefined }]));
+  const text = buildFixPlanPrompt({ url: 'https://github.com/acme/api/pull/1', repo: 'acme/api', number: 1, author: { login: 'me' } }, autoTriage([{ no: 1, url: 'u', author: 'bob', comment: 'fix this', kind: undefined }]));
   assert.match(text, /undecided \(auto mode\)/);
   assert.match(text, /Decide yourself whether each comment is valid/);
   assert.doesNotMatch(text, /disagree \/ no reason/);
@@ -150,8 +159,8 @@ test('POST /api/auto: turns a known repository on and off, and every one off; re
   const on = await post({ repo: 'acme/api', on: true });
   assert.equal(on.status, 200);
   assert.ok((await on.json()).auto['acme/api'].since > 0);
-  assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8')).auto['acme/api']);
-  assert.ok(!('auto' in JSON.parse(fs.readFileSync(path.join(data, 'config.json'), 'utf8')).repos['acme/api']), 'kept out of the settings');
+  assert.ok(JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'state.json'), 'utf8')).auto['acme/api']);
+  assert.ok(!('auto' in JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8')).repos['acme/api']), 'kept out of the settings');
   assert.equal((await post({ repo: 'other/repo', on: true })).status, 400);
   assert.equal((await post({ repo: '../x', on: true })).status, 400);
   assert.deepEqual((await (await post({ repo: 'acme/api', on: false })).json()).auto, {});

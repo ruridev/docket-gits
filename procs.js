@@ -4,6 +4,7 @@
 
 const { execFile, execFileSync } = require('node:child_process');
 const { readTail } = require('./logs');
+const { killTree } = require('./liveruns');
 
 function isAlive(pid) {
   try {
@@ -68,7 +69,7 @@ function reapLeftovers(pid, outFile, seen, afterMs = 60 * 1000, taskMs = 30 * 60
 // Processes whose working directory is in a run's worktree once the run has ended: servers it started that left
 // claude's process tree (a run can't stop them itself: kill and pkill are refused or blind in the sandbox)
 // lsof scans every process and can take seconds on a busy machine, so it runs async: a sync call stops the server
-// answering, and the portal shows it as stopped
+// answering, and it looks stopped
 async function reapWorktree(dir) {
   if (!dir) return;
   // lsof exits 1 when it can't read some processes; what it printed is still good
@@ -83,14 +84,9 @@ async function reapWorktree(dir) {
   }
 }
 
+// The run and what it started (its process group; on Windows, its process tree)
 function killRun(pid) {
-  try {
-    process.kill(-pid, 'SIGTERM');
-  } catch {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {}
-  }
+  killTree(pid);
 }
 
 function waitForExit(pid) {

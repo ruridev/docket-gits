@@ -255,7 +255,8 @@ function mineKey(pr) {
 // Merge my open PRs with local state. Closed PRs are kept only while running
 function mergeMine(mine, fetched, login) {
   const next = {};
-  for (const node of fetched) {
+  // The search finds a pull request merged or closed a moment ago for a while longer; its own state is current
+  for (const node of fetched.filter((n) => !n.state || n.state === 'OPEN')) {
     const key = mineKey(node);
     // The lane's "has comments" uses threads only (PR-level comments stay until replied to, and periodic bot comments would stick)
     const all = [...pendingThreads(node, login, mine[key]?.appliedAt), ...pendingComments(node, login)];
