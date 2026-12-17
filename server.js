@@ -34,10 +34,8 @@ const { actNote, buildReviewPrompt, normalizeUnverified, buildSetupPrompt, posta
 const { doneKeepMs, SEARCH_PAGE, searchLimit, LIST_QUERY, PAGE_QUERY, DETAIL_FIELDS, DETAIL_CHUNK, detailQuery, staleIds, withDetails, searchQueries, authorKey, filterByAuthors, mergeBoard, skipKey, mergeMine, selfReviewDone } = require('./board');
 const { autoStep, selfReviewMax } = require('./auto');
 const { cleanChecks, checksFor, buildCheckPrompt, checkResult, checksFailed } = require('./checks');
-const hermes = require('./hermes');
 const opencode = require('./opencode');
 const opencodeUser = require('./opencode-user');
-const hermesUser = require('./hermes-user');
 const localgate = require('./localgate');
 const { createRunMemory } = require('./runmemory');
 const { lanesOf, cleanLanes } = require('./lanes');
@@ -266,7 +264,7 @@ async function setupProxyOf(repo) {
   return { port: proxy.port, lease: () => proxy.lease(hosts), certFile: proxy.certFile, userconfig, denyRead: deniedPaths(DATA_DIR), hide: registries.envNamesOf(cfg.registryAuth) };
 }
 
-// The copies of docket-gits' skills in the user's own OpenCode and Hermes (skills.js installSkills). The record of what
+// The copies of docket-gits' skills in the user's own OpenCode (skills.js installSkills). The record of what
 // each install wrote, by folder, is the PC's: one file in docket-gits' data
 const installRecordsFile = () => path.join(DATA_DIR, 'skill-installs.json');
 function installRecords() {
@@ -277,7 +275,7 @@ function installRecords() {
     return {};
   }
 }
-const installDest = (agent) => skills.installDir(agent, { hermesHome: hermes.hermesHome(config.hermesHome) });
+const installDest = (agent) => skills.installDir(agent);
 // Where they are (~ for the home folder) and how they stand: how many are missing, current, older (a new version is
 // there), and the names of those the user edited
 function installInfo(agent) {
@@ -1558,6 +1556,22 @@ const fromPage = (body) => {
 };
 const moveOlder = (saved) => layers.migrateSettings(saved, { promptOf: sharedPrompt });
 
+// Settings saved while Hermes Agent was an AI choice: its settings (hermes*) are dropped, a workspace set to it goes back
+// to the default AI, and a flow method that used it uses Claude Code with that workspace's model and effort. They go
+// from the file the next time the settings are saved
+function removedAgentSettings(saved) {
+  const { agent, flowMethods, ...rest } = Object.fromEntries(Object.entries(saved).filter(([k]) => !k.startsWith('hermes')));
+  return {
+    ...rest,
+    ...(agent !== undefined && agent !== 'hermes' && { agent }),
+    ...(Array.isArray(flowMethods) && { flowMethods: flowMethods.map((m) => (m?.agent === 'hermes' ? { ...m, agent: 'claude', model: '', effort: '' } : m)) }),
+  };
+}
+
+// A run record of a local-model run (startLocal marks it with its AI; one saved by an earlier version may carry the
+// mark of an AI that is no longer offered): such a run is not taken up again after a restart
+const localRun = (run) => Boolean(run?.opencode || run?.hermes);
+
 function sanitizeConfig(body) {
   const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
   // Consent is recorded only via /api/consent
@@ -1658,27 +1672,17 @@ function sanitizeConfig(body) {
   // The kept step skills: the page sends back what it was given (or an exported file's); only well-formed ones stay
   if ('keptSkills' in out) out.keptSkills = Object.fromEntries(Object.entries(out.keptSkills).filter(([name, k]) => layers.keptSkill({ keptSkills: { [name]: k } }, `${layers.KEPT}${name}`) && typeof k.description === 'string').map(([name, k]) => [name, { slot: k.slot, description: k.description.slice(0, 1000), body: k.body }]));
   for (const k of ['runMaxTurns', 'runMaxMinutes']) if (k in out) out[k] = Math.max(0, Math.min(k === 'runMaxTurns' ? 10000 : 24 * 60, Math.floor(out[k])));
-  if ('agent' in out && !['claude', 'hermes', 'opencode'].includes(out.agent)) delete out.agent;
+  if ('agent' in out && !['claude', 'opencode'].includes(out.agent)) delete out.agent;
   // Runs are fenced where there is a sandbox and not where there is none (runmode.js): a run mode saved by an earlier
   // version means nothing now
   delete out.runMode;
-  if ('hermesBaseUrl' in out && out.hermesBaseUrl.trim() && !hermes.localBase(out.hermesBaseUrl)) delete out.hermesBaseUrl;
-  if ('hermesEffort' in out && !hermes.EFFORTS.includes(out.hermesEffort)) delete out.hermesEffort;
-  if ('hermesBin' in out && (/[\r\n]/.test(out.hermesBin) || out.hermesBin.length > 300)) delete out.hermesBin;
-  if ('hermesModel' in out && (/[\r\n]/.test(out.hermesModel) || out.hermesModel.length > 200)) delete out.hermesModel;
-  if ('hermesHome' in out && out.hermesHome.trim() && !denyPath(out.hermesHome)) delete out.hermesHome;
-  else if ('hermesHome' in out) out.hermesHome = denyPath(out.hermesHome) || '';
-  if ('hermesRuns' in out && out.hermesRuns.trim() && !denyPath(out.hermesRuns)) delete out.hermesRuns;
-  else if ('hermesRuns' in out) out.hermesRuns = denyPath(out.hermesRuns) || '';
-  // What happened to Hermes' older model server and model settings (hermes-user.js migrateOld): written by the server
-  delete out.hermesMoved;
-  if ('opencodeBaseUrl' in out && out.opencodeBaseUrl.trim() && !hermes.localBase(out.opencodeBaseUrl)) delete out.opencodeBaseUrl;
+  if ('opencodeBaseUrl' in out && out.opencodeBaseUrl.trim() && !opencode.localBase(out.opencodeBaseUrl)) delete out.opencodeBaseUrl;
   if ('opencodeBin' in out && (/[\r\n]/.test(out.opencodeBin) || out.opencodeBin.length > 300)) delete out.opencodeBin;
   if ('opencodeModel' in out && (/[\r\n]/.test(out.opencodeModel) || out.opencodeModel.length > 200)) delete out.opencodeModel;
   // What happened to the older model server and model settings (opencode-user.js migrateOld): written by the server
   delete out.opencodeMoved;
-  // Hosts the user lets OpenCode and Hermes runs reach (opencode-user.js, hermes-user.js plan): host or host:port, nothing else
-  for (const k of ['opencodeHosts', 'hermesHosts']) if (k in out) out[k] = [...new Set(out[k].filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i.test(h.trim())).map((h) => h.trim().toLowerCase()))].slice(0, 50);
+  // Hosts the user lets OpenCode runs reach (opencode-user.js plan): host or host:port, nothing else
+  for (const k of ['opencodeHosts']) if (k in out) out[k] = [...new Set(out[k].filter((h) => typeof h === 'string' && /^[a-z0-9.-]{1,253}(:\d{1,5})?$/i.test(h.trim())).map((h) => h.trim().toLowerCase()))].slice(0, 50);
   if ('opencodeRuns' in out && out.opencodeRuns.trim() && !denyPath(out.opencodeRuns)) delete out.opencodeRuns;
   else if ('opencodeRuns' in out) out.opencodeRuns = denyPath(out.opencodeRuns) || '';
   if ('lanes' in out) {
@@ -1733,15 +1737,12 @@ let running = 0;
 // its local steps wait inside the run instead
 const enqueue = (job) => queue.push({ local: false, ...job, ws: W() });
 const localJob = (agent = config.agent) => usesLocalModel(agent);
-// Whether runs of agent use a model on this PC: for OpenCode and Hermes when every endpoint of the model the user's
-// OpenCode or Hermes uses is on this PC (a cloud provider's runs don't take a place of the PC's local-model limit)
+// Whether runs of agent use a model on this PC: for OpenCode when every endpoint of the model the user's OpenCode
+// uses is on this PC (a cloud provider's runs don't take a place of the PC's local-model limit)
 function usesLocalModel(agent, stepModel = '') {
   if (!localgate.usesLocalModel(agent)) return false;
-  let p;
-  if (agent === 'opencode') {
-    const u = opencodeUser.read({ opencodeBin: config.opencodeBin });
-    p = opencodeUser.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings: config, stepModel });
-  } else p = hermesUser.planOf(hermesUser.read(config), { settings: config, stepModel });
+  const u = opencodeUser.read({ opencodeBin: config.opencodeBin });
+  const p = opencodeUser.plan({ config: u.config, auth: u.auth, wellknown: u.wellknown, settings: config, stepModel });
   return !p.problem && p.remote.length === 0 && p.local.length > 0;
 }
 // The PC-wide limit of local-model runs and the free memory one needs (workspaces.APP_KEYS)
@@ -1849,7 +1850,7 @@ function runAgent(prompt, opts) {
 async function startAgent(prompt, opts) {
   const agent = opts.ai?.agent || config.agent;
   const toolless = ['compose', 'ask'].includes(opts.mode);
-  const step = runmode.stepOf(config, { agent: ['hermes', 'opencode'].includes(agent) ? agent : 'claude' });
+  const step = runmode.stepOf(config, { agent: agent === 'opencode' ? agent : 'claude' });
   // A local-model run first waits for its place on this PC and for enough free memory, any other for enough free
   // memory (localgate.js); its card says why meanwhile (runWaits). One cancelled while it waits never starts. The gate
   // looks again from any workspace's request or run, so whether this one is still wanted is asked in its own workspace
@@ -1876,7 +1877,7 @@ async function startAgentNow(prompt, opts, agent, toolless, step) {
   const run = { ...opts, act: channel, fence: step.fence };
   let res;
   try {
-    res = await (['hermes', 'opencode'].includes(agent) ? startLocal(agent, prompt, run) : startClaude(prompt, { ...run, plugin: opts.mode === 'compose' ? null : await skills.runPlugin() }));
+    res = await (agent === 'opencode' ? startLocal(agent, prompt, run) : startClaude(prompt, { ...run, plugin: opts.mode === 'compose' ? null : await skills.runPlugin() }));
   } finally {
     await channel?.close();
   }
@@ -1895,7 +1896,7 @@ function postedByRun(wrote) {
   return { status: 'commented', commentedAt: Date.now(), postedBy: 'run', postedUrl: sent?.url || null, runPosts: wrote.map((w) => ({ action: w.action, status: w.status })), skipped: false };
 }
 
-// The same run with the workspace's local-model AI: Hermes Agent (hermes.js) or OpenCode (opencode.js). Its output goes
+// The same run with the workspace's OpenCode (opencode.js). Its output goes
 // to the same log files. A flow step's run (take) is taken up after a restart (attachRun); a card's goes back like an
 // interrupted run (startWorkspace)
 function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang, readOnly = false, pr, mode: forced, browser = null, checks = true, act: channel = null, fence = true, ai = null, take = null, actRead = false }) {
@@ -1921,14 +1922,11 @@ function startLocal(agent, prompt, { key, ws, logName, lang = config.outputLang,
   };
   let spawned = 0;
   let measured = 0;
-  // Hermes takes a skill the run calls from the user's Hermes skills folder; OpenCode from the user's OpenCode skill
-  // folders and Claude Code's. Both run the user's own setup (opencode-user.js, hermes-user.js): the override of older
-  // settings, if kept, and a step's own model are all docket-gits gives them of the model
-  const started = agent === 'opencode'
-    ? opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns, hosts: config.opencodeHosts }, stepModel: ai?.model || '',
-      skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] })
-    : hermes.runHermes({ ...common, hermes: { bin: config.hermesBin, baseUrl: config.hermesBaseUrl, model: config.hermesModel, effort: ai?.effort || config.hermesEffort, home: config.hermesHome, runs: config.hermesRuns, hosts: config.hermesHosts }, stepModel: ai?.model || '',
-      skillsDir: path.join(hermes.hermesHome(config.hermesHome), 'skills') });
+  // OpenCode takes a skill the run calls from the user's OpenCode skill folders and Claude Code's. It runs the user's
+  // own setup (opencode-user.js): the override of older settings, if kept, and a step's own model are all docket-gits
+  // gives it of the model
+  const started = opencode.runOpenCode({ ...common, opencode: { bin: config.opencodeBin, baseUrl: config.opencodeBaseUrl, model: config.opencodeModel, runs: config.opencodeRuns, hosts: config.opencodeHosts }, stepModel: ai?.model || '',
+    skillsDirs: [skills.claudeSkillsDir(), ...[config.workdir, ...Object.values(config.repos).map((m) => m.cwd)].filter(Boolean).map((d) => path.join(d, '.claude', 'skills'))] });
   return started.then(async (res) => {
     if (spawned) liveRuns.remove(spawned);
     if (measured) runMemory.done(measured);
@@ -1965,8 +1963,8 @@ const survivorKey = (wsId, flowId, part) => `${wsId}:${flowId}:${part}`;
 // Takes up s, a run an earlier server started for a flow step: its place on this PC (it runs already), its docket-act
 // socket opened again where the run reaches it, then its answer once it ends, as startAgentNow gives one
 async function attachRun(s, opts) {
-  const local = ['hermes', 'opencode'].includes(s.agent) && usesLocalModel(s.agent);
-  const release = (['hermes', 'opencode'].includes(s.agent) ? localGate : runGate).take();
+  const local = s.agent === 'opencode' && usesLocalModel(s.agent);
+  const release = (s.agent === 'opencode' ? localGate : runGate).take();
   if (!local) runMemory.watch(s.pid);
   let channel = null;
   try {
@@ -1974,8 +1972,8 @@ async function attachRun(s, opts) {
     const run = { pid: s.pid, logBase: s.logBase, record: s.record || null, runDir: s.runDir || null, deadline: s.deadline || 0 };
     const schema = s.mode === 'compose' ? POST_SCHEMA : s.mode === 'apply' ? APPLY_SCHEMA : null;
     let res;
-    if (s.agent === 'opencode' || s.agent === 'hermes') {
-      const answer = await (s.agent === 'opencode' ? opencode.attachOpenCode : hermes.attachHermes)(run, { schema, kill: killTree });
+    if (s.agent === 'opencode') {
+      const answer = await opencode.attachOpenCode(run, { schema, kill: killTree });
       await reapWorktree(s.ws?.gitDir && s.ws.cwd);
       res = localAnswer(s.logBase, answer);
     } else {
@@ -2065,7 +2063,7 @@ function startClaude(prompt, { key, ws, resume, logName, lang = config.outputLan
 
 // A run whose answer has no readable <tag> block, or one of the wrong shape (problem(answer) says so), is asked once
 // more instead of its work being lost. claude -p's result is only the last message, so a block written earlier can
-// be lost: the same session is resumed and outputs it again. A Hermes or OpenCode run leaves no session to resume:
+// be lost: the same session is resumed and outputs it again. An OpenCode run leaves no session to resume:
 // when its answer tried a block, a short run with no tools and no files writes the block again from that answer.
 // opts.cancelled: not asked again if cancelled during the first run. opts.askWs: the folder of that short run (an empty one)
 const RETAG_TAIL = 20000;
@@ -3165,7 +3163,7 @@ function readByMcp(id) {
   const req = requirementOf(id);
   const mcp = mcpOf(config);
   if (!req || req.pinned) return;
-  if (!mcp || ['hermes', 'opencode'].includes(config.agent)) {
+  if (!mcp || config.agent === 'opencode') {
     putRequirement({ ...req, reading: { status: 'failed', error: mcp ? 'the MCP step runs with Claude Code only' : 'no requirement-source MCP is set in the settings' } });
     return;
   }
@@ -3570,13 +3568,6 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, { running, lines: logLines(text) });
   }
   if (req.method === 'GET' && url.pathname === '/api/logs') return send(res, 200, logStats(logDir()));
-  // The user's own Hermes as a run would use it (hermes-user.js describe): its config, model and where runs would
-  // connect. Read only; never a key. bin, home and hosts: the values being edited (unsaved) in the settings
-  if (req.method === 'GET' && url.pathname === '/api/hermes') {
-    const q = (k, v) => (url.searchParams.has(k) ? url.searchParams.get(k) : v);
-    const hosts = url.searchParams.has('hosts') ? url.searchParams.get('hosts').split('\n').map((h) => h.trim()).filter(Boolean) : config.hermesHosts;
-    return send(res, 200, hermesUser.describe({ ...config, hermesBin: q('bin', config.hermesBin), hermesHome: q('home', config.hermesHome), hermesHosts: hosts }));
-  }
   // The user's own OpenCode as a run would use it (opencode-user.js describe): where it is, its version, its model and
   // where runs would connect. Read only; never a key. bin: the path being edited (unsaved) in the settings
   if (req.method === 'GET' && url.pathname === '/api/opencode') {
@@ -3586,12 +3577,6 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, await opencodeUser.describe({ ...config, opencodeBin: bin, opencodeHosts: hosts }));
   }
   if (req.method === 'GET' && url.pathname === '/api/skills') {
-    // Hermes runs take their skills from the user's Hermes skills folder, Claude runs from Claude's. agent and
-    // hermesHome: the values being edited (unsaved) in settings
-    if ((url.searchParams.get('agent') || config.agent) === 'hermes') {
-      const home = url.searchParams.has('hermesHome') ? url.searchParams.get('hermesHome') : config.hermesHome;
-      return send(res, 200, { skills: hermes.listSkills(path.join(hermes.hermesHome(home), 'skills')) });
-    }
     const roots = [config.workdir, ...Object.values(config.repos).map((m) => m.cwd), ...url.searchParams.getAll('dir')];
     // OpenCode runs see the user's OpenCode skill folders too
     const extra = (url.searchParams.get('agent') || config.agent) === 'opencode' ? opencodeUser.skillDirs(opencodeUser.userConfig().config) : [];
@@ -3600,7 +3585,7 @@ async function handleWorkspace(req, res, url) {
   // docket-gits' own skills (the plugin) with their layers, the steps (slots) with their input, output and default
   // skill, the user's own step skills (declared, for the workspace's AI; agent: the value being edited), and whether
   // Claude Code has the plugin (fresh: ask Claude Code again, after the user installed it)
-  // installs: the copies of the skills in the user's own OpenCode and Hermes (installInfo)
+  // installs: the copies of the skills in the user's own OpenCode (installInfo)
   if (req.method === 'GET' && url.pathname === '/api/skills/app') {
     if (url.searchParams.get('fresh') === '1') skills.forgetPlugin();
     const p = await skills.claudePlugin().catch(() => null);
@@ -3608,9 +3593,9 @@ async function handleWorkspace(req, res, url) {
     return send(res, 200, {
       skills: skills.appSkills().map(({ name, layer, input, output, uses, description }) => ({ name, layer, input, output, uses, description, fixed: skills.isFixed({ layer, input }) })),
       slots: Object.entries(layers.SLOTS).map(([id, s]) => ({ id, flow: s.flow, input: s.input, output: s.output, skill: skills.pluginRef(s.skill), off: s.off === true })),
-      user: [...layers.userSteps({ ...config, ...(['claude', 'hermes', 'opencode'].includes(agent) && { agent }) }), ...layers.keptSteps(config)],
+      user: [...layers.userSteps({ ...config, ...(['claude', 'opencode'].includes(agent) && { agent }) }), ...layers.keptSteps(config)],
       plugin: !p ? 'none' : !p.enabled ? 'off' : p.same ? 'on' : 'old',
-      installs: Object.fromEntries(['opencode', 'hermes'].map((a) => [a, installInfo(a)])),
+      installs: Object.fromEntries(['opencode'].map((a) => [a, installInfo(a)])),
     });
   }
 
@@ -3627,9 +3612,9 @@ async function handleWorkspace(req, res, url) {
 
   const body = await readBody(req);
   // Copy to customise: one of the plugin's skills (any layer but docket-act's actions), under a new name, into the skills folder of the
-  // workspace's AI (Claude Code's, or the Hermes home's). Only on the user's request; nothing there is written over
+  // workspace's AI (Claude Code's). Only on the user's request; nothing there is written over
   if (req.method === 'POST' && url.pathname === '/api/skills/copy') {
-    const dest = config.agent === 'hermes' ? path.join(hermes.hermesHome(config.hermesHome), 'skills') : skills.claudeSkillsDir();
+    const dest = skills.claudeSkillsDir();
     try {
       skills.copyToCustomise(String(body.name || ''), String(body.as || ''), dest);
       return send(res, 200, { name: String(body.as), dir: dest });
@@ -3638,11 +3623,11 @@ async function handleWorkspace(req, res, url) {
       return send(res, e.code ? 400 : 500, { error: E(`skillCopy.${e.code || 'failed'}`) });
     }
   }
-  // Install in OpenCode / Install in Hermes: copies of docket-gits' skills in the user's own agent (skills.js
+  // Install in OpenCode: copies of docket-gits' skills in the user's own OpenCode (skills.js
   // installSkills), only on the user's request. A copy the user edited is written over only with replaceEdited
   if (req.method === 'POST' && url.pathname === '/api/skills/install') {
     const agent = String(body.agent || '');
-    if (!['opencode', 'hermes'].includes(agent)) return send(res, 400, { error: E('skillInstall.failed') });
+    if (agent !== 'opencode') return send(res, 400, { error: E('skillInstall.failed') });
     const dest = installDest(agent);
     try {
       const all = installRecords();
@@ -3658,7 +3643,7 @@ async function handleWorkspace(req, res, url) {
   // Copy to my skills: a kept step skill (moved from older settings) into the skills folder of the workspace's AI, as
   // a step skill of the user's own. Only on the user's request; nothing there is written over, and picks don't change
   if (req.method === 'POST' && url.pathname === '/api/skills/kept/copy') {
-    const dest = layers.ownSkillsDir(config);
+    const dest = layers.ownSkillsDir();
     try {
       const name = layers.copyKept(config, String(body.ref || ''), dest);
       return send(res, 200, { name, dir: dest });
@@ -3900,7 +3885,9 @@ function openWorkspace({ id, name }) {
   const fresh = !fs.existsSync(path.join(dir, 'config.json'));
   // claudeArgs / readOnlyTools were settings before skills listed their own tools: drop them
   // provider / codex* were settings while Codex was supported: drop them too
-  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, runMode: _runMode, ...read } = readJson(path.join(dir, 'config.json'), {});
+  const { claudeArgs: _args, readOnlyTools: _tools, provider: _provider, codexModel: _codexModel, codexEffort: _codexEffort, codexArgs: _codexArgs, runMode: _runMode, ...older } = readJson(path.join(dir, 'config.json'), {});
+  // The same for the AI the settings can no longer name (removedAgentSettings)
+  const read = removedAgentSettings(older);
   // Settings of before the layers move onto the steps (roles, per-repository skills, the user's own prompts, setup
   // commands), once: what moved is saved right away, and a text that could not move stays in the file (layers.js
   // migrateSettings, migrateSetup)
@@ -3915,15 +3902,6 @@ function openWorkspace({ id, name }) {
   if (moved.changed) {
     writeJson(path.join(dir, 'config.json'), saved);
     if (moved.failed.length) console.error(`settings: could not move ${moved.failed.join(', ')} onto the steps; kept as they were`);
-  }
-  // The model server and model Hermes had in older settings: dropped when they are what the user's own Hermes uses
-  // already, else kept as an override (hermes-user.js migrateOld). Once, saved right away; the settings say which
-  if (saved.hermesMoved === undefined && (saved.hermesBaseUrl || saved.hermesModel)) {
-    const m = hermesUser.migrateOld(saved, hermesUser.read(saved));
-    Object.assign(saved, m.saved);
-    if (!m.saved.hermesBaseUrl) for (const k of ['hermesBaseUrl', 'hermesModel']) delete saved[k];
-    writeJson(path.join(dir, 'config.json'), saved);
-    console.log(`settings: Hermes' earlier model server and model were ${m.moved === 'kept' ? 'kept as an override' : 'dropped: your Hermes uses them already'}`);
   }
   // The model server and model OpenCode had in older settings: dropped when they are what the user's own OpenCode
   // uses already, else kept as an override (opencode-user.js migrateOld). Once, saved right away; the settings say which
@@ -3971,7 +3949,7 @@ function startWorkspace() {
   const requeue = [];
   for (const [key, e] of Object.entries(state.prs)) {
     // A check step was running: its result can't be told from the review's, so the review runs again
-    if (e.status === 'reviewing' && (e.checking || e.run?.hermes || e.run?.opencode)) {
+    if (e.status === 'reviewing' && (e.checking || localRun(e.run))) {
       state.prs[key] = { ...e, status: 'requested', run: null, checking: null, error: E('restartInterrupted') };
       continue;
     }
@@ -3985,7 +3963,7 @@ function startWorkspace() {
     if (e.status === 'posting') state.prs[key] = { ...e, status: 'reviewed', error: E('restartPostInterrupted') };
   }
   for (const [key, e] of Object.entries(state.mine)) {
-    if ((e.status === 'applying' || e.status === 'running') && (e.checking || e.run?.hermes || e.run?.opencode)) {
+    if ((e.status === 'applying' || e.status === 'running') && (e.checking || localRun(e.run))) {
       if (e.status === 'running') {
         state.mine[key] = { ...e, status: 'idle', run: null, error: E('restartInterrupted') };
         continue;
@@ -4055,7 +4033,7 @@ function main() {
   fs.chmodSync(DATA_DIR, 0o700);
   // Before any run starts: the runs an earlier server left would go on beside the ones started again here. A flow
   // step's run that can be taken up is kept (attachRun); the rest are stopped
-  const { kept, stopped } = liveRuns.reap((r) => r.resumable === true && Boolean(r.take?.flow && r.logBase));
+  const { kept, stopped } = liveRuns.reap((r) => r.resumable === true && ['claude', 'opencode'].includes(r.agent) && Boolean(r.take?.flow && r.logBase));
   if (stopped.length) console.log(`docket-gits: stopped ${stopped.length} run(s) an earlier server left running`);
   for (const r of kept) survivors.set(survivorKey(r.take.ws, r.take.flow, r.take.part), r);
   const migrated = workspaces.migrate(DATA_DIR);
@@ -4082,4 +4060,4 @@ if (require.main === module && process.argv.includes('--reset-password')) {
   console.log(auth.reset() ? 'Removed the account. Open docket-gits and create it again with setup code ' + auth.setupCode() + '.' : 'There is no account.');
 } else if (require.main === module) main();
 
-module.exports = { addDrafts, issuesAround, appliedOf, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };
+module.exports = { removedAgentSettings, addDrafts, issuesAround, appliedOf, openFixFor, actSettingsOf, postedByRun, liveOf, setupSandbox, postReview, repoOptions, fieldMutation, claudeArgs, cwdError, validRepo, CONSENT_VERSION, withPlanLock, listSkills, logKeepMs, periodAt, periodWindows, pickIterations, parseProjectUrl, detectFields, clearSynced, readRun, searchLimits, isTruncated, usageOf, addUsage, modelOptions, permissionArgs, setupSuggestionOf, runForTag, normalizeNos, boardEntry, manualLane, laneSnapshot, canDecideAll, sanitizeConfig, pollIntervalMs, concurrencyLimit, inPollHours };

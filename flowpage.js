@@ -515,7 +515,7 @@ document.addEventListener('click', async (ev) => {
 const FLOW_AI_STEPS = ['check', 'plan', 'code', 'loop', 'verify', 'show', 'report'];
 const FLOW_ASK_STEPS = ['check', 'report'];
 const FLOW_HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
-const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };
+const FLOW_EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], opencode: [''] };
 const flowViewsOf = (cfg) => (Array.isArray(cfg.flowViews) ? cfg.flowViews : board.flow?.samples || []);
 
 // ---- The flow's steps (flowsteps.js): AI steps can be added, removed and moved; the server's steps stay as they are ----
@@ -637,7 +637,7 @@ const FlowSettings = {
       <td class="lane-btns"><button data-fv-move="-1" data-fv-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${esc(tr('lanes.moveUp'))}">↑</button><button data-fv-move="1" data-fv-i="${i}" ${i === views.length - 1 ? 'disabled' : ''} aria-label="${esc(tr('lanes.moveDown'))}">↓</button><button data-fv-del data-fv-i="${i}">${tr('lanes.remove')}</button></td></tr>`).join('');
     const methodRows = methods.map((m, i) => `<tr>
       <td><input data-fm="name" data-fm-i="${i}" maxlength="80" value="${esc(m.name)}" aria-label="${esc(tr('rf.s.methodName'))}"></td>
-      <td><select data-fm="agent" data-fm-i="${i}" aria-label="AI">${['claude', 'hermes', 'opencode'].map((a) => opt(a, tr(`rf.agent.${a}`), m.agent)).join('')}</select></td>
+      <td><select data-fm="agent" data-fm-i="${i}" aria-label="AI">${['claude', 'opencode'].map((a) => opt(a, tr(`rf.agent.${a}`), m.agent)).join('')}</select></td>
       <td><input data-fm="model" data-fm-i="${i}" maxlength="200" value="${esc(m.model || '')}" placeholder="${esc(tr('rf.s.wsDefault'))}" aria-label="model"></td>
       <td>${FLOW_EFFORTS[m.agent].length > 1 ? `<select data-fm="effort" data-fm-i="${i}" aria-label="effort">${FLOW_EFFORTS[m.agent].map((e) => opt(e, e || tr('rf.s.wsDefault'), m.effort || '')).join('')}</select>` : '<span class="muted">—</span>'}</td>
       <td><button data-fm-del data-fm-i="${i}">${tr('lanes.remove')}</button></td></tr>`).join('');

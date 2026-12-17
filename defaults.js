@@ -42,7 +42,7 @@ const DEFAULT_CONFIG = {
   maxConcurrent: 10,
   // PC-wide: the free memory in GB the PC must have before any other run starts (0: no check). See localgate.js
   minFreeGB: 2,
-  // PC-wide too: how many runs on a local model (Hermes Agent, OpenCode) run at once across all workspaces, and the
+  // PC-wide too: how many runs on a local model (OpenCode) run at once across all workspaces, and the
   // free memory in GB the PC must have before one starts (0: no check). See localgate.js
   localMax: 1,
   localMinFreeGB: 2,
@@ -125,26 +125,8 @@ const DEFAULT_CONFIG = {
   // The GitHub name of a branch a fix run splits off: {pr}, {head} (the pull request's branch), {name} (the run's
   // short name). Empty: the run names it
   splitBranch: '',
-  // The AI of this workspace's runs: claude (Claude Code), hermes (Hermes Agent; hermes.js) or opencode (OpenCode;
-  // opencode.js), the last two being the ways to a local model.
-  // Hermes: the user's own, run with their own config.yaml and provider keys (hermes-user.js). Its command and
-  // --reasoning (empty: the user's config's). hermesBaseUrl and hermesModel: a model server on this PC and its model,
-  // only as the override kept from older settings (no field sets them; the settings can remove them)
+  // The AI of this workspace's runs: claude (Claude Code) or opencode (OpenCode; opencode.js), the way to a local model.
   agent: 'claude',
-  hermesBin: 'hermes',
-  hermesBaseUrl: '',
-  hermesModel: '',
-  hermesEffort: '',
-  // The user's own Hermes home, whose config, credentials and plugins Hermes runs use and whose skills folder they take
-  // their skills from (read only). Empty: where Hermes itself looks: HERMES_HOME, else %LOCALAPPDATA%\hermes on
-  // Windows, ~/.hermes elsewhere (hermesHome in hermes-user.js)
-  hermesHome: '',
-  // Where the record of each Hermes run (its stream-json events, one jsonl file per run) is kept, never deleted by
-  // docket-gits. Empty: runs/docket-gits in the Hermes home above
-  hermesRuns: '',
-  // Hosts Hermes runs may reach besides those docket-gits can tell from the user's config (host or host:port, 443 by
-  // default): for a provider whose hosts it can't tell, which in the sandbox is refused without them
-  hermesHosts: [],
   // OpenCode (agent: opencode; opencode.js): the user's own, run with their own config (opencode-user.js). Its command
   // (a name on PATH or a path), and where the record of each run (its --format json events, one jsonl file per run) is
   // kept, never deleted by docket-gits. Empty: runs/docket-gits in OpenCode's data folder (~/.local/share/opencode).

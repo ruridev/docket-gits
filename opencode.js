@@ -1,6 +1,6 @@
 'use strict';
 
-// OpenCode: with Hermes (hermes.js), the other agent a workspace can run its AI work with. It is the user's own
+// OpenCode: the agent a workspace can run its AI work with besides Claude Code. It is the user's own
 // OpenCode, run as they set it up (opencode-user.js): their global config, providers, model and credentials, whatever
 // the provider (a model server on this PC, OpenRouter, Anthropic, ...). docket-gits gives it the skills and the work
 // folder only. A pull request is text and code someone else wrote, so every run is fenced as a whole with jail.js;
@@ -39,9 +39,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const jail = require('./jail');
-const { copyForHermes, parseFrontMatter, declared } = require('./skills');
+const { copyForOpenCode, parseFrontMatter, declared } = require('./skills');
 const { deniedPaths, denyPath, commitWrites, commitDenies, agentEnv, windowsEnv } = require('./workspace');
-const { KINDS: TURNS, localBase, portOf, jsonIn, openRecord, skillOf } = require('./hermes');
 const user = require('./opencode-user');
 const { startHostProxy } = require('./hostproxy');
 const { follow, takeUp, readText } = require('./runfollow');
@@ -53,15 +52,105 @@ const { killTree } = require('./liveruns');
 // network but the providers' hosts anyway. --auto: OpenCode would otherwise stop at a question nobody answers
 const NO_WEB = { webfetch: 'deny', websearch: 'deny', question: 'deny' };
 const KINDS = {
-  compose: { turns: TURNS.compose.turns, permission: { '*': 'deny' } },
-  read: { turns: TURNS.read.turns, permission: { '*': 'allow', edit: 'deny', ...NO_WEB }, auto: true },
-  apply: { turns: TURNS.apply.turns, permission: { '*': 'allow', ...NO_WEB }, auto: true },
+  compose: { turns: 4, permission: { '*': 'deny' } },
+  read: { turns: 40, permission: { '*': 'allow', edit: 'deny', ...NO_WEB }, auto: true },
+  apply: { turns: 60, permission: { '*': 'allow', ...NO_WEB }, auto: true },
 };
 // The repository's own OpenCode setup, hidden from runs
 const PROJECT_FILES = ['.opencode', 'opencode.json', 'opencode.jsonc'];
 // A request longer than this goes in a file: one argument can't be longer than 128 KB on Linux
 const ARG_MAX = 64 * 1024;
 const expandHome = (p, home = os.homedir()) => (p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+// The model server's base address without a trailing /v1, or null when it is not on this PC
+function localBase(url) {
+  let u;
+  try { u = new URL(String(url || '').trim()); } catch { return null; }
+  if (!['http:', 'https:'].includes(u.protocol) || !LOOPBACK.has(u.hostname) || u.username || u.password || u.search || u.hash) return null;
+  return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')}`;
+}
+const portOf = (base) => { const u = new URL(base); return Number(u.port) || (u.protocol === 'https:' ? 443 : 80); };
+
+// The JSON objects in a text, outermost only, in order (matching braces outside strings)
+function objectsIn(t) {
+  const out = [];
+  for (let i = t.indexOf('{'); i >= 0; i = t.indexOf('{', i + 1)) {
+    let depth = 0;
+    let inString = false;
+    for (let j = i; j < t.length; j++) {
+      const c = t[j];
+      if (inString) {
+        if (c === '\\') j++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        try {
+          const v = JSON.parse(t.slice(i, j + 1));
+          if (v && typeof v === 'object' && !Array.isArray(v)) { out.push(v); i = j; }
+        } catch { /* not JSON: try the next brace */ }
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// The answer's JSON object: the whole text, or the last object in it that has one of keys (else the last one)
+function jsonIn(text, keys = []) {
+  const t = String(text || '');
+  try {
+    const v = JSON.parse(t.trim());
+    if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  } catch { /* look inside */ }
+  const all = objectsIn(t);
+  const fits = keys.length ? all.filter((o) => keys.some((k) => k in o)) : all;
+  return fits.at(-1) || all.at(-1) || null;
+}
+
+// Skills sit in folders by category (skills/<category>/<name>/SKILL.md) or directly (skills/<name>/SKILL.md).
+// Folders starting with . (.archive, .hub, ...) and a skill's own support folders hold no skills.
+// Links are not followed. Calls fn(name, dir) for each skill until it returns true
+const SUPPORT = new Set(['references', 'templates', 'assets', 'scripts']);
+function eachSkill(dir, fn, depth = 4) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.') || SUPPORT.has(e.name)) continue;
+    const sub = path.join(dir, e.name);
+    if (fs.existsSync(path.join(sub, 'SKILL.md'))) {
+      if (fn(e.name, sub)) return true;
+    } else if (depth > 1 && eachSkill(sub, fn, depth - 1)) return true;
+  }
+  return false;
+}
+
+// The skill a prompt starts with (/name ...), found in the skills folder skillsDir, or null
+function skillOf(prompt, skillsDir) {
+  const name = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
+  if (!name || !skillsDir) return null;
+  let found = null;
+  eachSkill(skillsDir, (n, dir) => n === name && (found = { name, dir }));
+  return found;
+}
+
+// Opens a new record of a run (a jsonl file in dir) and writes its first line, what was run, in the shape every docket
+// app writes, so a reader needs to know no app: { type: 'docket-run', v: 1, app, agent, skills, model, prompt (as
+// sent), startedAt, meta (this app's own: kind, repository, pull request, log) }. The rest are the agent's events as
+// they come. Returns { file, write(chunk), close() }
+function openRecord(dir, { agent = 'opencode', skills = [], model = '', prompt = '', meta = {} } = {}, now = new Date()) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `${now.toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}.jsonl`);
+  const fd = fs.openSync(file, 'a', 0o600);
+  const head = { type: 'docket-run', v: 1, app: 'docket-gits', agent, skills, model, prompt, startedAt: now.toISOString(), meta };
+  fs.writeSync(fd, `${JSON.stringify(head)}\n`);
+  return { file, write: (chunk) => fs.writeSync(fd, chunk), close: () => fs.closeSync(fd) };
+}
 
 // Where OpenCode keeps its data (sessions, auth.json): XDG_DATA_HOME/opencode, else ~/.local/share/opencode, on every OS
 const { dataDir } = user;
@@ -300,7 +389,7 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   const dirs = { home, data: path.join(home, '.local', 'share'), cache: path.join(home, '.cache'), state: path.join(home, '.local', 'state'), tmp: path.join(run, 'tmp'), work: path.join(run, 'work'), skills: path.join(run, 'skills') };
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
   // docket-gits' own skills, read-only for the run, beside the user's OpenCode and Claude Code skill folders
-  const own = copyForHermes(dirs.skills);
+  const own = copyForOpenCode(dirs.skills);
   const userDirs = [...user.skillDirs(u.config, userEnv, userHome), ...skillsDirs];
   const called = /^\/([\w.:-]+)/.exec(String(prompt))?.[1];
   const skill = own.includes(called) ? { name: called } : userSkill(prompt, userDirs);
@@ -447,4 +536,4 @@ function runOpenCode({ opencode = {}, stepModel = '', kind = 'read', prompt, ws,
   }
 }
 
-module.exports = { KINDS, dataDir, recordsDir, hiddenUserOpenCode, deniedForRun, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };
+module.exports = { KINDS, localBase, portOf, jsonIn, skillOf, openRecord, dataDir, recordsDir, hiddenUserOpenCode, deniedForRun, runArgs, skillText, repoConfig, eventsResult, runConfig, runOpenCode, attachOpenCode, outcome, finished };

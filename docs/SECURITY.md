@@ -27,7 +27,7 @@ Where there is no such sandbox (Windows, or Linux where `bubblewrap` can't start
 | Writes to others' pull requests | Comments, replies and pushes wait in **Approvals** and go out exactly as stored once you approve them. Others' pull requests are never merged. |
 | Writes to your own pull requests | Wait in **Approvals** by default. **Checks before publishing** can let them go out at once, up to a limit per run. |
 | Claude runs | Claude Code's sandbox: no credentials, no docket-gits data, and no internet but what you allow. They write only their worktree and the package cache. |
-| OpenCode and Hermes runs | docket-gits' sandbox, with the same limits, except that they read your OpenCode or Hermes credentials and reach your model provider's hosts. |
+| OpenCode runs | docket-gits' sandbox, with the same limits, except that they read your OpenCode credentials and reach your model provider's hosts. |
 | The pull request's own agent setup | Not loaded: its `.claude/`, OpenCode config, hooks, skills and plugins can't widen the sandbox. |
 | Comments | Read only by runs that publish nothing. A fix run gets only the plan you approved. |
 | Setup command | Its own sandbox. It can only read from package registries, through a proxy that adds your registry tokens itself. |
@@ -44,7 +44,7 @@ Where there is no such sandbox (Windows, or Linux where `bubblewrap` can't start
 - Read **Env vars for AI runs**.
 - Leave untracked files in the worktree for the next run.
 - Publish to a package registry you turned on for the repository, with a token of its own, and so send out what it read.
-- With OpenCode or Hermes: read your provider credentials, those of **every** provider you signed in to, and send what it read to your provider's API.
+- With OpenCode: read your provider credentials, those of **every** provider you signed in to, and send what it read to your provider's API.
 - Put what it read into the text it hands back.
 - Through the setup command: fetch packages chosen by the pull request. What it fetches shows in public download counts, a slow way to leak data.
 
@@ -68,7 +68,7 @@ On Windows, and on Linux where `bubblewrap` can't start, every step runs on this
 | Part | With the OS sandbox | Without it |
 |---|---|---|
 | Claude runs | Claude Code's sandbox | Run as you |
-| OpenCode and Hermes runs | docket-gits' sandbox; the provider's hosts only | Run as you, any host. OpenCode also loads the repository's own OpenCode setup |
+| OpenCode runs | docket-gits' sandbox; the provider's hosts only | Run as you, any host. OpenCode also loads the repository's own OpenCode setup |
 | Setup command | Its own sandbox; registries only | Runs as you; it goes through the setup proxy, but nothing holds it there |
 | The repository's tests | The sandbox; allowed local ports only | Run as you |
 | Browser for Playwright | Its own sandbox; loopback only | Runs as you; page traffic still goes to loopback only |

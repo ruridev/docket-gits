@@ -17,7 +17,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const skills = require('./skills');
-const hermes = require('./hermes');
 const opencodeUser = require('./opencode-user');
 
 // What each layer may use
@@ -216,11 +215,10 @@ const KEPT = 'kept:';
 const REF = /^((docket-gits|kept):)?[a-z0-9][a-z0-9-]{0,63}$/;
 const pluginSkill = (name) => skills.appSkills().find((s) => s.name === name) || null;
 
-// Where a skill of the user's own is found for the workspace's AI: Hermes' skills folder for Hermes; else the Claude
-// Code skills folders (the user's, the shared working directory's and each repository's), which OpenCode runs use too,
-// after the user's own OpenCode skill folders for OpenCode (its config folder's, ~/.agents/skills, its skills.paths)
+// Where a skill of the user's own is found for the workspace's AI: the Claude Code skills folders (the user's, the
+// shared working directory's and each repository's), which OpenCode runs use too, after the user's own OpenCode
+// skill folders for OpenCode (its config folder's, ~/.agents/skills, its skills.paths)
 function userSkillDirs(cfg = {}) {
-  if (cfg.agent === 'hermes') return [path.join(hermes.hermesHome(cfg.hermesHome), 'skills')];
   const roots = [cfg.workdir, ...Object.values(cfg.repos || {}).map((m) => m?.cwd)].filter(Boolean);
   const own = cfg.agent === 'opencode' ? opencodeUser.skillDirs(opencodeUser.userConfig().config) : [];
   return [...new Set([...own, skills.claudeSkillsDir(), path.join(os.homedir(), '.claude', 'skills'), ...roots.map((r) => path.join(r, '.claude', 'skills'))])];
@@ -230,8 +228,7 @@ function userSkillDirs(cfg = {}) {
 function userSkill(name, cfg = {}) {
   if (!NAME.test(name || '')) return null;
   for (const dir of userSkillDirs(cfg)) {
-    const found = cfg.agent === 'hermes' ? hermes.skillOf(`/${name}`, dir)?.dir : path.join(dir, name);
-    if (!found) continue;
+    const found = path.join(dir, name);
     try {
       const { meta } = skills.parseFrontMatter(fs.readFileSync(path.join(found, 'SKILL.md'), 'utf8'));
       return { name, dir: found, decl: declared(meta), description: meta.description || '' };
@@ -262,7 +259,6 @@ function userSteps(cfg = {}) {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) if (e.isDirectory() && NAME.test(e.name)) names.add(e.name);
     } catch {}
   }
-  if (cfg.agent === 'hermes') for (const n of hermes.listSkills(userSkillDirs(cfg)[0])) if (NAME.test(n)) names.add(n);
   return [...names].sort().flatMap((n) => {
     if (n.startsWith(skills.PLUGIN)) return [];
     const s = userSkill(n, cfg);
@@ -372,9 +368,9 @@ function migrateRoles(saved = {}) {
   return { ...rest, steps, stepsLegacy: [...legacy] };
 }
 
-// The folder new skills of the user's go in for the workspace's AI: the Hermes home's skills for Hermes, else
-// Claude Code's (which OpenCode runs read too). The same folder copy to customise writes to
-const ownSkillsDir = (cfg = {}) => (cfg.agent === 'hermes' ? path.join(hermes.hermesHome(cfg.hermesHome), 'skills') : skills.claudeSkillsDir());
+// The folder new skills of the user's go in: Claude Code's (which OpenCode runs read too). The same folder copy to
+// customise writes to
+const ownSkillsDir = () => skills.claudeSkillsDir();
 
 // Writes a new step skill of the user's for slot into dir: name, else name-2, name-3, ... (never over a skill that is
 // there, in dir or in any folder the workspace reads skills from). Returns the name it got

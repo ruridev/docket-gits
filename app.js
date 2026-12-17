@@ -1314,7 +1314,7 @@ async function openSettings() {
   let uiLang = lang;
   const fetchSkills = async () => {
     const dirs = [cfg.workdir, ...Object.values(cfg.repos).map((m) => m.cwd)].filter(Boolean);
-    const params = [...dirs.map((d) => ['dir', d]), ['agent', cfg.agent || 'claude'], ['hermesHome', cfg.hermesHome || '']];
+    const params = [...dirs.map((d) => ['dir', d]), ['agent', cfg.agent || 'claude']];
     return (await api(`/api/skills?${new URLSearchParams(params)}`)).skills;
   };
   let skills = await fetchSkills();
@@ -1335,12 +1335,12 @@ async function openSettings() {
         </tbody></table>
 `;
   };
-  // The skills' copies in the user's own OpenCode or Hermes (they can't read the plugin): installed only by the button;
+  // The skills' copies in the user's own OpenCode (it can't read the plugin): installed only by the button;
   // a new version is told by its hash, and copies the user edited are replaced only when pressed twice
   const installRow = (agent) => {
     const i = appSk.installs?.[agent];
     if (!i) return '';
-    const p = { agent: agent === 'opencode' ? 'OpenCode' : 'Hermes', dir: esc(i.dir) };
+    const p = { agent: 'OpenCode', dir: esc(i.dir) };
     const state = i.current + i.old + i.edited.length === 0 ? 'none' : i.missing + i.old > 0 ? 'new' : 'ok';
     return `<p class="muted">${tr(`sk.inst.${state}`, p)}${state === 'ok' ? '' : ` <button data-sk-install="${agent}">${tr('sk.inst.btn', p)}</button>`}</p>
           ${i.edited.length ? `<p class="muted">${tr('sk.inst.edited', { n: i.edited.length, names: i.edited.map((n) => `<code>${esc(n)}</code>`).join(', ') })} <button data-sk-install="${agent}" data-sk-replace>${armedLabel(`skinst:${agent}`, tr('sk.inst.replace'), tr('sk.inst.confirmReplace'))}</button></p>` : ''}`;
@@ -1463,8 +1463,8 @@ async function openSettings() {
           <p class="muted">${tr('sk.plugin.how')}</p>
           <pre>/plugin marketplace add ruridev/docket-gits
 /plugin install docket-gits@docket-gits</pre>
-          ${['opencode', 'hermes'].map(installRow).join('')}
-          <p class="muted">${tr('sk.copy.help', { dir: cfg.agent === 'hermes' ? tr('sk.dir.hermes') : tr('sk.dir.claude') })}</p>
+          ${['opencode'].map(installRow).join('')}
+          <p class="muted">${tr('sk.copy.help', { dir: tr('sk.dir.claude') })}</p>
           <table class="repos">
             <thead><tr><th>${tr('sk.name')}</th><th>${tr('sk.io')}</th><th>${tr('sk.uses')}</th><th>${tr('sk.copy')}</th></tr></thead>
             <tbody>${LAYER_ORDER.map((layer) => `<tr><th colspan="4">${tr(`sk.layer.${layer}`)}</th></tr>${appSk.skills.filter((s) => s.layer === layer).map((s) => `<tr><td title="${esc(s.description)}"><code>docket-gits:${esc(s.name)}</code></td><td>${ioHtml(s)}</td><td>${s.uses.map((u) => `<code>${esc(u)}</code>`).join(', ') || '<span class="muted">—</span>'}</td><td>${s.fixed ? `<span class="muted">${tr('sk.fixed')}</span>` : `<input data-sk-as="${esc(s.name)}" placeholder="${esc(tr('sk.as'))}" style="width:12em"> <button data-sk-copy="${esc(s.name)}">${tr('sk.copyBtn')}</button>`}</td></tr>`).join('')}`).join('')}</tbody>
@@ -1477,7 +1477,7 @@ async function openSettings() {
   const PANES = ['workspace', 'agent-run', 'agent-targets', 'agent-prompts', 'agent-claude', 'agent-checks', 'agent-flow', 'agent-roadmap', 'refresh', 'lang', 'theme', 'lanes'];
   // Settings restored by "Reset all to defaults" (lanes and UI language are handled separately)
   const PANE_KEYS = {
-    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesModel', 'hermesEffort', 'hermesHome', 'hermesRuns', 'hermesHosts', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'opencodeHosts', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
+    workspace: ['ghTokenEnv', 'ghUser', 'hosting', 'agent', 'opencodeBin', 'opencodeBaseUrl', 'opencodeModel', 'opencodeRuns', 'opencodeHosts', 'commitName', 'commitEmail', 'commitTrailers', 'splitBranch'],
     'agent-checks': ['checks', 'riskyPaths', 'selfReviewMax', 'autoHoldRisky', 'actMineAuto', 'actMineMax'],
     'agent-flow': ['flowViews', 'flowSteps', 'flowHuman', 'flowGate', 'flowIssues', 'flowMerge', 'flowPostReviews', 'flowMergeMode', 'flowWarnRounds', 'flowStopRounds', 'flowLoopRounds', 'flowMethods', 'flowStepMethods', 'flowPresets', 'flowMcp'],
     agent: ['workdir', 'model', 'effort', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'maxConcurrent', 'minFreeGB', 'localMax', 'localMinFreeGB', 'logKeepDays', 'mergedDays', 'doneKeepDays', 'reviewLimit', 'mineLimit', 'authors', 'projects', 'sprintPast', 'roadmapPeriod', 'sprintFuture', 'plansDir', 'repos', 'steps', 'stepsLegacy', 'runMaxTurns', 'runMaxMinutes'],
@@ -1584,20 +1584,7 @@ async function openSettings() {
           </div>`}
           <h4>${tr('s.agent')}</h4>
           <p class="muted">${tr('s.agent.help')}</p>
-          <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${[['claude', 'Claude Code'], ['opencode', 'OpenCode'], ['hermes', 'Hermes Agent']].map(([a, name]) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${name}</option>`).join('')}</select></div>
-          <div data-hermes ${cfg.agent === 'hermes' ? '' : 'hidden'}>
-            <p class="muted">${tr('s.hermes.help')}</p>
-            <div class="form-row"><label>${tr('s.hermesBin')}</label><input data-cfg="hermesBin" spellcheck="false" placeholder="hermes" value="${esc(cfg.hermesBin || '')}"></div>
-            <div data-hm-info><p class="muted">${tr('s.oc.reading')}</p></div>
-            <div data-hm-override>${hmOverride()}</div>
-            <div class="form-row"><label>${tr('s.hermesHosts')}</label><textarea data-cfg="hermesHosts" rows="2" spellcheck="false" placeholder="llm.example.com:8443">${esc((cfg.hermesHosts || []).join('\n'))}</textarea></div>
-            <p class="muted">${tr('s.hermesHosts.help')}</p>
-            <div class="form-row"><label>${tr('s.hermesHome')}</label><input data-cfg="hermesHome" spellcheck="false" value="${esc(cfg.hermesHome || '')}"></div>
-            <p class="muted">${tr('s.hermesHome.help')}</p>
-            <div class="form-row"><label>${tr('s.hermesRuns')}</label><input data-cfg="hermesRuns" spellcheck="false" value="${esc(cfg.hermesRuns || '')}"></div>
-            <p class="muted">${tr('s.hermesRuns.help')}</p>
-            <div class="form-row"><label>${tr('s.hermesEffort')}</label><select data-cfg="hermesEffort">${['', 'none', 'low', 'medium', 'high'].map((v) => `<option value="${v}" ${(cfg.hermesEffort || '') === v ? 'selected' : ''}>${v || tr('defaultParen')}</option>`).join('')}</select></div>
-          </div>
+          <div class="form-row"><label>${tr('s.agent')}</label><select data-cfg="agent" data-agent-pick>${[['claude', 'Claude Code'], ['opencode', 'OpenCode']].map(([a, name]) => `<option value="${a}" ${(cfg.agent || 'claude') === a ? 'selected' : ''}>${name}</option>`).join('')}</select></div>
           <div data-opencode ${cfg.agent === 'opencode' ? '' : 'hidden'}>
             <p class="muted">${tr('s.opencode.help')}</p>
             <div class="form-row"><label>${tr('s.opencodeBin')}</label><input data-cfg="opencodeBin" spellcheck="false" placeholder="opencode" value="${esc(cfg.opencodeBin || '')}"></div>
@@ -1728,7 +1715,6 @@ async function openSettings() {
       </div>
       <div class="dlg-foot"><button data-export>${tr('cfg.export')}</button><button data-import-pick>${tr('cfg.import')}</button><input type="file" accept=".json,application/json" data-import hidden><span style="flex:1"></span><button class="primary" data-save>${tr('save')}</button></div>`;
     dlg.querySelector(`[data-pane-body="${pane}"]`).classList.add('on');  ocInfo();
-    hmInfo();
   };
 
   // The user's own OpenCode as a run would use it (GET /api/opencode): where it is, its version, model and the hosts
@@ -1765,45 +1751,15 @@ async function openSettings() {
     else line(tr('s.oc.net', { list: [...d.local.map((port) => tr('s.oc.thisPc', { port })), ...d.remote].join(', ') || '—' }));
     box.innerHTML = lines.join('');
   }
-  // The user's own Hermes as a run would use it (GET /api/hermes): its config, model and the hosts runs connect to.
-  // Asked again when the AI, Hermes' path, its home or the added hosts change
-  function hmOverride() {
-    if (cfg.hermesBaseUrl && cfg.hermesModel) return `<p class="muted">${esc(tr('s.hm.override', { base: cfg.hermesBaseUrl, model: cfg.hermesModel }))} <button data-hm-clear>${tr('s.oc.clear')}</button></p>`;
-    return cfg.hermesMoved === 'dropped' ? `<p class="muted">${esc(tr('s.hm.dropped'))}</p>` : '';
-  }
-  async function hmInfo() {
-    const box = dlg.querySelector('[data-hm-info]');
-    if (!box || (cfg.agent || 'claude') !== 'hermes') return;
-    box.innerHTML = `<p class="muted">${tr('s.oc.reading')}</p>`;
-    let d;
-    try {
-      d = await api(`/api/hermes?${new URLSearchParams({ bin: cfg.hermesBin || '', home: cfg.hermesHome || '', hosts: (cfg.hermesHosts || []).join('\n') })}`);
-    } catch (err) {
-      box.innerHTML = `<p class="oc-warn">${esc(err.message)}</p>`;
-      return;
-    }
-    const lines = [];
-    const line = (text, cls = 'muted') => lines.push(`<p class="${cls}">${esc(text)}</p>`);
-    line(d.found ? tr('s.hm.found', { bin: d.bin }) : tr('s.hm.notFound', { bin: cfg.hermesBin || 'hermes' }), d.found ? 'muted' : 'oc-warn');
-    line(d.file ? tr('s.oc.files', { files: d.file }) : tr('s.hm.noFile'));
-    if (d.error) line(d.error, 'oc-warn');
-    if (d.model) line(tr(d.override ? 's.oc.modelOverride' : 's.hm.model', { model: d.model, provider: d.provider }));
-    line(tr('s.hm.off', { mcp: d.mcp.join(', ') || '—', plugins: d.plugins.join(', ') || '—' }));
-    if (d.problem) line(d.problem, 'oc-warn');
-    else line(tr('s.oc.net', { list: [...d.local.map((port) => tr('s.oc.thisPc', { port })), ...d.remote].join(', ') || '—' }));
-    box.innerHTML = lines.join('');
-  }
   dlg.oninput = (ev) => {
     const t = ev.target;
     if (FlowSettings.input(t, cfg, redrawFlow)) redrawFlow();
     if (t.matches('[data-ui-lang]')) uiLang = t.value;
     if (t.matches('[data-ws-name]')) wsName = t.value;
     if (t.matches('[data-agent-pick]')) {
-      dlg.querySelector('[data-hermes]').hidden = t.value !== 'hermes';
       dlg.querySelector('[data-opencode]').hidden = t.value !== 'opencode';
       cfg.agent = t.value;
       ocInfo();
-      hmInfo();
     }
     if (t.dataset.chk) {
       const c = cfg.checks[Number(t.dataset.chkI)];
@@ -1848,7 +1804,7 @@ async function openSettings() {
     } else if (t.dataset.cfg === 'authorLangs') {
       // Pick only "login language" lines. Drop lines whose language is not ja / ko / en
       cfg.authorLangs = Object.fromEntries(t.value.split('\n').map((s) => s.trim().split(/\s+/)).filter(([a, l]) => a && LANGS[l]));
-    } else if (['authors', 'projects', 'runDomains', 'runDenyRead', 'riskyPaths', 'opencodeHosts', 'hermesHosts'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
+    } else if (['authors', 'projects', 'runDomains', 'runDenyRead', 'riskyPaths', 'opencodeHosts'].includes(t.dataset.cfg)) cfg[t.dataset.cfg] = t.value.split('\n').map((s) => s.trim()).filter(Boolean);
     else if (t.dataset.cfg) cfg[t.dataset.cfg] = t.type === 'number' ? Number(t.value) : t.type === 'checkbox' ? t.checked : t.value;
     if (t.dataset.cfg === 'logKeepDays') {
       const old = dlg.querySelector('[data-logs-clear="old"]');
@@ -1891,7 +1847,6 @@ async function openSettings() {
   // Refetch skill candidates when the working directory changes
   dlg.onchange = async (ev) => {
     if (ev.target.matches('[data-cfg="opencodeBin"], [data-cfg="opencodeHosts"]')) ocInfo();
-    if (ev.target.matches('[data-cfg="hermesBin"], [data-cfg="hermesHome"], [data-cfg="hermesHosts"]')) hmInfo();
     // A renamed lane shows its new name in the lists of where cards go
     if (ev.target.matches('input[data-lane-v]')) return redrawLanes();
     // Only loads another PC's settings into the inputs; "Save" applies them (the server also filters with sanitizeConfig)
@@ -1905,7 +1860,7 @@ async function openSettings() {
         const data = JSON.parse(await file.text());
         const kind = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof v);
         // A shared file must not change what runs or where: agent args, tools and local folders stay as they are
-        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMerge', 'flowPostReviews', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'hermesBin', 'hermesBaseUrl', 'hermesHome', 'hermesRuns', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'opencodeHosts', 'hermesHosts', 'minFreeGB', 'localMax', 'localMinFreeGB'];
+        const LOCAL = ['claudeArgs', 'readOnlyTools', 'skillEdits', 'runLocalhost', 'runDomains', 'runEnv', 'runDenyRead', 'runBrowser', 'reviewChecks', 'workdir', 'plansDir', 'ghTokenEnv', 'ghUser', 'registryAuth', 'commitName', 'commitEmail', 'commitTrailers', 'riskyPaths', 'autoHoldRisky', 'actMineAuto', 'actMineMax', 'hosting', 'flowGate', 'flowIssues', 'flowMerge', 'flowPostReviews', 'flowMcp', 'flowMethods', 'flowStepMethods', 'agent', 'opencodeBin', 'opencodeBaseUrl', 'opencodeRuns', 'opencodeHosts', 'minFreeGB', 'localMax', 'localMinFreeGB'];
         const imported = data.config && typeof data.config === 'object' ? data.config : {};
         skipped = Object.keys(imported).filter((k) => LOCAL.includes(k));
         for (const [k, v] of Object.entries(imported)) if (k in board.defaults && k !== 'consentVersion' && !LOCAL.includes(k) && (kind(v) === kind(board.defaults[k]) || (k === 'flowViews' && Array.isArray(v)))) cfg[k] = v;
@@ -1943,7 +1898,7 @@ async function openSettings() {
       if (skipped.length) toast(tr('cfg.importSkipped', { keys: skipped.join(', ') }));
       return toast(tr('cfg.imported'), true);
     }
-    if (!['workdir', 'agent', 'hermesHome'].includes(ev.target.dataset.cfg) && ev.target.dataset.field !== 'cwd') return;
+    if (!['workdir', 'agent'].includes(ev.target.dataset.cfg) && ev.target.dataset.field !== 'cwd') return;
     try {
       skills = await fetchSkills();
       appSk = await fetchAppSkills();
@@ -2004,7 +1959,7 @@ async function openSettings() {
         const res = await api('/api/skills/install', { method: 'POST', body: { agent, replaceEdited } });
         appSk = await fetchAppSkills();
         dlg.querySelector('[data-skills-pane]').innerHTML = skillsPane();
-        return toast(tr('sk.inst.done', { agent: agent === 'opencode' ? 'OpenCode' : 'Hermes', n: res.wrote, dir: res.install.dir }), true);
+        return toast(tr('sk.inst.done', { agent: 'OpenCode', n: res.wrote, dir: res.install.dir }), true);
       } catch (err) {
         return toast(err.message);
       }
@@ -2023,12 +1978,6 @@ async function openSettings() {
       cfg.opencodeModel = '';
       dlg.querySelector('[data-oc-override]').innerHTML = ocOverride();
       return ocInfo();
-    }
-    if (t.matches('[data-hm-clear]')) {
-      cfg.hermesBaseUrl = '';
-      cfg.hermesModel = '';
-      dlg.querySelector('[data-hm-override]').innerHTML = hmOverride();
-      return hmInfo();
     }
     if (t.dataset.chkMove || t.matches('[data-chk-del]')) {
       const i = Number(t.dataset.chkI);

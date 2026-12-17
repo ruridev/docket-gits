@@ -1,7 +1,7 @@
 'use strict';
 
 // How runs are fenced. Where this PC has an OS sandbox (sandbox-exec on macOS, a working bubblewrap on Linux), AI
-// runs, setup commands, the browser for Playwright, OpenCode and Hermes run inside it. Where it has none (Windows,
+// runs, setup commands, the browser for Playwright, OpenCode run inside it. Where it has none (Windows,
 // Linux where bubblewrap can't start), they run without it, as the user: there is no mode to choose. Claude Code runs
 // its commands in a sandbox of its own, which on Linux also needs socat: where that is missing, Claude runs go without
 // it, as where there is none, instead of every Claude run stopping. The defense rules of docket-act (act.js: the

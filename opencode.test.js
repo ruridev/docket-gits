@@ -6,8 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const jail = require('./jail');
-const { openRecord } = require('./hermes');
-const { recordsDir, hiddenUserOpenCode, repoConfig, eventsResult, runConfig, KINDS, runOpenCode } = require('./opencode');
+const { localBase, portOf, jsonIn, skillOf, openRecord, recordsDir, hiddenUserOpenCode, repoConfig, eventsResult, runConfig, KINDS, runOpenCode } = require('./opencode');
 const { logLines } = require('./logs');
 const { sanitizeConfig } = require('./server');
 
@@ -23,6 +22,44 @@ test('recordsDir: runs/docket-gits in OpenCode\'s data folder (XDG_DATA_HOME or 
   assert.equal(recordsDir({}, { XDG_DATA_HOME: path.join(home, 'data') }, home), path.join(home, 'data', 'opencode', 'runs', 'docket-gits'));
   assert.equal(recordsDir({ runs: '~/records' }, {}, home), path.join(home, 'records'));
   assert.equal(recordsDir({ runs: 'relative' }, {}, home), path.join(home, '.local', 'share', 'opencode', 'runs', 'docket-gits'));
+});
+
+test('localBase: only a model server on this PC, without /v1, credentials or a query', () => {
+  assert.equal(localBase('http://127.0.0.1:8080/v1'), 'http://127.0.0.1:8080');
+  assert.equal(localBase(' http://localhost:11434/ '), 'http://localhost:11434');
+  assert.equal(localBase('http://[::1]:1234'), 'http://[::1]:1234');
+  for (const bad of ['http://192.168.0.2:8080', 'http://example.com', 'http://u:p@127.0.0.1:8080', 'http://127.0.0.1:8080/?x=1', 'file:///etc/passwd', '', 'nonsense']) assert.equal(localBase(bad), null, bad);
+  assert.equal(portOf('http://127.0.0.1:8080'), 8080);
+  assert.equal(portOf('https://localhost'), 443);
+});
+
+test('jsonIn: the whole answer, or the last JSON object in it with the keys asked for', () => {
+  assert.deepEqual(jsonIn('{"a":1}'), { a: 1 });
+  assert.deepEqual(jsonIn('Here is code { x } and {"done":true,"summary":"s"}\nthen {"other":1}', ['done']), { done: true, summary: 's' });
+  assert.deepEqual(jsonIn('text {"a":"}"} more'), { a: '}' });
+  assert.equal(jsonIn('no json'), null);
+});
+
+// A skills folder: skills by category and directly, an archived one, one in a skill's support folder, a link
+function skillsFolder(t) {
+  const dir = tmp(t, 'docket-skills-');
+  const skill = (rel) => {
+    fs.mkdirSync(path.join(dir, rel), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel, 'SKILL.md'), `---\nname: ${path.basename(rel)}\n---\n`);
+  };
+  for (const rel of ['software-development/be-review', 'plain', '.archive/old', 'plain/scripts/inner']) skill(rel);
+  // A link is never followed, even to a folder that holds a skill
+  try { fs.symlinkSync(path.join(dir, 'software-development'), path.join(dir, 'linked'), 'junction'); } catch { /* no links here */ }
+  return dir;
+}
+
+test('skillOf: a run that starts with /skill gets that skill from the skills folder, nothing else', (t) => {
+  const dir = skillsFolder(t);
+  assert.deepEqual(skillOf('/be-review 12\n\n---', dir), { name: 'be-review', dir: path.join(dir, 'software-development', 'be-review') });
+  assert.deepEqual(skillOf('/plain x', dir), { name: 'plain', dir: path.join(dir, 'plain') });
+  for (const p of ['/missing 12', 'Please review', '/../../etc 1', '/old x', '/inner x', '/.archive x']) assert.equal(skillOf(p, dir), null, p);
+  assert.equal(skillOf('/be-review 1', null), null);
+  assert.equal(skillOf('/be-review 1', path.join(dir, 'missing')), null);
 });
 
 test('hiddenUserOpenCode: the user\'s OpenCode sessions, cache and state are hidden from runs; its config and credentials are not', (t) => {
@@ -108,6 +145,28 @@ test('runConfig: added over the user\'s config: the kind\'s turns and permission
   assert.equal(old.small_model, 'docket/org/m:1');
   assert.deepEqual(old.enabled_providers, ['docket']);
   assert.deepEqual(old.provider.docket.options, { baseURL: 'http://127.0.0.1:8080/v1' });
+});
+
+test('openRecord: one jsonl file per run, what was run first, then the events as they come; kept after it is closed', (t) => {
+  const dir = path.join(tmp(t, 'docket-opencode-records-'), 'runs', 'docket-gits');
+  const now = new Date('2026-01-02T03:04:05.678Z');
+  const a = openRecord(dir, { skills: ['sec'], model: 'qwen', prompt: '/sec look\n', meta: { kind: 'read', repo: 'acme/api', number: 7, log: 'x-review-1' } }, now);
+  const b = openRecord(dir, { meta: { kind: 'compose' } }, now);
+  assert.notEqual(a.file, b.file);
+  assert.match(path.basename(a.file), /^2026-01-02T03-04-05-678Z-[0-9a-f]{6}\.jsonl$/);
+  a.write('{"type":"step_start"}\n{"type":"te');
+  a.write('xt"}\n');
+  a.close();
+  b.close();
+  const lines = fs.readFileSync(a.file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  // The first line has the shape every docket app writes; this app's own fields are in meta
+  assert.deepEqual(lines[0], { type: 'docket-run', v: 1, app: 'docket-gits', agent: 'opencode', skills: ['sec'], model: 'qwen', prompt: '/sec look\n',
+    startedAt: '2026-01-02T03:04:05.678Z', meta: { kind: 'read', repo: 'acme/api', number: 7, log: 'x-review-1' } });
+  assert.deepEqual(lines.slice(1).map((e) => e.type), ['step_start', 'text']);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(a.file).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  }
 });
 
 test('openRecord: an OpenCode run\'s record starts with the line every docket app writes, as agent opencode', (t) => {

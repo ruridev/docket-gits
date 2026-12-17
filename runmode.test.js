@@ -9,7 +9,6 @@ const { stepOf, claudeSandboxHere } = require('./runmode');
 const { DEFAULT_CONFIG } = require('./defaults');
 const { claudeArgs, sanitizeConfig, actSettingsOf } = require('./server');
 const { runSetup } = require('./workspace');
-const { runHermes } = require('./hermes');
 const { handle } = require('./act');
 const workspaces = require('./workspaces');
 
@@ -33,7 +32,7 @@ test('runs: Claude runs go without a fence where Claude Code\'s sandbox can\'t r
   // A Claude run follows Claude's sandbox; every other step follows the OS sandbox
   assert.deepEqual(stepOf({}, { agent: 'claude', sandbox: true, claude: false }), { fence: false });
   assert.deepEqual(stepOf({}, { agent: 'claude', sandbox: true, claude: true }), { fence: true });
-  assert.deepEqual(stepOf({}, { agent: 'hermes', sandbox: true, claude: false }), { fence: true });
+  assert.deepEqual(stepOf({}, { agent: 'opencode', sandbox: true, claude: false }), { fence: true });
   assert.deepEqual(stepOf({}, { sandbox: true, claude: false }), { fence: true });
 });
 
@@ -72,15 +71,6 @@ test('runs: the setup command is skipped only when asked to run fenced where the
   assert.equal(fs.readFileSync(path.join(cwd, 'marker.txt'), 'utf8').trim(), 'ok');
   const failed = await runSetup(cwd, 'exit 3', { home, unfenced: true });
   assert.equal(failed.ok, false);
-});
-
-test('runs: Hermes without the sandbox goes on to its own checks', async () => {
-  // Here: a Hermes home whose config lets Hermes pick its provider, which the sandbox would refuse; without it the run
-  // goes on, to a hermes that isn't there
-  const home = tmp();
-  fs.writeFileSync(path.join(home, 'config.yaml'), 'model:\n  default: m\n');
-  const unfenced = await runHermes({ hermes: { bin: path.join(home, 'missing-hermes'), home }, prompt: 'x', ws: { cwd: tmp() }, fence: false });
-  assert.match(unfenced.error, /was not found/);
 });
 
 test("runs: docket-act's defense rules are the same with or without the sandbox", async () => {

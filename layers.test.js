@@ -253,7 +253,7 @@ test('migrateSettings: moving the same settings again (a start that stopped befo
 test('kept step skills: a run starts with the text itself, given the pull request; copying one to the user\'s skills happens only on request', () => {
   const { saved } = layers.migrateSettings({ agent: 'opencode', repos: {}, reviewPrompt: 'Review {pr-url} for SQL injection first.' });
   const pr = { repo: 'alice/api', url: 'https://github.com/alice/api/pull/7' };
-  for (const agent of ['claude', 'opencode', 'hermes']) {
+  for (const agent of ['claude', 'opencode']) {
     const head = layers.stepHead({ ...saved, agent }, 'review', pr);
     assert.ok(!head.startsWith('/'), 'no skill is called: no folder an AI reads has it');
     assert.match(head, /Input \(pull-request\): https:\/\/github\.com\/alice\/api\/pull\/7/);

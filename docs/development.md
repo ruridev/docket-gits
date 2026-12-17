@@ -11,6 +11,6 @@ There are no dependencies and no build step. Where to start reading:
 - `flow.js`: the requirements flow, step by step.
 - `act.js`: `docket-act`, the runs' only way to the Git hosting, and its rules.
 - `workspace.js`, `jail.js`: where AI runs work and how they are sandboxed.
-- `opencode.js`, `hermes.js`: OpenCode and Hermes Agent runs.
+- `opencode.js`: OpenCode runs.
 - `skills/`: docket-gits' own skills.
 - `index.html`, `app.js`, `main.js`: the page.

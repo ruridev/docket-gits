@@ -117,7 +117,7 @@ test('presets: kept field by field, chosen per repository, and turned into the r
 test('sanitizeConfig: the flow\'s settings are kept only in their shape', () => {
   const out = sanitizeConfig({
     flowViews: [{ name: 'Done when', how: 'section' }], flowHuman: { plan: true, merge: true }, flowStopRounds: 500, flowLoopRounds: -3,
-    flowMethods: [{ id: 'm', name: 'Local', agent: 'hermes', model: 'q', effort: 'low' }], flowStepMethods: { default: { check: 'm', code: 'x' } },
+    flowMethods: [{ id: 'm', name: 'Local', agent: 'opencode', model: 'q', effort: '' }], flowStepMethods: { default: { check: 'm', code: 'x' } },
     flowPresets: [{ name: 'Node', lint: 'ESLint' }], repos: { 'alice/shop': { preset: 'bad id!' }, 'alice/web': { preset: 'node' } },
   });
   assert.equal(out.flowViews[0].check, 'Done when');

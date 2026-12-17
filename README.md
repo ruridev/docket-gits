@@ -6,7 +6,7 @@
 
 <p align="center"><a href="https://github.com/ruridev/docket-gits/releases/latest"><img src="https://img.shields.io/github/v/release/ruridev/docket-gits" alt="Release"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/ruridev/docket-gits" alt="License: MIT"></a></p>
 
-docket-gits is a local web app for code review with an AI agent you already use: [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or [Hermes Agent](https://github.com/NousResearch/hermes-agent). It collects the pull requests waiting on you into a board, lets the AI do the work, and posts or pushes only what you agreed to.
+docket-gits is a local web app for code review with an AI agent you already use: [Claude Code](https://claude.com/claude-code) or [OpenCode](https://opencode.ai). It collects the pull requests waiting on you into a board, lets the AI do the work, and posts or pushes only what you agreed to.
 
 - **Review**: the AI reviews pull requests where your review is requested; you agree or disagree with each finding before anything is posted.
 - **Get reviewed**: on your own pull requests, run a self-review, or let the AI plan and fix what reviewers asked for; you check the result before it is pushed.
@@ -16,7 +16,7 @@ docket-gits is a local web app for code review with an AI agent you already use:
 ## Requirements
 
 - Node.js 22+ on macOS, Linux or Windows
-- Claude Code, OpenCode or Hermes Agent, set up as you already use it
+- Claude Code or OpenCode, set up as you already use it
 - Repositories on GitHub, with a logged-in [GitHub CLI](https://cli.github.com/), or on any git remote (git only)
 
 ## Getting started

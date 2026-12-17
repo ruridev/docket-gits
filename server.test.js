@@ -926,7 +926,7 @@ test('upgrade: the npmrc earlier settings used (~/.npmrc when empty) becomes reg
 
 test('GET /: returns 500 when index.html cannot be read, and the server stays up', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-'));
-  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'hermes.js', 'hermes-user.js', 'opencode.js', 'opencode-user.js', 'hostproxy.js', 'localgate.js', 'runmemory.js', 'skills.js', 'layers.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js', 'flowsteps.js', 'merging.js', 'commitrules.js', 'basesuggest.js', 'registries.js', 'setupstep.js', 'liveruns.js', 'testfail.js', 'repeats.js', 'runfollow.js', 'detach.js', 'donechecks.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
+  for (const f of ['server.js', 'auto.js', 'defaults.js', 'board.js', 'prompts.js', 'logs.js', 'procs.js', 'plans.js', 'auth.js', 'workspace.js', 'publish.js', 'act.js', 'act-cli.js', 'hosting.js', 'browser.js', 'jail.js', 'jail-bridge.js', 'setup-proxy.js', 'context.js', 'workspaces.js', 'lanes.js', 'checks.js', 'opencode.js', 'opencode-user.js', 'hostproxy.js', 'localgate.js', 'runmemory.js', 'skills.js', 'layers.js', 'runmode.js', 'requirements.js', 'flow.js', 'flowsettings.js', 'flowtexts.js', 'flowsteps.js', 'merging.js', 'commitrules.js', 'basesuggest.js', 'registries.js', 'setupstep.js', 'liveruns.js', 'testfail.js', 'repeats.js', 'runfollow.js', 'detach.js', 'donechecks.js']) fs.copyFileSync(path.join(__dirname, f), path.join(dir, f));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(dir, 'server.js')], { env: { DOCKET_DATA: path.join(dir, 'data'), PORT: String(port), PATH: '' } });
   try {
@@ -1993,7 +1993,7 @@ test('HTTP workspaces: an old data folder becomes the default workspace; each wo
   fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ workdir: '/work', repos: { 'acme/api': {} }, maxConcurrent: 3, consentVersion: 2 }));
   fs.writeFileSync(path.join(data, 'state.json'), JSON.stringify({ prs: { 'acme/api#1': { status: 'reviewed', pr: { repo: 'acme/api', number: 1 } } }, mine: {} }));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
-  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '', XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_DATA_HOME: path.join(dir, 'xdg-data') } });
   try {
     await new Promise((resolve, reject) => {
       child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
@@ -2308,14 +2308,16 @@ test('HTTP local-model runs: one PC-wide limit across workspaces, a wait for fre
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-local-'));
   const data = path.join(dir, 'data');
   fs.mkdirSync(data);
-  // A Hermes that marks each start and runs until the test lets it end
-  const bin = path.join(dir, 'fake-hermes.js');
-  fs.writeFileSync(bin, `const fs = require('fs'); const path = require('path'); const dir = ${JSON.stringify(dir)};
+  // An OpenCode that answers --version and --help, and on a run marks each start and runs until the test lets it end
+  const bin = path.join(dir, 'fake-opencode.js');
+  fs.writeFileSync(bin, `if (process.argv[2] === '--version') { console.log('1.19.6'); process.exit(0); }
+if (process.argv.includes('--help')) { console.log('Options:\\n      --command  the command to run\\n      --format   format: default or json\\n      --title    title for the session\\n      --auto     auto-approve permissions'); process.exit(0); }
+const fs = require('fs'); const path = require('path'); const dir = ${JSON.stringify(dir)};
 fs.writeFileSync(path.join(dir, 'started-' + process.pid), '');
 const t = setInterval(() => { if (fs.existsSync(path.join(dir, 'release'))) { clearInterval(t); process.exit(0); } }, 50);
 setTimeout(() => process.exit(1), 60000);
 `);
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, agent: 'hermes', hermesBin: bin, hermesBaseUrl: 'http://127.0.0.1:8080', hermesModel: 'local-model', hermesHome: path.join(dir, 'hermes'), repos: { 'acme/api': {} }, localMinFreeGB: 0 }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, agent: 'opencode', opencodeBin: bin, opencodeBaseUrl: 'http://127.0.0.1:8080', opencodeModel: 'local-model', repos: { 'acme/api': {} }, localMinFreeGB: 0 }));
   const started = () => fs.readdirSync(dir).filter((f) => f.startsWith('started-')).length;
   const until = async (what, ok) => {
     for (let i = 0; i < 200; i++) {
@@ -2326,7 +2328,7 @@ setTimeout(() => process.exit(1), 60000);
     assert.fail(`timed out waiting: ${JSON.stringify(await what())}`);
   };
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
-  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '', XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_DATA_HOME: path.join(dir, 'xdg-data') } });
   try {
     await new Promise((resolve, reject) => {
       child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
@@ -2335,11 +2337,11 @@ setTimeout(() => process.exit(1), 60000);
     const headers = await signUp(port, data);
     const call = (p, { ws, method = 'GET', body } = {}) => fetch(`http://localhost:${port}${p}`, { method, headers: { ...headers, ...(ws && { 'X-Docket-Workspace': ws }), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
       .then(async (r) => ({ status: r.status, body: await r.json() }));
-    // Older settings' model server and model differ from the user's Hermes (it has no config here): kept as an override,
-    // which the settings show; a run then uses that model server on this PC, so it is a local-model run
-    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8')).hermesMoved, 'kept');
-    const hm = (await call('/api/hermes')).body;
-    assert.deepEqual([hm.override, hm.model, hm.local, hm.remote, hm.file, hm.problem], [true, 'local-model', [8080], [], null, null]);
+    // Older settings' model server and model differ from the user's OpenCode (it has no config here): kept as an
+    // override, which the settings show; a run then uses that model server on this PC, so it is a local-model run
+    assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8')).opencodeMoved, 'kept');
+    const oc = (await call('/api/opencode')).body;
+    assert.deepEqual([oc.override, oc.local, oc.remote], [true, [8080], []]);
     const other = (await call('/api/workspaces', { method: 'POST', body: { name: 'Personal', copyFrom: 'default' } })).body.workspace.id;
     const newReq = async (ws) => (await call('/api/requirements', { ws, method: 'POST', body: { kind: 'paste', repo: 'acme/api', base: 'main', text: '# Export\nUsers export orders as CSV.' } })).body.id;
     const waits = async (ws) => (await call('/api/board', { ws })).body.waits;
@@ -2444,7 +2446,7 @@ test('HTTP requirement checks: another workspace\'s list can be read to import f
   fs.mkdirSync(data);
   fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2 }));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
-  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '', XDG_CONFIG_HOME: path.join(dir, 'xdg-config'), XDG_DATA_HOME: path.join(dir, 'xdg-data') } });
   try {
     await new Promise((resolve, reject) => {
       child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
@@ -2564,12 +2566,11 @@ test('openFixFor: a flow meeting failures another already reported waits for tha
   assert.equal(openFixFor(r, ['x'], [fix({ from: { requirement: 'a' } })]).id, 'f');
 });
 
-test('HTTP skill installs: Install in OpenCode / Hermes copies the skills, tells a new version, and keeps an edited copy unless asked twice', async () => {
+test('HTTP skill installs: Install in OpenCode copies the skills, tells a new version, and keeps an edited copy unless asked twice', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-install-'));
   const data = path.join(dir, 'data');
   fs.mkdirSync(data);
-  const hermesHome = path.join(dir, 'hermes');
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, hermesHome, repos: {} }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, repos: {} }));
   const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
   const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')],
     { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '', XDG_CONFIG_HOME: path.join(dir, 'config') } });
@@ -2584,14 +2585,12 @@ test('HTTP skill installs: Install in OpenCode / Hermes copies the skills, tells
     const total = require('./skills').appSkills().length;
     // Nothing until the button is pressed
     let i = await installs();
-    assert.deepEqual([i.opencode.missing, i.opencode.current, i.hermes.missing], [total, 0, total]);
+    assert.deepEqual([i.opencode.missing, i.opencode.current], [total, 0]);
     const oc = path.join(dir, 'config', 'opencode', 'skills');
     assert.equal(fs.existsSync(oc), false);
-    // OpenCode's skills folder, and a docket-gits category in the Hermes home's
+    // OpenCode's skills folder
     assert.equal((await install({ agent: 'opencode' })).body.wrote, total);
-    assert.equal((await install({ agent: 'hermes' })).body.wrote, total);
     assert.ok(fs.existsSync(path.join(oc, 'docket-gits-review', 'SKILL.md')));
-    assert.ok(fs.existsSync(path.join(hermesHome, 'skills', 'docket-gits', 'docket-gits-review', 'SKILL.md')));
     i = await installs();
     assert.deepEqual([i.opencode.current, i.opencode.old, i.opencode.edited], [total, 0, []]);
     assert.ok(fs.existsSync(path.join(data, 'skill-installs.json')));
@@ -2604,6 +2603,43 @@ test('HTTP skill installs: Install in OpenCode / Hermes copies the skills, tells
     assert.equal((await install({ agent: 'opencode', replaceEdited: true })).body.wrote, 1);
     assert.deepEqual((await installs()).opencode.edited, []);
     assert.equal((await install({ agent: 'claude' })).status, 400);
+  } finally {
+    child.kill();
+    await new Promise((r) => setTimeout(r, 200));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('HTTP settings saved while Hermes Agent was an AI choice: the workspace runs Claude Code, its flow methods too, and the old keys go with the next save', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-old-agent-'));
+  const data = path.join(dir, 'data');
+  fs.mkdirSync(data);
+  const methods = [{ id: 'm1', name: 'Local', agent: 'hermes', model: 'qwen', effort: 'low' }, { id: 'm2', name: 'Other', agent: 'opencode', model: 'x', effort: '' }];
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ consentVersion: 2, agent: 'hermes', hermesBin: 'hermes', hermesBaseUrl: 'http://127.0.0.1:8080', hermesModel: 'qwen', hermesEffort: 'low', hermesHome: '~/h', hermesRuns: '', hermesHosts: ['a.example'], hermesMoved: 'kept',
+    flowMethods: methods, flowStepMethods: { default: { check: 'm1' }, repos: {} }, repos: {} }));
+  const port = await new Promise((resolve) => { const srv = require('node:net').createServer().listen(0, '127.0.0.1', () => { const { port: p } = srv.address(); srv.close(() => resolve(p)); }); });
+  const child = require('node:child_process').spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { DOCKET_DATA: data, DOCKET_HOME: path.join(dir, 'home'), PORT: String(port), PATH: '' } });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /docket-gits:/.test(d) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited: ${code}`)));
+    });
+    const headers = { ...(await signUp(port, data)), 'Content-Type': 'application/json' };
+    const board = async () => (await (await fetch(`http://localhost:${port}/api/board`, { headers })).json()).config;
+    // Loaded: the default AI, and the method that used it runs Claude Code with the workspace's model and effort
+    const c = await board();
+    assert.equal(c.agent, 'claude');
+    assert.deepEqual(c.flowMethods.map((m) => [m.id, m.agent, m.model, m.effort]), [['m1', 'claude', '', ''], ['m2', 'opencode', 'x', '']]);
+    assert.deepEqual(c.flowStepMethods.default, { check: 'm1' });
+    assert.ok(!Object.keys(c).some((k) => k.startsWith('hermes')));
+    // The next save writes none of the old keys
+    const put = await fetch(`http://localhost:${port}/api/config`, { method: 'PUT', headers, body: JSON.stringify({ autoHoldRisky: false }) });
+    assert.equal(put.status, 200);
+    const saved = JSON.parse(fs.readFileSync(path.join(data, 'workspaces', 'default', 'config.json'), 'utf8'));
+    assert.equal(saved.autoHoldRisky, false);
+    assert.ok(!Object.keys(saved).some((k) => k.startsWith('hermes')), Object.keys(saved).join());
+    assert.notEqual(saved.agent, 'hermes');
+    assert.deepEqual(saved.flowMethods.map((m) => m.agent), ['claude', 'opencode']);
   } finally {
     child.kill();
     await new Promise((r) => setTimeout(r, 200));

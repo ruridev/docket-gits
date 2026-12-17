@@ -10,7 +10,7 @@
 //   flowWarnRounds  rounds of code, review and tests after which the card asks for a look and goes on
 //   flowStopRounds  rounds after which the flow waits for the user
 //   flowLoopRounds  the self-review loop's rounds inside one run
-//   flowMethods     named ways to run a step: [{ id, name, agent: 'claude' | 'hermes' | 'opencode', model, effort }]
+//   flowMethods     named ways to run a step: [{ id, name, agent: 'claude' | 'opencode', model, effort }]
 //                   (an empty model or effort: the workspace's own for that AI)
 //   flowStepMethods which method each step uses: { default: { step: methodId }, repos: { 'owner/name': { step: methodId } } }
 //                   (a step with none runs with the workspace's AI, as every other run)
@@ -36,9 +36,9 @@ const ASK_STEPS = ['check', 'report'];
 const isAsk = (step) => ASK_STEPS.includes(step);
 // The steps the flow can wait for the user after
 const HUMAN_STEPS = ['plan', 'code', 'loop', 'test', 'report'];
-const AGENTS = ['claude', 'hermes', 'opencode'];
+const AGENTS = ['claude', 'opencode'];
 // The reasoning efforts each AI takes ('': its default). OpenCode takes none of its own
-const EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], hermes: ['', 'none', 'low', 'medium', 'high'], opencode: [''] };
+const EFFORTS = { claude: ['', 'low', 'medium', 'high', 'xhigh', 'max'], opencode: [''] };
 const ROUNDS = { flowWarnRounds: [1, 50], flowStopRounds: [1, 50], flowLoopRounds: [1, 10] };
 
 // ---------- Requirement checks ----------

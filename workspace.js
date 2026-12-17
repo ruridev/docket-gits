@@ -39,13 +39,13 @@ const SECRET_PATHS = ['~/.ssh', '~/.config/gh', '~/Library/Keychains', '/Library
   '~/.yarnrc.yml', '~/.bundle/config', '~/.m2/settings.xml', '~/.gradle/gradle.properties', '~/.composer/auth.json',
   ...(process.env.CLAUDE_CONFIG_DIR ? [path.join(path.resolve(process.env.CLAUDE_CONFIG_DIR), '.credentials.json')] : [])];
 
-// The keys of the other agents a workspace can run: OpenCode's auth.json (in its data folder, opencode-user.js) and the
-// .env and auth.json of every Hermes home Hermes could use (hermes.js userHermes), the one the settings name
-// (hermesHome) included. An OpenCode run still reads its own auth.json (opencode.js lets it through), and a Hermes run
-// the auth.json of the Hermes home it uses (hermes.js deniedForRun); .env no run reads
-function agentKeyFiles(env = process.env, cfg = current()?.config) {
+// The keys of the other agents a workspace can run: OpenCode's auth.json (in its data folder, opencode-user.js). An
+// OpenCode run still reads its own auth.json (opencode.js lets it through). Also the .env and auth.json of every Hermes
+// Agent home: docket-gits does not run Hermes, but where the user has it installed, no run (or setup or test command)
+// may read those keys
+function agentKeyFiles(env = process.env) {
   const homes = ['~/.hermes', '~/AppData/Local/hermes', env.HERMES_HOME?.trim() && path.resolve(env.HERMES_HOME.trim()),
-    env.LOCALAPPDATA?.trim() && path.join(env.LOCALAPPDATA.trim(), 'hermes'), denyPath(cfg?.hermesHome)].filter(Boolean);
+    env.LOCALAPPDATA?.trim() && path.join(env.LOCALAPPDATA.trim(), 'hermes')].filter(Boolean);
   const inHome = (h, f) => (h.startsWith('~') ? `${h}/${f}` : path.join(h, f));
   return [...new Set([openCodeUser.authFile(env), ...homes.flatMap((h) => [inHome(h, '.env'), inHome(h, 'auth.json')])])];
 }
@@ -160,7 +160,7 @@ const runTmpOf = (ws) => path.join(fs.existsSync('/tmp') ? fs.realpathSync('/tmp
 
 // What a run that commits may write in the clone (objects, its worktree's admin folder, branches under docket/), and
 // what it may not: the user's git runs config and hooks later, outside the sandbox; the server trusts the admin
-// folder's links. Also used by Hermes runs (hermes.js)
+// folder's links
 const commitWrites = (ws) => (ws.gitDir ? [path.join(ws.gitDir, 'objects'), ws.adminDir, path.join(ws.gitDir, 'refs', 'heads', 'docket'), path.join(ws.gitDir, 'logs', 'refs', 'heads', 'docket')] : []);
 const commitDenies = (ws) => (ws.gitDir ? [path.join(ws.cwd, '.git'), path.join(ws.gitDir, 'config'), path.join(ws.gitDir, 'hooks'), path.join(ws.gitDir, 'info'), path.join(ws.gitDir, 'packed-refs'),
   path.join(ws.adminDir, 'commondir'), path.join(ws.adminDir, 'gitdir'), path.join(ws.adminDir, 'config.worktree')] : []);

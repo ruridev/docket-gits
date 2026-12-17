@@ -24,8 +24,7 @@ function gateWith({ limit = 1, minFree = 0, free = 16 } = {}) {
   return s;
 }
 
-test('local gate: only Hermes and OpenCode runs use a local model', () => {
-  assert.equal(usesLocalModel('hermes'), true);
+test('local gate: only OpenCode runs use a local model', () => {
   assert.equal(usesLocalModel('opencode'), true);
   assert.equal(usesLocalModel('claude'), false);
   assert.equal(usesLocalModel(undefined), false);

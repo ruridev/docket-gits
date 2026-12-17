@@ -1,7 +1,7 @@
 'use strict';
 
-// The PC-wide gate for AI runs that use a local model (OpenCode or Hermes Agent whose provider is a model server on
-// this PC: server.js usesLocalModel).
+// The PC-wide gate for AI runs that use a local model (OpenCode whose provider is a model server on this PC:
+// server.js usesLocalModel).
 // The model server shares one PC's memory and graphics card with everything else, so however many workspaces queue
 // such runs, at most `limit` of them run at once (the PC-wide settings localMax), and none starts while the PC has
 // less free memory than the settings ask for (localMinFreeGB, 0: no check). Runs wait in the order they came; the
@@ -14,7 +14,7 @@ const { execFile } = require('node:child_process');
 
 const GB = 1024 ** 3;
 const RECHECK_MS = 30 * 1000;
-const LOCAL_AGENTS = ['hermes', 'opencode'];
+const LOCAL_AGENTS = ['opencode'];
 // The agents that can use a local model (whether a run does is server.js usesLocalModel's)
 const usesLocalModel = (agent) => LOCAL_AGENTS.includes(agent);
 

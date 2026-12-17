@@ -9,9 +9,8 @@
 - One AI agent, set up as you already use it:
   - **Claude Code** (`claude`), logged in.
   - **OpenCode** (`opencode`), with your own config, model and keys. Also install `ripgrep` (`rg`): inside the sandbox OpenCode can't download it.
-  - **Hermes Agent** (`hermes`), with your own config, model and keys.
 
-docket-gits finds `opencode` and `hermes` on `PATH`, or at a path you give in the settings. It uses your model and provider as they are. If it can't tell which hosts your provider needs, the settings ask you to list them. What each agent can read and reach in a run: [SECURITY.md](SECURITY.md#the-rules).
+docket-gits finds `opencode` on `PATH`, or at a path you give in the settings. It uses your model and provider as they are. If it can't tell which hosts your provider needs, the settings ask you to list them. What each agent can read and reach in a run: [SECURITY.md](SECURITY.md#the-rules).
 
 Tests that need a database or another service use the one you already run on `localhost`. Turn on **Let AI runs use local ports** for that. Tests that start containers themselves can't run in the sandbox: start the services first.
 
@@ -32,7 +31,7 @@ Windows has no OS sandbox that docket-gits or Claude Code can use, so every step
 2. Open http://127.0.0.1:4649 and create your account (see [Signing in](usage.md#signing-in)).
 3. Read the notice about the risks and agree to it. AI runs don't start until you do.
 4. Open **Settings** from the account menu at the top right and fill in:
-   - **This workspace**: the Git hosting (GitHub or git only) and the AI (Claude Code, OpenCode or Hermes Agent).
+   - **This workspace**: the Git hosting (GitHub or git only) and the AI (Claude Code or OpenCode).
    - **Agent settings → Work targets**: the working directory and the repositories to watch (`owner/name`, one per line).
    - **Agent settings → Claude settings**: each repository's setup and test commands, and for git only its remote. The requirements flow merges nothing without a test command. These settings apply to every AI, not only Claude.
 5. Press **Refresh** in the left sidebar. Review requests show up under **Requested**.

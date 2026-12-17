@@ -7,7 +7,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { follow, waitGone, takeUp } = require('./runfollow');
 const opencode = require('./opencode');
-const hermes = require('./hermes');
 
 const tmp = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docket-follow-'));
@@ -66,8 +65,4 @@ test('a run taken up counts as ended well only when it finished its answer (its 
   const cut = opencode.outcome(`${said}\n${tools}\n`, '', null, null);
   assert.equal(cut.ok, false);
   assert.match(cut.error, /before it finished/);
-  // Hermes reports its end in a result event
-  assert.equal(hermes.outcome(`${ev({ type: 'result', text: 'ok', exit_code: 0 })}\n`, '', null, null).ok, true);
-  assert.equal(hermes.outcome(`${ev({ type: 'text', text: 'half' })}\n`, '', null, null).ok, false);
-  assert.equal(hermes.outcome(`${ev({ type: 'result', text: 'no', exit_code: 2 })}\n`, '', null, null).ok, false);
 });

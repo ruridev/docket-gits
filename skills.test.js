@@ -35,9 +35,9 @@ test('appSkills: every skill declares its layer; docket-act actions are function
   }
 });
 
-test('copyForHermes: every skill as docket-gits-<name>, with the paths and arguments Claude Code fills in written out', () => {
+test('copyForOpenCode: every skill as docket-gits-<name>, with the paths and arguments Claude Code fills in written out', () => {
   const dest = path.join(tmp(), 'docket-gits');
-  const names = skills.copyForHermes(dest);
+  const names = skills.copyForOpenCode(dest);
   assert.ok(names.includes('docket-gits-review') && names.includes('docket-gits-push'));
   const text = fs.readFileSync(path.join(dest, 'docket-gits-address-comments', 'SKILL.md'), 'utf8');
   assert.match(text, /^name: docket-gits-address-comments$/m);
@@ -91,7 +91,7 @@ function source(dir, skills) {
   }
 }
 
-test('installSkills: copies in the user\'s OpenCode or Hermes, a new version told by its hash, edited copies never written over unasked', () => {
+test('installSkills: copies in the user\'s OpenCode, a new version told by its hash, edited copies never written over unasked', () => {
   const from = tmp();
   const dest = path.join(tmp(), 'skills');
   source(from, { review: 'Review ${CLAUDE_SKILL_DIR}/../read-pr/SKILL.md.', 'read-pr': 'Read it.', old: 'Gone in the next version.' });
@@ -124,9 +124,8 @@ test('installSkills: copies in the user\'s OpenCode or Hermes, a new version tol
   assert.equal(skills.installStatus(other, {}, from).skills.find((s) => s.name === 'docket-gits-review').state, 'edited');
 });
 
-test('installDir: OpenCode\'s skills folder, and a docket-gits category in the Hermes home\'s', () => {
+test('installDir: OpenCode\'s skills folder', () => {
   assert.equal(skills.installDir('opencode', { env: { XDG_CONFIG_HOME: path.join(os.tmpdir(), 'cfg') } }), path.join(os.tmpdir(), 'cfg', 'opencode', 'skills'));
-  assert.equal(skills.installDir('hermes', { hermesHome: path.join(os.tmpdir(), 'h') }), path.join(os.tmpdir(), 'h', 'skills', 'docket-gits'));
   assert.equal(skills.installDir('claude'), null);
 });
 

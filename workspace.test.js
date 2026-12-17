@@ -456,19 +456,18 @@ test('agentSettings: a Claude run never has Claude Code delete old sessions, fen
   }
 });
 
-test('agentKeyFiles: OpenCode\'s auth.json and the keys of every Hermes home, the one the settings name included', () => {
+test('agentKeyFiles: OpenCode\'s auth.json and the keys of every Hermes home, which no run may read where one is installed', () => {
   const { agentKeyFiles, deniedPaths } = require('./workspace');
-  const { inWorkspace } = require('./context');
   const data = path.join(os.tmpdir(), 'xdg-data');
   const hermesEnv = path.join(os.tmpdir(), 'hermes-env');
-  const keys = agentKeyFiles({ XDG_DATA_HOME: data, HERMES_HOME: hermesEnv }, { hermesHome: '~/work/hermes' });
+  const keys = agentKeyFiles({ XDG_DATA_HOME: data, HERMES_HOME: hermesEnv });
   for (const p of [path.join(data, 'opencode', 'auth.json'), '~/.hermes/.env', '~/.hermes/auth.json', '~/AppData/Local/hermes/.env',
-    path.join(hermesEnv, '.env'), path.join(hermesEnv, 'auth.json'), '~/work/hermes/.env', '~/work/hermes/auth.json']) assert.ok(keys.includes(p), p);
+    path.join(hermesEnv, '.env'), path.join(hermesEnv, 'auth.json')]) assert.ok(keys.includes(p), p);
   // Without XDG_DATA_HOME, OpenCode's data folder is ~/.local/share/opencode on every OS
-  assert.ok(agentKeyFiles({}, {}).includes(path.join(os.homedir(), '.local', 'share', 'opencode', 'auth.json')));
+  assert.ok(agentKeyFiles({}).includes(path.join(os.homedir(), '.local', 'share', 'opencode', 'auth.json')));
   // Every run, setup command, test command and browser is denied them
-  const denied = inWorkspace({ config: { hermesHome: '~/work/hermes' } }, () => deniedPaths('/data'));
-  for (const p of ['~/.hermes/.env', '~/work/hermes/auth.json']) assert.ok(denied.includes(p), p);
+  const denied = deniedPaths('/data');
+  for (const p of ['~/.hermes/.env', '~/.hermes/auth.json']) assert.ok(denied.includes(p), p);
 });
 
 test("prepareFlowBranch: the flow's own branch from the base, its commits kept until pushed, then on the pull request's head", async (t) => {

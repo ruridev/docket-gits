@@ -8,8 +8,8 @@
 // bundled) and step skills (one step of a flow, made of function and module skills). Each step of the two flows runs
 // a step skill (layers.js SLOTS, setting steps): the plugin's by default, or one of the user's own that declares the
 // same input and output.
-// Claude runs load the plugin with --plugin-dir unless the user installed the same one; Hermes and OpenCode can't read
-// Claude plugins, so their runs get a copy (copyForHermes). docket-gits never writes a skills folder on its own: "copy to
+// Claude runs load the plugin with --plugin-dir unless the user installed the same one; OpenCode can't read
+// Claude plugins, so its runs get a copy (copyForOpenCode). docket-gits never writes a skills folder on its own: "copy to
 // customise" writes a new skill there only when the user asks.
 
 const crypto = require('node:crypto');
@@ -90,12 +90,12 @@ function appSkills(dir = SKILLS_DIR) {
 
 const pluginRef = (name) => `${PLUGIN}:${name}`;
 
-// How a run calls a skill: /docket-gits:<name> for Claude Code (from the plugin), /docket-gits-<name> for Hermes and
-// OpenCode (the copy their runs get, see copyForHermes), /<name> for the user's own
+// How a run calls a skill: /docket-gits:<name> for Claude Code (from the plugin), /docket-gits-<name> for OpenCode
+// (the copy its runs get, see copyForOpenCode), /<name> for the user's own
 function invocation(ref, agent = 'claude') {
   if (!ref.startsWith(`${PLUGIN}:`)) return `/${ref}`;
   const name = ref.slice(PLUGIN.length + 1);
-  return agent === 'hermes' || agent === 'opencode' ? `/${PLUGIN}-${name}` : `/${ref}`;
+  return agent === 'opencode' ? `/${PLUGIN}-${name}` : `/${ref}`;
 }
 
 // ---------- The plugin in Claude Code ----------
@@ -184,14 +184,14 @@ function copyFolder(from, to, edit) {
   }
 }
 
-// The plugin's skills for a Hermes run, in dest (a category folder of the run's own Hermes home, which the run can't
-// write): named docket-gits-<name>, as Hermes wants one name per skill, and with the paths Claude Code fills in
-// (${CLAUDE_SKILL_DIR}, $ARGUMENTS) written out, since Hermes doesn't
+// The plugin's skills for an OpenCode run, in dest (a folder of the run's own home, which the run can't write): named
+// docket-gits-<name>, as OpenCode wants one name per skill, and with the paths Claude Code fills in
+// (${CLAUDE_SKILL_DIR}, $ARGUMENTS) written out, since OpenCode doesn't
 // linkTo: where the copies' links between skills point (the folder they will be in; dest unless they are moved there)
 const copyText = (text, name, linkTo) => renamed(text, name)
   .replace(SIBLING, (_, other) => `${path.join(linkTo, `${PLUGIN}-${other}`).replaceAll('\\', '/')}/`)
   .replaceAll('$ARGUMENTS', '(given after the skill\'s name in the request)');
-function copyForHermes(dest, from = SKILLS_DIR, linkTo = dest) {
+function copyForOpenCode(dest, from = SKILLS_DIR, linkTo = dest) {
   const names = [];
   for (const s of appSkills(from)) {
     const name = `${PLUGIN}-${s.name}`;
@@ -226,13 +226,12 @@ function copyToCustomise(name, as, dest, from = SKILLS_DIR) {
   return to;
 }
 
-// ---------- Installed in the user's own OpenCode and Hermes ----------
-// The user's own OpenCode and Hermes can't read the Claude Code plugin, so the settings install the copies their runs
-// get (copyForHermes) there, only when the user presses the button: into OpenCode's skills folder, and into a
-// docket-gits category of the Hermes home's skills folder. No config file of theirs is changed. What an install wrote is
-// remembered as a hash of each copy (the record, kept in docket-gits' data), so each copy is told apart: current, an
-// older version of docket-gits' (a new version is available), or edited by the user, which is never written over
-// unless the user says so.
+// ---------- Installed in the user's own OpenCode ----------
+// The user's own OpenCode can't read the Claude Code plugin, so the settings install the copies its runs get
+// (copyForOpenCode) there, only when the user presses the button: into OpenCode's skills folder. No config file of
+// theirs is changed. What an install wrote is remembered as a hash of each copy (the record, kept in docket-gits'
+// data), so each copy is told apart: current, an older version of docket-gits' (a new version is available), or
+// edited by the user, which is never written over unless the user says so.
 
 // A hash of every file under dir (paths and contents, line endings as \n), or null when there is no such folder
 function folderHash(dir) {
@@ -254,10 +253,9 @@ function folderHash(dir) {
   return h.digest('hex').slice(0, 16);
 }
 
-// Where the copies go for agent ('opencode' or 'hermes'). hermesHome: the workspace's Hermes home (hermes.js hermesHome)
-function installDir(agent, { hermesHome = '', env = process.env, home = os.homedir() } = {}) {
+// Where the copies go for agent ('opencode')
+function installDir(agent, { env = process.env, home = os.homedir() } = {}) {
   if (agent === 'opencode') return path.join(require('./opencode-user').configDir(env, home), 'skills');
-  if (agent === 'hermes') return path.join(hermesHome, 'skills', PLUGIN);
   return null;
 }
 
@@ -265,7 +263,7 @@ function installDir(agent, { hermesHome = '', env = process.env, home = os.homed
 function withCopies(dest, fn, from = SKILLS_DIR) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${PLUGIN}-skills-`));
   try {
-    return fn(tmp, copyForHermes(tmp, from, dest));
+    return fn(tmp, copyForOpenCode(tmp, from, dest));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -365,5 +363,5 @@ function installSkills(dest, record = {}, { replaceEdited = false, from = SKILLS
 
 module.exports = {
   PLUGIN, ROOT, SKILLS_DIR, LAYERS, parseFrontMatter, declared, isAction, isServerRun, isFixed, appSkills, pluginRef, invocation, skillsHash, pluginIn,
-  claudePlugin, forgetPlugin, runPlugin, copyForHermes, claudeSkillsDir, copyToCustomise, folderHash, pastHashes, installDir, installStatus, installSkills,
+  claudePlugin, forgetPlugin, runPlugin, copyForOpenCode, claudeSkillsDir, copyToCustomise, folderHash, pastHashes, installDir, installStatus, installSkills,
 };

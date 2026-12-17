@@ -112,9 +112,9 @@ Edit the plan on a timeline, then **Apply to GitHub** creates the issues and can
 
 All settings are in **Settings**, from the account menu, and belong to the current workspace unless marked **All workspaces**. They can be exported to and imported from `docket-settings.json`. Most explain themselves on the screen; the ones below need a word.
 
-### Claude Code, OpenCode or Hermes Agent
+### Claude Code or OpenCode
 
-**Settings → This workspace → AI** picks the AI for every run of the workspace: **Claude Code** (the default), **OpenCode** or **Hermes Agent**. OpenCode and Hermes run as you already set them up; to change the model, change their own config. If docket-gits can't tell which hosts your provider needs, list them under **Hosts OpenCode runs may reach** or **Hosts Hermes runs may reach**. Costs are shown only for Claude Code runs.
+**Settings → This workspace → AI** picks the AI for every run of the workspace: **Claude Code** (the default) or **OpenCode**. OpenCode runs as you already set it up; to change the model, change its own config. If docket-gits can't tell which hosts your provider needs, list them under **Hosts OpenCode runs may reach**. Costs are shown only for Claude Code runs.
 
 ### Skills
 
@@ -133,7 +133,7 @@ To use docket-gits' skills in Claude Code yourself:
 /plugin install docket-gits@docket-gits
 ```
 
-For your own OpenCode or Hermes, press **Install in OpenCode** or **Install in Hermes**.
+For your own OpenCode, press **Install in OpenCode**.
 
 ### Check steps
 
